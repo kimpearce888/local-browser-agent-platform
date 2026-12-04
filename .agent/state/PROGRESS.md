@@ -3,7 +3,7 @@
 - **Current Phase:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
 - **Active Milestone:** Milestone 1 (M0 gate PASSED, tagged `m0-verified`)
 - **Active Task:** `M1-03` (browser-runtime Chromium manager: pinned Chromium-for-Testing download w/ SHA-256, Rust-owned process groups, dedicated user_data_dir, profile write leases, clean teardown)
-- **Overall Completion:** 9 / 41 tasks verified complete
+- **Overall Completion:** 10 / 41 tasks verified complete
 - **Last Pushed Git Commit:** see HANDOVER.md (updated every turn)
 - **GitHub Actions CI:** rust-workspace + agent-hygiene + python-worker green; web-ui job GREEN on `e01bebd` (all 4 CI jobs success)
 - **Open Blockers:** 0
@@ -13,7 +13,7 @@
 | Milestone | Status | Done / Total | Gate Tag |
 |---|---|---:|---|
 | M0: Bootstrap & Research Lock | **PASSED** | 6 / 6 | `m0-verified` ✓ |
-| M1: Core Local Agent & Local LLMs | Active | 3 / 11 | `m1-verified` (pending) |
+| M1: Core Local Agent & Local LLMs | Active | 4 / 11 | `m1-verified` (pending) |
 | M2: Cloud V4 Parity, CLI & MCP | Queued | 0 / 10 | `m2-verified` (pending) |
 | M3: Split-Sandbox, Vault & Teams | Queued | 0 / 8 | `m3-verified` (pending) |
 | M4: Server, Cluster & Packaging | Queued | 0 / 6 | `v1.0.0` (pending) |
@@ -27,3 +27,4 @@
 | 1 (cont.) | 2026-12-04 | `2f35c2b` | M1-01 + CI-fix (2) | Rust 57 tests exit 0; clippy `-D warnings` clean | core-domain entity set + exclusive leases landed; web-ui CI job fixed via `packageManager: pnpm@9.15.9` |
 | 2 | 2026-12-04 | `d5c0e03` | M1-02 (1) | Rust 75 tests exit 0 (storage 8→25), Python 21, UI 2 + build — all re-run on rebuilt sandbox | Sandbox fully recycled (repo+toolchain gone) — restored from GitHub; runs table + RunStore + ArtifactStore + ADR-012 landed |
 | 3 | 2026-12-04 | `c3bd8db` | M1-03 (1) | Rust 92 tests exit 0 (browser-runtime 3→20); **real CfT 158.0.8127.107 live smoke ok**; Python 21, UI 2+build; strict PASS | Sandbox recycled again (restored from GitHub); CfT metadata has NO sha256 (audited live) → repo-pinned digest from real 208MB download; live smoke: launch→DevToolsActivePort→teardown→lease release |
+| 4 | 2026-12-04 | M1-04 commit | M1-04 (1) | Rust 114 tests exit 0 (browser-runtime 20→42, all over real WS I/O vs mock CDP server); Python 21, UI 2+build; strict PASS | Sandbox recycled (restored from GitHub at 53a2b3e); ADR-014 gateway+multiplexer: lazy attachToTarget(flatten) session routing, scope-enforced capability tokens, bounded fan-out with immediate acks (Lagged(2) proven via Barrier) |

@@ -1,18 +1,26 @@
 //! LBAP v5.0 browser runtime. Rust owns every Chromium process tree and all
-//! CDP traffic (ADR-002/ADR-003); this crate grows the supervisor, gateway,
+//! CDP traffic (ADR-002/ADR-014); this crate grows the supervisor, gateway,
 //! and multiplexer in M1. M0 shipped the profile snapshot primitives
-//! (deterministic cache stripping); M1-03 adds the pinned CfT installer and
-//! the process-group supervisor.
+//! (deterministic cache stripping); M1-03 added the pinned CfT installer and
+//! the process-group supervisor; M1-04 adds the authenticated CDP gateway,
+//! scoped capability tokens, and the single screencast multiplexer.
 //!
 //! `supervisor` is POSIX-only for now (process groups via
 //! `CommandExt::process_group` + `killpg`); Windows Job Objects land when a
 //! Windows target becomes a supported gate.
 
+pub mod cdp;
 pub mod chromium;
 pub mod profile;
 #[cfg(unix)]
 pub mod supervisor;
 
+pub use cdp::{
+    capability::{allows as scope_allows, CapabilityToken, Scope},
+    gateway::{parse_loopback_ws_url, CdpError, CdpGateway, CdpReply, ScopedSender},
+    message::{redact, CdpEvent, ScreencastFrame},
+    multiplexer::{MultiplexedFrame, MultiplexerError, ScreencastConfig, ScreencastMultiplexer},
+};
 pub use chromium::{
     default_browsers_cache_root, detect_system_executable, lookup_metadata_url, parse_lock,
     resolve_executable, sha256_hex, verify_sha256, which, ArtifactPin, BrowserError, BrowserLock,

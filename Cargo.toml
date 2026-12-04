@@ -28,7 +28,7 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 axum = "0.8"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 clap = { version = "4.6", features = ["derive"] }
 
 # M1-03 browser-runtime baselines (versions verified live on crates.io 2026-12-04)
@@ -36,6 +36,11 @@ sha2 = "0.11.3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 libc = "0.2.191"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+
+# M1-04 CDP gateway baselines (versions verified live on crates.io 2026-12-04)
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
 
 # Dev/test
 tempfile = "3"

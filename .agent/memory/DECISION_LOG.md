@@ -17,4 +17,6 @@
 
 | ADR-013 | 2026-12-04 | Accepted | **Pinned CfT Installer + Process-Group Supervisor (M1-03)** — Google publishes no artifact hashes (verified live over 2683 versions), so `browsers.lock.json` pins the digest computed from a real download of CfT 158.0.8127.107 linux64 (`6cd5523d…53f7`, 208,053,173 bytes); runtime re-verifies every download + cached binary, self-heals corrupt cache; supervisor owns pgid, two-phase TERM→KILL teardown, releases `ProfileLease` only after verified reap. |
 
-*(Append ADR-014+ here as you make autonomous decisions during M0–M4.)*
+| ADR-014 | 2026-12-04 | Accepted | **Authenticated CDP Gateway + Single Screencast Multiplexer (M1-04)** — one loopback-only WS client with monotonic-id correlation + lazy `Target.attachToTarget(flatten)` session routing; deny-by-default scopes (Viewer=`Input.insertText` only, Agent≠screencast trio, System in-process); opaque 128-bit revocable capability tokens (getrandom 0.4.3) that never render in Debug/Serialize + `redact()`; multiplexer subscribes before `startScreencast`, fans out over bounded broadcast (viewer 64/recorder 128) and acks immediately — slow subscriber sees honest `Lagged` while acks keep flowing; every behavior tested over real WS I/O against an in-process mock CDP server. |
+
+*(Append ADR-015+ here as you make autonomous decisions during M0–M4.)*
