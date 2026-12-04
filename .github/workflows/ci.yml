@@ -73,6 +73,8 @@ jobs:
       - name: Setup pnpm & Node
         if: steps.check.outputs.exists == 'true'
         uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
       - uses: actions/setup-node@v4
         if: steps.check.outputs.exists == 'true'
         with:

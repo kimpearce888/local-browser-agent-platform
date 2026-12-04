@@ -24,4 +24,4 @@
 |---|---|---|---|---|---|
 | 0 | 2026-12-05 | Initial starter | GitHub handover kit initialized | `agent_status.py --strict` PASSED | Ready for `chat.z.ai` kickoff via `START_PROMPT_CHAT_Z_AI.md` |
 | 1 | 2026-12-04 | `2d333b7`, `c99227f`, `fee02db` | M0-01…M0-06 (6) | Rust 48 tests, Python 21 tests, UI 2 tests, all gates exit 0 | Sandbox had no rustc/pnpm — installed; browser-use pinned 1.0.9 (PyPI truth, ADR-009); Cloud V4 OpenAPI vendored w/ SHA-256 |
-| 1 (cont.) | 2026-12-04 | M1-01 commit | M1-01 + CI-fix (2) | Rust 57 tests exit 0; clippy `-D warnings` clean | core-domain entity set + exclusive leases landed; web-ui CI job fixed via `packageManager: pnpm@9.15.9` |
+| 1 (cont.) | 2026-12-04 | `2f35c2b` | M1-01 + CI-fix (2) | Rust 57 tests exit 0; clippy `-D warnings` clean | core-domain entity set + exclusive leases landed; web-ui CI job fixed via `packageManager: pnpm@9.15.9` |
