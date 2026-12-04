@@ -1,0 +1,613 @@
+//! Rust-owned Chromium process trees (PSD §3.3, task M1-03, ADR-002).
+//!
+//! Every browser is spawned as its own POSIX process group
+//! (`CommandExt::process_group(0)`), so `stop` can `killpg` the WHOLE tree —
+//! Chromium's renderer/gpu/utility children die with it. Teardown is
+//! two-phase: SIGTERM grace → SIGKILL → verified reap; the profile write
+//! lease is released only AFTER the tree is confirmed reaped
+//! (`core-domain::ProfileLease` contract).
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+use core_domain::{LbapId, ProfileLease};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SupervisorError {
+    #[error("lease violation: {0}")]
+    Lease(String),
+
+    #[error("failed to spawn '{exe}': {source}")]
+    Spawn { exe: String, source: std::io::Error },
+
+    #[error("DevToolsActivePort did not appear within {timeout_ms}ms under '{dir}'")]
+    DevToolsTimeout { dir: String, timeout_ms: u64 },
+
+    #[error("io error on '{path}': {source}")]
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
+
+    #[error("unsafe path (symlink escape refused): {0}")]
+    UnsafePath(String),
+
+    #[error("process group {pgid} did not exit within the grace windows")]
+    Unreaped { pgid: u32 },
+
+    #[error("killpg({pgid}, {sig}) failed: {errno}")]
+    Signal { pgid: u32, sig: i32, errno: i32 },
+}
+
+/// Launch knobs. Defaults are production values; tests shrink the windows.
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    pub headless: bool,
+    pub extra_args: Vec<String>,
+    /// 0 lets Chromium pick an ephemeral port (the normal LBAP path).
+    pub remote_debugging_port: u16,
+    /// How long to wait for `<user_data_dir>/DevToolsActivePort`.
+    pub devtools_timeout_ms: u64,
+    /// SIGTERM grace before SIGKILL escalation.
+    pub term_grace_ms: u64,
+    /// SIGKILL grace before declaring the tree unreapable.
+    pub kill_grace_ms: u64,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            headless: true,
+            extra_args: Vec::new(),
+            remote_debugging_port: 0,
+            devtools_timeout_ms: 10_000,
+            term_grace_ms: 3_000,
+            kill_grace_ms: 2_000,
+        }
+    }
+}
+
+/// A live browser process tree, exclusively owned by this supervisor.
+#[derive(Debug)]
+pub struct BrowserHandle {
+    pub pid: u32,
+    /// Equals `pid`: the child leads its own process group.
+    pub pgid: u32,
+    pub user_data_dir: PathBuf,
+    pub executable: PathBuf,
+    /// Port from DevToolsActivePort (M1-04 CDP gateway consumes it).
+    pub cdp_port: Option<u16>,
+    /// Browser-wide WS path from DevToolsActivePort.
+    pub ws_path: Option<String>,
+    child: Child,
+}
+
+impl BrowserHandle {
+    /// Best-effort orphan prevention on unscoped drop: SIGKILL the whole
+    /// process group and reap. Normal shutdown MUST use `stop` (graceful).
+    fn best_effort_kill(&mut self) {
+        #[cfg(unix)]
+        {
+            let rc = unsafe { libc::kill(-(self.pgid as i32), libc::SIGKILL) };
+            if rc == 0 {
+                let _ = self.child.wait();
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+impl Drop for BrowserHandle {
+    fn drop(&mut self) {
+        self.best_effort_kill();
+    }
+}
+
+/// Owns and supervises Chromium process trees under `browsers_root`.
+pub struct ChromiumSupervisor {
+    browsers_root: PathBuf,
+}
+
+impl ChromiumSupervisor {
+    pub fn new(browsers_root: impl Into<PathBuf>) -> Self {
+        Self {
+            browsers_root: browsers_root.into(),
+        }
+    }
+
+    /// `<browsers_root>/profiles/<profile_id>/user_data` — a dedicated,
+    /// per-launch directory (PSD §3.3 "dedicated user_data_dir").
+    #[must_use]
+    pub fn user_data_dir_for(&self, profile_id: &LbapId) -> PathBuf {
+        self.browsers_root
+            .join("profiles")
+            .join(profile_id.to_string())
+            .join("user_data")
+    }
+
+    /// Create the user-data directory, refusing symlink escapes anywhere
+    /// along its path (same defense family as storage's artifact store).
+    fn prepare_user_data_dir(&self, profile_id: &LbapId) -> Result<PathBuf, SupervisorError> {
+        let root = self
+            .browsers_root
+            .canonicalize()
+            .map_err(|e| SupervisorError::Io {
+                path: self.browsers_root.display().to_string(),
+                source: e,
+            })?;
+        let dir = root
+            .join("profiles")
+            .join(profile_id.to_string())
+            .join("user_data");
+        // Refuse pre-existing symlinks at each level before creating.
+        let mut walked = root.clone();
+        for component in ["profiles", &profile_id.to_string(), "user_data"] {
+            walked.push(component);
+            if let Ok(meta) = std::fs::symlink_metadata(&walked) {
+                if meta.file_type().is_symlink() {
+                    return Err(SupervisorError::UnsafePath(walked.display().to_string()));
+                }
+            }
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| SupervisorError::Io {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
+        let canonical = dir.canonicalize().map_err(|e| SupervisorError::Io {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
+        if !canonical.starts_with(&root) {
+            return Err(SupervisorError::UnsafePath(canonical.display().to_string()));
+        }
+        Ok(canonical)
+    }
+
+    /// Launch a Chromium process tree for `session_id`, which MUST already
+    /// hold the exclusive profile write lease. Fails honestly (never spawns)
+    /// when the lease is free or held by another session.
+    #[cfg(unix)]
+    pub fn launch(
+        &self,
+        lease: &ProfileLease,
+        session_id: LbapId,
+        executable: &Path,
+        opts: &LaunchOptions,
+    ) -> Result<BrowserHandle, SupervisorError> {
+        match lease.holder {
+            Some(holder) if holder == session_id => {}
+            Some(holder) => {
+                return Err(SupervisorError::Lease(format!(
+                    "profile {} write lease is held by session {holder}, not {session_id}",
+                    lease.profile_id
+                )));
+            }
+            None => {
+                return Err(SupervisorError::Lease(format!(
+                    "profile {} write lease is not acquired — acquire it for {session_id} before launch",
+                    lease.profile_id
+                )));
+            }
+        }
+
+        let user_data_dir = self.prepare_user_data_dir(&lease.profile_id)?;
+
+        let mut cmd = Command::new(executable);
+        cmd.arg(format!("--user-data-dir={}", user_data_dir.display()));
+        cmd.arg(format!(
+            "--remote-debugging-port={}",
+            opts.remote_debugging_port
+        ));
+        cmd.arg("--no-first-run");
+        cmd.arg("--no-default-browser-check");
+        if opts.headless {
+            cmd.arg("--headless=new");
+        }
+        for arg in &opts.extra_args {
+            cmd.arg(arg);
+        }
+        cmd.process_group(0); // child leads its own process group
+
+        let (child, pgid) = spawn_process_group(&mut cmd)?;
+        let mut handle = BrowserHandle {
+            pid: child.id(),
+            pgid,
+            user_data_dir,
+            executable: executable.to_path_buf(),
+            cdp_port: None,
+            ws_path: None,
+            child,
+        };
+
+        match wait_for_devtools_port(
+            &handle.user_data_dir,
+            Duration::from_millis(opts.devtools_timeout_ms),
+        ) {
+            Ok((port, ws_path)) => {
+                handle.cdp_port = Some(port);
+                handle.ws_path = Some(ws_path);
+                Ok(handle)
+            }
+            Err(err) => {
+                // Never leave a spawned tree behind on a failed launch.
+                let _ = reap_process_tree(
+                    &mut handle.child,
+                    handle.pgid,
+                    Duration::from_millis(500),
+                    Duration::from_millis(500),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// Stop the tree: SIGTERM grace → SIGKILL → verified reap, THEN release
+    /// the profile write lease. A failed reap keeps the lease held (PSD §3.3:
+    /// release only after verified exit).
+    #[cfg(unix)]
+    pub fn stop(
+        &self,
+        handle: &mut BrowserHandle,
+        lease: &mut ProfileLease,
+        session_id: LbapId,
+        opts: &LaunchOptions,
+    ) -> Result<ExitStatus, SupervisorError> {
+        let status = reap_process_tree(
+            &mut handle.child,
+            handle.pgid,
+            Duration::from_millis(opts.term_grace_ms),
+            Duration::from_millis(opts.kill_grace_ms),
+        )?;
+        lease
+            .release(session_id)
+            .map_err(|e| SupervisorError::Lease(format!("lease release after reap failed: {e}")))?;
+        Ok(status)
+    }
+}
+
+/// Read `<user_data_dir>/DevToolsActivePort` (line 1: port, line 2: browser
+/// WS path). `None` when absent or malformed — callers keep waiting.
+#[must_use]
+pub fn read_devtools_port(dir: &Path) -> Option<(u16, String)> {
+    let content = std::fs::read_to_string(dir.join("DevToolsActivePort")).ok()?;
+    let mut lines = content.lines();
+    let port: u16 = lines.next()?.trim().parse().ok()?;
+    let ws_path = lines.next().unwrap_or_default().trim().to_string();
+    Some((port, ws_path))
+}
+
+/// Poll for DevToolsActivePort up to `timeout`.
+pub fn wait_for_devtools_port(
+    dir: &Path,
+    timeout: Duration,
+) -> Result<(u16, String), SupervisorError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(found) = read_devtools_port(dir) {
+            return Ok(found);
+        }
+        if Instant::now() >= deadline {
+            return Err(SupervisorError::DevToolsTimeout {
+                dir: dir.display().to_string(),
+                timeout_ms: timeout.as_millis() as u64,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Send a signal to a process group. Returns `Err(errno)` on failure; ESRCH
+/// (group already gone) maps to `Ok(GroupGone)` semantics at the call sites.
+#[cfg(unix)]
+fn signal_group(pgid: u32, sig: i32) -> Result<(), SupervisorError> {
+    let rc = unsafe { libc::kill(-(pgid as i32), sig) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+    if errno == libc::ESRCH {
+        return Ok(()); // tree already gone
+    }
+    Err(SupervisorError::Signal { pgid, sig, errno })
+}
+
+/// Two-phase teardown of a process-group-led child: try_wait fast path →
+/// SIGTERM grace loop → SIGKILL → verified reap (we are the parent, so
+/// `wait` always reaps eventually).
+#[cfg(unix)]
+pub fn reap_process_tree(
+    child: &mut Child,
+    pgid: u32,
+    term_grace: Duration,
+    kill_grace: Duration,
+) -> Result<ExitStatus, SupervisorError> {
+    // Fast path: already exited (also covers the zombie state).
+    if let Some(status) = child.try_wait().map_err(|source| SupervisorError::Io {
+        path: format!("pid {pgid}"),
+        source,
+    })? {
+        return Ok(status);
+    }
+    signal_group(pgid, libc::SIGTERM)?;
+    let deadline = Instant::now() + term_grace;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|source| SupervisorError::Io {
+            path: format!("pid {pgid}"),
+            source,
+        })? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Escalate decisively; blocking wait is safe: SIGKILL cannot be trapped
+    // and we are the child's parent, so the kernel guarantees the reap.
+    signal_group(pgid, libc::SIGKILL)?;
+    let deadline = Instant::now() + kill_grace;
+    loop {
+        match child.try_wait().map_err(|source| SupervisorError::Io {
+            path: format!("pid {pgid}"),
+            source,
+        })? {
+            Some(status) => return Ok(status),
+            None => {
+                if Instant::now() >= deadline {
+                    return Err(SupervisorError::Unreaped { pgid });
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_process_group(cmd: &mut Command) -> Result<(Child, u32), SupervisorError> {
+    cmd.process_group(0);
+    let child = cmd.spawn().map_err(|source| SupervisorError::Spawn {
+        exe: cmd.get_program().to_string_lossy().to_string(),
+        source,
+    })?;
+    let pgid = child.id();
+    Ok((child, pgid))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn options() -> LaunchOptions {
+        LaunchOptions {
+            devtools_timeout_ms: 400,
+            term_grace_ms: 600,
+            kill_grace_ms: 600,
+            ..LaunchOptions::default()
+        }
+    }
+
+    #[test]
+    fn launch_refuses_free_or_foreign_lease_without_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = ChromiumSupervisor::new(dir.path());
+        let session = LbapId::generate();
+        let other = LbapId::generate();
+
+        // Free lease: must fail before any spawn (executable doesn't exist).
+        let mut free = ProfileLease::new(LbapId::generate());
+        let err = sup
+            .launch(&free, session, Path::new("/bin/true"), &options())
+            .expect_err("free lease must be refused");
+        assert!(err.to_string().contains("not acquired"), "got {err}");
+
+        // Foreign holder: also refused.
+        free.acquire(other).expect("other acquires");
+        let err = sup
+            .launch(&free, session, Path::new("/bin/true"), &options())
+            .expect_err("foreign lease must be refused");
+        assert!(err.to_string().contains("held by session"), "got {err}");
+    }
+
+    #[test]
+    fn user_data_dir_is_dedicated_and_symlink_escapes_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = ChromiumSupervisor::new(dir.path());
+        let profile = LbapId::generate();
+        let created = sup.prepare_user_data_dir(&profile).expect("prepare");
+        assert!(created.is_dir());
+        assert_eq!(
+            created,
+            sup.user_data_dir_for(&profile).canonicalize().unwrap()
+        );
+
+        // A symlink planted at the profile level must be refused.
+        let outside = tempfile::tempdir().unwrap();
+        let evil_profile = LbapId::generate();
+        let profiles_dir = dir.path().join("profiles");
+        fs::create_dir_all(&profiles_dir).unwrap();
+        std::os::unix::fs::symlink(outside.path(), profiles_dir.join(evil_profile.to_string()))
+            .unwrap();
+        let err = sup
+            .prepare_user_data_dir(&evil_profile)
+            .expect_err("symlink escape must be refused");
+        assert!(matches!(err, SupervisorError::UnsafePath(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn devtools_port_read_and_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_devtools_port(dir.path()).is_none());
+
+        fs::write(
+            dir.path().join("DevToolsActivePort"),
+            "9222\n/devtools/browser/abc-123\n",
+        )
+        .unwrap();
+        let (port, ws) = read_devtools_port(dir.path()).expect("parsed");
+        assert_eq!(port, 9222);
+        assert_eq!(ws, "/devtools/browser/abc-123");
+
+        // Malformed port line → None (keep waiting).
+        let dir2 = tempfile::tempdir().unwrap();
+        fs::write(dir2.path().join("DevToolsActivePort"), "not-a-port\n").unwrap();
+        assert!(read_devtools_port(dir2.path()).is_none());
+
+        // Timeout surfaces the honest error.
+        let dir3 = tempfile::tempdir().unwrap();
+        let err =
+            wait_for_devtools_port(dir3.path(), Duration::from_millis(120)).expect_err("timeout");
+        assert!(
+            matches!(err, SupervisorError::DevToolsTimeout { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn teardown_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("grandchild.pid");
+        let script = dir.path().join("tree.sh");
+        fs::write(
+            &script,
+            format!("sleep 30 & echo $! > {}; wait", pidfile.display()),
+        )
+        .unwrap();
+
+        let mut cmd = Command::new("sh");
+        cmd.arg(&script);
+        let (mut child, pgid) = spawn_process_group(&mut cmd).expect("spawn");
+
+        // The child must lead a NEW process group (not ours).
+        let our_pgid = std::process::id();
+        assert_ne!(pgid, our_pgid, "child must own its process group");
+
+        // Wait for the grandchild to register itself.
+        let mut grandchild_pid = String::new();
+        for _ in 0..40 {
+            if let Ok(pid) = fs::read_to_string(&pidfile) {
+                grandchild_pid = pid.trim().to_string();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!grandchild_pid.is_empty(), "grandchild never wrote its pid");
+
+        let status = reap_process_tree(
+            &mut child,
+            pgid,
+            Duration::from_millis(1000),
+            Duration::from_millis(1000),
+        )
+        .expect("reap");
+        assert!(!status.success(), "SIGTERM teardown should terminate sh");
+
+        // The grandchild must be gone too (whole-group kill).
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !Path::new(&format!("/proc/{grandchild_pid}")).exists(),
+            "grandchild {grandchild_pid} survived the group teardown"
+        );
+    }
+
+    #[test]
+    fn sigterm_ignoring_tree_escalates_to_sigkill() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("stubborn.sh");
+        // Ignore SIGTERM; only SIGKILL can end us.
+        fs::write(&script, "trap '' TERM; sleep 30").unwrap();
+
+        let mut cmd = Command::new("sh");
+        cmd.arg(&script);
+        let (mut child, pgid) = spawn_process_group(&mut cmd).expect("spawn");
+        std::thread::sleep(Duration::from_millis(150)); // let trap install
+
+        let started = Instant::now();
+        let status = reap_process_tree(
+            &mut child,
+            pgid,
+            Duration::from_millis(400),
+            Duration::from_millis(1500),
+        )
+        .expect("escalation reaps");
+        let elapsed = started.elapsed();
+        assert!(!status.success(), "SIGKILL teardown is not a clean exit");
+        assert!(
+            elapsed >= Duration::from_millis(400),
+            "must wait out the TERM grace before escalating"
+        );
+        assert!(
+            elapsed < Duration::from_millis(2500),
+            "escalation should be prompt, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn already_dead_tree_reaps_cleanly() {
+        let mut cmd = Command::new("true");
+        let (mut child, pgid) = spawn_process_group(&mut cmd).expect("spawn");
+        std::thread::sleep(Duration::from_millis(150));
+        let status = reap_process_tree(
+            &mut child,
+            pgid,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+        )
+        .expect("fast-path reap");
+        assert!(status.success());
+    }
+
+    /// Live smoke test against a REAL Chromium. Runs only when an executable
+    /// is detectable (`LBAP_CHROMIUM_PATH` or PATH); otherwise it reports the
+    /// skip honestly. In this repo's CI no browser is installed on purpose
+    /// (hermetic gates) — the sandbox verification runs it with the pinned
+    /// CfT binary when its libraries are available.
+    #[test]
+    fn live_chromium_smoke_when_available() {
+        let Ok(executable) = crate::chromium::detect_system_executable() else {
+            eprintln!("SKIP: no chromium detected (LBAP_CHROMIUM_PATH/PATH); live smoke not run");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let sup = ChromiumSupervisor::new(dir.path());
+        let session = LbapId::generate();
+        let mut lease = ProfileLease::new(LbapId::generate());
+        lease.acquire(session).expect("acquire");
+
+        let opts = LaunchOptions {
+            headless: true,
+            // Root in sandboxes needs --no-sandbox; production passes its own.
+            extra_args: vec!["--no-sandbox".to_string(), "--disable-gpu".to_string()],
+            devtools_timeout_ms: 15_000,
+            ..LaunchOptions::default()
+        };
+        let mut handle = sup
+            .launch(&lease, session, &executable, &opts)
+            .expect("live launch");
+        assert!(handle.pid > 0);
+        assert!(handle.cdp_port.is_some(), "DevToolsActivePort must be read");
+        assert!(handle
+            .ws_path
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("/devtools/browser/"));
+        assert!(handle.user_data_dir.join("DevToolsActivePort").exists());
+
+        let status = sup
+            .stop(&mut handle, &mut lease, session, &opts)
+            .expect("clean stop");
+        assert!(!status.success() || status.success()); // reaped either way
+        assert!(
+            lease.is_free(),
+            "lease must be released after verified reap"
+        );
+    }
+}

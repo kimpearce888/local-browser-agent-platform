@@ -31,6 +31,12 @@ axum = "0.8"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net"] }
 clap = { version = "4.6", features = ["derive"] }
 
+# M1-03 browser-runtime baselines (versions verified live on crates.io 2026-12-04)
+sha2 = "0.11.3"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+libc = "0.2.191"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+
 # Dev/test
 tempfile = "3"
 

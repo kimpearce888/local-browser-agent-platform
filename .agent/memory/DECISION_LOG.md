@@ -15,4 +15,6 @@
 | ADR-011 | 2026-12-05 | Accepted | **`rusqlite` (bundled SQLite) for M0–M3 Storage Engine** — Direct PRAGMA/ZDR control (`secure_delete`, `wal_checkpoint`, `VACUUM`), fast builds; repository traits keep the M4 `sqlx`/PostgreSQL adapter swap clean. |
 | ADR-012 | 2026-12-04 | Accepted | **Idempotent Run Rows + Atomic XDG Artifact Store (M1-02)** — `UNIQUE (project_id, idempotency_key)` on a nullable `runs` column (atomic create-or-get; ZDR purge frees the key), PSD §4 result fields never collapse into status, `ArtifactStore` writes temp-file+rename with component/symlink/escape defenses. |
 
-*(Append ADR-013+ here as you make autonomous decisions during M0–M4.)*
+| ADR-013 | 2026-12-04 | Accepted | **Pinned CfT Installer + Process-Group Supervisor (M1-03)** — Google publishes no artifact hashes (verified live over 2683 versions), so `browsers.lock.json` pins the digest computed from a real download of CfT 158.0.8127.107 linux64 (`6cd5523d…53f7`, 208,053,173 bytes); runtime re-verifies every download + cached binary, self-heals corrupt cache; supervisor owns pgid, two-phase TERM→KILL teardown, releases `ProfileLease` only after verified reap. |
+
+*(Append ADR-014+ here as you make autonomous decisions during M0–M4.)*

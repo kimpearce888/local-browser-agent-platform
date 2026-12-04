@@ -1,0 +1,12 @@
+{
+  "version": "158.0.8127.107",
+  "pinned_at": "2026-12-04",
+  "provenance": "SHA-256 computed from an actual download of each artifact (Google's Chrome-for-Testing metadata publishes no per-artifact hashes; see docs/adr/0013-chromium-supervisor.md). Regenerate with scripts/fetch_cft_sha256.py.",
+  "artifacts": {
+    "linux64": {
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/linux64/chrome-linux64.zip",
+      "sha256": "6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7",
+      "bytes": 208053173
+    }
+  }
+}
