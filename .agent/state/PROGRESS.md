@@ -5,7 +5,7 @@
 - **Active Task:** `M1-02` (storage: workspace/artifact FS store, idempotency keys) → then `M1-03` Chromium supervisor
 - **Overall Completion:** 7 / 41 tasks verified complete
 - **Last Pushed Git Commit:** see HANDOVER.md (updated every turn)
-- **GitHub Actions CI:** rust-workspace + agent-hygiene + python-worker green; web-ui fixed via `packageManager` pin (was failing at pnpm setup) — verify green on next run
+- **GitHub Actions CI:** rust-workspace + agent-hygiene + python-worker green; web-ui job GREEN on `e01bebd` (all 4 CI jobs success)
 - **Open Blockers:** 0
 
 ## Milestone Rollup

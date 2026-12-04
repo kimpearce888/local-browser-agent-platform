@@ -24,13 +24,13 @@ source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 57 pas
 - **M0 DONE + tagged `m0-verified`:** 7-crate workspace, `python/host_worker`, `ui/` shell, vendored Cloud V4 OpenAPI (SHA-256 `5f71836b…c4c27`), ADR-009/010/011.
 - **M1-01 DONE:** `core-domain` now holds `Session`/`BrowserLifecycle`/`Profile`/`ProfileLease`/`ViewerLease`/`InputLease` + Run state machine + `DomainError` (+`InvalidLifecycle`) + `EventEnvelope`. **57 Rust tests green.** GPU/VRAM slot scheduler lands with M1-07, teams/DAG with M3-06 (both spec-listed under core-domain).
 - **`browser-use` is pinned `==1.0.9`** (`>=1.0.11` doesn't exist on PyPI — ADR-009); worker asserts the lock at startup.
-- **CI:** rust-workspace, agent-hygiene, python-worker jobs were green on first run; web-ui failed only at pnpm setup (`No pnpm version is specified`) — fixed by `"packageManager": "pnpm@9.15.9"` in `ui/package.json` (pitfall #15). VERIFY the Actions tab is green next turn before building on it.
+- **CI: ALL FOUR JOBS GREEN** (verified run 47417513805 on `e01bebd`): rust-workspace, python-worker, web-ui, agent-hygiene all success. The web-ui failure chain was: missing `packageManager` → fixed, then action-setup runs at repo ROOT so `ui/package.json` is invisible → final fix = explicit `version: 9.15.9` input in `ci.yml` (pitfall #15).
 - Toolchain facts: rustc 1.100.1; storage = `rusqlite` bundled (ADR-011); `rmcp 3.12.1`, `reqwest 0.13.5`, `tokio-tungstenite 0.30.0` verified for M2 (ADR-010).
 - `chat.z.ai` sandbox resets between turns: rustup/pnpm installs do NOT persist; all source/locks do. Re-run gates before claiming anything passes. Use `set -o pipefail` for piped gate commands (pitfall #14).
 - Never commit `tool-results/`, `target/`, `node_modules/`, `.venv/`, `__pycache__/`, or any token.
 
 ## 4. Open Risks / Watchlist
-- **Verify web-ui CI job is green** after the `packageManager` fix (first thing next turn).
+- CI verified green end-to-end (all 4 jobs) on `e01bebd` — no open CI risk.
 - Sandbox has no GPU/Chromium/local-LLM server; M1-11's E2E must use the deterministic mock OpenAI-compatible HTTP server and honestly detect missing Chromium rather than faking results.
 - Keep `lbap.ipc.v1` framing + clamp formula in lockstep across Rust (`agent-runtime`) and Python (`host_worker`) when M1-05 evolves the protocol.
 - Provider-adapter milestones stay out of scope until their milestone (see PENDING.md).
