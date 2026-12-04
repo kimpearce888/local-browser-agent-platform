@@ -33,7 +33,7 @@ source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 114 pa
 - Never commit `tool-results/`, `target/`, `node_modules/`, `.venv/`, `__pycache__/`, or any token.
 
 ## 4. Open Risks / Watchlist
-- CI: all 4 jobs green on `c3bd8db` (M1-03); M1-04 push re-checks (rust-workspace carries 114 tests). CDP tests are WS-loopback only — hermetic. Live smoke still env-gated.
+- CI: all 4 jobs green on `ac39412` (M1-04 push). CDP tests are WS-loopback only — hermetic. Live smoke still env-gated.
 - `RunStore::transition` intentionally derives `is_done` from terminality only; judge/usage/result setters NEVER flip status (PSD §4) — keep that invariant when the M1-05 supervisor writes rows.
 - `runs.session_id` has no FK yet (sessions table lands with the supervisor) — documented in ADR-012; add the FK when M1-05 introduces sessions.
 - Sandbox has no GPU/Chromium/local-LLM server; M1-11's E2E must use the deterministic mock OpenAI-compatible HTTP server and honestly detect missing Chromium rather than faking results.
