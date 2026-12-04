@@ -1,0 +1,37 @@
+[project]
+name = "lbap-host-worker"
+version = "0.1.0"
+description = "LBAP v5.0 isolated Python host worker wrapping pinned upstream browser-use under Rust supervision"
+authors = [{ name = "LBAP Autonomous Agent", email = "agent@lbap.local" }]
+requires-python = ">=3.12,<4.0"
+license = { text = "Apache-2.0" }
+dependencies = [
+    # ADR-009: verified latest stable 1.0.x (1.0.11 does not exist on PyPI yet).
+    # browser-use pins its transitive tree exactly (browser-harness 0.1.13,
+    # mcp 2.3.0, pillow 12.3.0, pydantic-ai-slim 2.66.0, pydantic 2.14.3).
+    "browser-use==1.0.9",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["host_worker"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

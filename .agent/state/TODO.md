@@ -6,12 +6,12 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 
 ## Milestone 0: Bootstrap, Research Verification & Skeleton
 
-- [ ] **M0-01** Verify GitHub remote (`origin main`), configure `core.filemode false`, confirm `docs/specs/Local_Browser_Agent_Platform_PRD_v5.md` and `PSD_v5.md` are present, and verify alignment with `.agent/memory/ARCHITECTURE_INVARIANTS.md`.
-- [ ] **M0-02** Run `python3 scripts/bootstrap_workspace.py` to capture host OS, CPU/RAM/GPU, Rust, Python 3.12, `uv`, Node/pnpm, Chromium, FFmpeg, and sandbox/container capabilities into `.agent/memory/ENVIRONMENT.json`.
-- [ ] **M0-03** Research & pin exact latest stable `browser-use` (`>=1.0.11`), `browser-harness`, `pydantic-ai`, `pillow`, and `mcp` into `python/pyproject.toml` and `python/uv.lock`; log verification in `.agent/memory/RESEARCH_NOTES.md` and ADR-009.
-- [ ] **M0-04** Fetch and commit immutable Browser Use Public API V4 OpenAPI 3.1 JSON to `docs/reference/browser-use-cloud-v4.openapi.json` with UTC timestamp + SHA-256 in `docs/reference/browser-use-cloud-v4.provenance.md`.
-- [ ] **M0-05** Scaffold the 8-crate Rust workspace (`crates/core-domain`, `crates/storage`, `crates/browser-runtime`, `crates/agent-runtime`, `crates/policy-security`, `crates/api-server`, `crates/mcp-cli`), `ui/` web control plane, `python/host_worker/`, and `rust-toolchain.toml`.
-- [ ] **M0-06** **Milestone 0 Gate:** Clean workspace builds (`cargo check --workspace`, `uv sync --frozen`, UI typecheck/build), `python3 scripts/agent_status.py --strict`, save `docs/release/M0_EVIDENCE.md`, push to GitHub, and tag `m0-verified`.
+- [x] **M0-01** Verify GitHub remote (`origin main`), configure `core.filemode false`, confirm `docs/specs/Local_Browser_Agent_Platform_PRD_v5.md` and `PSD_v5.md` are present, and verify alignment with `.agent/memory/ARCHITECTURE_INVARIANTS.md`.
+- [x] **M0-02** Run `python3 scripts/bootstrap_workspace.py` to capture host OS, CPU/RAM/GPU, Rust, Python 3.12, `uv`, Node/pnpm, Chromium, FFmpeg, and sandbox/container capabilities into `.agent/memory/ENVIRONMENT.json`.
+- [x] **M0-03** Research & pin exact latest stable `browser-use` (`>=1.0.11`), `browser-harness`, `pydantic-ai`, `pillow`, and `mcp` into `python/pyproject.toml` and `python/uv.lock`; log verification in `.agent/memory/RESEARCH_NOTES.md` and ADR-009.
+- [x] **M0-04** Fetch and commit immutable Browser Use Public API V4 OpenAPI 3.1 JSON to `docs/reference/browser-use-cloud-v4.openapi.json` with UTC timestamp + SHA-256 in `docs/reference/browser-use-cloud-v4.provenance.md`.
+- [x] **M0-05** Scaffold the 8-crate Rust workspace (`crates/core-domain`, `crates/storage`, `crates/browser-runtime`, `crates/agent-runtime`, `crates/policy-security`, `crates/api-server`, `crates/mcp-cli`), `ui/` web control plane, `python/host_worker/`, and `rust-toolchain.toml`.
+- [x] **M0-06** **Milestone 0 Gate:** Clean workspace builds (`cargo check --workspace`, `uv sync --frozen`, UI typecheck/build), `python3 scripts/agent_status.py --strict`, save `docs/release/M0_EVIDENCE.md`, push to GitHub, and tag `m0-verified`.
 
 ---
 

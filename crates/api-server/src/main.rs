@@ -1,0 +1,152 @@
+//! LBAP v5.0 API server. M0 skeleton: binds `127.0.0.1` only (web control
+//! plane law), exposes `/healthz` and `/api/v1/meta`. The full `/api/v1`
+//! surface and the Cloud V4 `/api/v4` facade (verified against the vendored
+//! OpenAPI) are implemented in M1/M2 on this same router.
+
+use std::net::SocketAddr;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::response::Json;
+use axum::routing::get;
+use axum::Router;
+use serde_json::json;
+
+/// Immutable build/runtime facts served by `/api/v1/meta`.
+#[derive(Debug, Clone)]
+pub struct ServerMeta {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub spec: &'static str,
+    pub milestone: &'static str,
+}
+
+impl ServerMeta {
+    #[must_use]
+    pub const fn current() -> Self {
+        Self {
+            name: "local-browser-agent-platform",
+            version: env!("CARGO_PKG_VERSION"),
+            spec: "5.0",
+            milestone: "M0",
+        }
+    }
+}
+
+/// Build the API router. Kept as a function so tests can drive it without a
+/// real listener.
+pub fn build_router(meta: ServerMeta) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route(
+            "/api/v1/meta",
+            get(move |state: State<ServerMeta>| {
+                let meta = state.0.clone();
+                async move { meta_response(&meta) }
+            }),
+        )
+        .with_state(meta)
+}
+
+async fn healthz() -> impl IntoResponse {
+    Json(json!({"status": "ok"}))
+}
+
+fn meta_response(meta: &ServerMeta) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "name": meta.name,
+            "version": meta.version,
+            "spec": meta.spec,
+            "milestone": meta.milestone,
+            "cloud_fallback": false,
+        })),
+    )
+}
+
+/// Bind loopback-only and serve until shutdown.
+pub async fn serve(addr: SocketAddr) -> Result<(), std::io::Error> {
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .finish();
+    let _ = tracing::subscriber::set_global_default(subscriber);
+    let app = build_router(ServerMeta::current());
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("LBAP API server listening on {addr} (loopback-only)");
+    axum::serve(listener, app).await
+}
+
+#[tokio::main]
+async fn main() {
+    let port: u16 = std::env::var("LBAP_API_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8_674);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    if let Err(e) = serve(addr).await {
+        eprintln!("api-server failed: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn healthz_is_ok() {
+        let app = build_router(ServerMeta::current());
+        let res = app
+            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn meta_reports_no_cloud_fallback() {
+        let app = build_router(ServerMeta::current());
+        let res = app
+            .oneshot(
+                Request::get("/api/v1/meta")
+                    .header("host", "127.0.0.1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["name"], "local-browser-agent-platform");
+        assert_eq!(v["spec"], "5.0");
+        assert_eq!(v["milestone"], "M0");
+        assert_eq!(v["cloud_fallback"], false);
+    }
+
+    #[tokio::test]
+    async fn unknown_routes_are_404() {
+        let app = build_router(ServerMeta::current());
+        let res = app
+            .oneshot(Request::get("/api/v1/nope").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+}

@@ -1,0 +1,15 @@
+//! LBAP v5.0 core domain: entities, IDs, state machines, durable event
+//! envelope, and the error taxonomy shared by every crate.
+//!
+//! This crate is intentionally dependency-light and synchronous so it can be
+//! used everywhere (storage, browser-runtime, api-server, mcp-cli).
+
+pub mod error;
+pub mod events;
+pub mod ids;
+pub mod state;
+
+pub use error::DomainError;
+pub use events::{EventEnvelope, EventKind};
+pub use ids::LbapId;
+pub use state::RunState;

@@ -1,0 +1,115 @@
+{
+  "captured_at_utc": "2026-12-04T19:53:30.517458+00:00",
+  "os": {
+    "system": "Linux",
+    "release": "5.10.134-013.15.kangaroo.al8.x86_64",
+    "machine": "x86_64",
+    "cpu_count": 2
+  },
+  "toolchains": {
+    "rustc": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "cargo": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "python3": {
+      "installed": true,
+      "path": "/home/z/.venv/bin/python3",
+      "version": "Python 3.12.16"
+    },
+    "uv": {
+      "installed": true,
+      "path": "/usr/local/bin/uv",
+      "version": "uv 0.13.12 (x86_64-unknown-linux-gnu)"
+    },
+    "node": {
+      "installed": true,
+      "path": "/usr/bin/node",
+      "version": "v24.23.0"
+    },
+    "pnpm": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "git": {
+      "installed": true,
+      "path": "/usr/bin/git",
+      "version": "git version 2.47.3"
+    },
+    "gh": {
+      "installed": false,
+      "path": null,
+      "version": null
+    }
+  },
+  "media_and_browser": {
+    "chromium": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "chromium_browser": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "google_chrome": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "ffmpeg": {
+      "installed": true,
+      "path": "/usr/bin/ffmpeg",
+      "version": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers"
+    }
+  },
+  "gpu": {
+    "nvidia_smi": {
+      "installed": false,
+      "path": null,
+      "version": null
+    }
+  },
+  "sandbox": {
+    "unprivileged_userns_clone": "1",
+    "apparmor_restrict_unprivileged_userns": "not_present",
+    "cgroup_v2": false,
+    "bwrap": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "podman": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "docker": {
+      "installed": false,
+      "path": null,
+      "version": null
+    },
+    "nft": {
+      "installed": false,
+      "path": null,
+      "version": null
+    }
+  },
+  "local_llm_ports_reachable": {
+    "lm_studio_1234": false,
+    "unsloth_8000": false,
+    "unsloth_8888": false,
+    "ollama_11434": false
+  },
+  "spec_files_found": [
+    "docs/specs/Local_Browser_Agent_Platform_PRD_v5.md",
+    "docs/specs/Local_Browser_Agent_Platform_PSD_v5.md"
+  ]
+}

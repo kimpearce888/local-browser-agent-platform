@@ -8,4 +8,13 @@
 
 ---
 
-*(No tasks completed yet — Milestone 0 begins on Turn 1 in `chat.z.ai`.)*
+## Milestone 0: Bootstrap, Research Verification & Skeleton
+
+| Task | Completed (UTC) | Evidence & Verification | Commit |
+|---|---|---|---|
+| **M0-01** Verify GitHub remote + spec presence + invariant alignment | 2026-12-04 | `git push` of starter commit `2d333b7` to `origin main`; PRD/PSD present in `docs/specs/`; ARCHITECTURE_INVARIANTS reviewed against spec | `2d333b7` |
+| **M0-02** `bootstrap_workspace.py` → ENVIRONMENT.json | 2026-12-04 | Probe ran, wrote `.agent/memory/ENVIRONMENT.json` (Linux x86_64, 2 CPU, Python 3.12.16, uv 0.13.12, Node 24.23.0, FFmpeg 7.1.5; rustc 1.100.1 + pnpm 9.15.9 installed this session; no GPU/Chromium; all LLM ports closed) | (bulk M0 commit) |
+| **M0-03** Pin `browser-use` + transitive lock; ADR-009 | 2026-12-04 | Live PyPI queries; `python/pyproject.toml` pins `browser-use==1.0.9` (verified latest stable — `1.0.11` does NOT exist on PyPI, ADR-009); `uv.lock` resolves 70 packages; `uv sync --frozen` + `ruff check` + `pytest` (21 passed) exit 0; ADRs 009/010/011 written, DECISION_LOG + RESEARCH_NOTES updated | (bulk M0 commit) |
+| **M0-04** Vendor Cloud V4 OpenAPI + provenance | 2026-12-04 | `docs/reference/browser-use-cloud-v4.openapi.json` (OpenAPI 3.1.0, 36 paths, 304214 bytes, SHA-256 `5f71836be641f3488deb7c3ff963ac2c5905bdeaa1f1f7eab8b1f5b35c084c27`) + `browser-use-cloud-v4.provenance.md` with append-only ledger | (bulk M0 commit) |
+| **M0-05** Scaffold 8-part workspace + build/test gates | 2026-12-04 | 7 Rust crates + `python/host_worker` + `ui/` written with real tested logic (zero stubs); `cargo fmt --check` / `cargo clippy -D warnings` / `cargo test --workspace` (48 passed) exit 0; `pnpm typecheck && lint && test (2) && build` exit 0; `docs/release/M0_EVIDENCE.md` | (bulk M0 commit) |
+| **M0-06** Milestone 0 Gate | 2026-12-04 | All gate commands in `docs/release/M0_EVIDENCE.md` §1 exit 0; `agent_status.py --strict` PASS (0 stubs); tag `m0-verified` pushed | (checkpoint commit) |

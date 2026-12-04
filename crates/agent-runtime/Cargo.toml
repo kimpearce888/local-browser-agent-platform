@@ -1,0 +1,11 @@
+[package]
+name = "agent-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LBAP v5.0 agent runtime: Rust<->Python IPC framing, local-LLM provider registry, context clamping."
+
+[dependencies]
+serde_json = { workspace = true }
+thiserror = { workspace = true }

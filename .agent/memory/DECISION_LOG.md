@@ -10,5 +10,8 @@
 | ADR-006 | 2026-12-05 | Accepted | **Lean 8-Crate Workspace + 4 Shippable Milestones** — Replaces unbuildable 64-crate one-shot monolith with clean vertical milestones verified end-to-end. |
 | ADR-007 | 2026-12-05 | Accepted | **Drop Non-Core Bloat from Core Scope** — Exclude Firefox/WebKit Playwright engines, macOS iMessage bridge, SAML 2.0/SCIM, `x402` SaaS billing clones, and custom Ed25519 updater. |
 | ADR-008 | 2026-12-05 | Accepted | **SQLite First (M1–M3), PostgreSQL + S3 Optional (M4)** — Eliminates dual-dialect SQLx drift while keeping clean repository traits for M4 server/cluster mode. |
+| ADR-009 | 2026-12-05 | Accepted | **Pin `browser-use==1.0.9` (Verified Latest Stable)** — `1.0.11` does not exist on PyPI; locking a fictional version would violate the zero-unverified-claims law. Exact upstream transitive pins locked via `uv.lock`; re-verify when >=1.0.11 ships. |
+| ADR-010 | 2026-12-05 | Accepted | **Rust Workspace Baseline: Minimal Per-Crate Deps, Verified Versions** — axum 0.8.9 / tokio 1.54.1 / thiserror 2 / uuid v7 1.29.3 / clap 4.6.10 etc. (rmcp 3.12.1, sqlx 0.9.1, reqwest 0.13.5 verified and deferred to M2/M4 milestones that use them) to keep 2-core gate builds fast. |
+| ADR-011 | 2026-12-05 | Accepted | **`rusqlite` (bundled SQLite) for M0–M3 Storage Engine** — Direct PRAGMA/ZDR control (`secure_delete`, `wal_checkpoint`, `VACUUM`), fast builds; repository traits keep the M4 `sqlx`/PostgreSQL adapter swap clean. |
 
-*(Append ADR-009+ here as you make autonomous decisions during M0–M4.)*
+*(Append ADR-012+ here as you make autonomous decisions during M0–M4.)*

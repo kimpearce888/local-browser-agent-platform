@@ -1,0 +1,13 @@
+[package]
+name = "browser-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LBAP v5.0 browser infrastructure: Chromium supervisor, profile cache-stripped snapshots, CDP gateway & multiplexer."
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

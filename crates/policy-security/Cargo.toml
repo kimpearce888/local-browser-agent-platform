@@ -1,0 +1,10 @@
+[package]
+name = "policy-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LBAP v5.0 security plane: egress address classification, telemetry deny list, split-sandbox policy primitives."
+
+[dev-dependencies]
+tempfile = { workspace = true }
