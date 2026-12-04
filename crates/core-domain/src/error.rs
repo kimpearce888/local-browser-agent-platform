@@ -10,6 +10,14 @@ pub enum DomainError {
     #[error("illegal state transition: {from} -> {to}")]
     InvalidTransition { from: RunState, to: RunState },
 
+    /// A non-run lifecycle (browser tree, profile lease…) made an illegal move.
+    #[error("illegal {entity} lifecycle transition: {from} -> {to}")]
+    InvalidLifecycle {
+        entity: &'static str,
+        from: String,
+        to: String,
+    },
+
     /// Input failed validation (bad ID, empty name, out-of-range number…).
     #[error("validation failed: {0}")]
     Validation(String),

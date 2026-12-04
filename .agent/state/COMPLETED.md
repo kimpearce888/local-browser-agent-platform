@@ -17,4 +17,11 @@
 | **M0-03** Pin `browser-use` + transitive lock; ADR-009 | 2026-12-04 | Live PyPI queries; `python/pyproject.toml` pins `browser-use==1.0.9` (verified latest stable — `1.0.11` does NOT exist on PyPI, ADR-009); `uv.lock` resolves 70 packages; `uv sync --frozen` + `ruff check` + `pytest` (21 passed) exit 0; ADRs 009/010/011 written, DECISION_LOG + RESEARCH_NOTES updated | `c99227f` |
 | **M0-04** Vendor Cloud V4 OpenAPI + provenance | 2026-12-04 | `docs/reference/browser-use-cloud-v4.openapi.json` (OpenAPI 3.1.0, 36 paths, 304214 bytes, SHA-256 `5f71836be641f3488deb7c3ff963ac2c5905bdeaa1f1f7eab8b1f5b35c084c27`) + `browser-use-cloud-v4.provenance.md` with append-only ledger | `c99227f` |
 | **M0-05** Scaffold 8-part workspace + build/test gates | 2026-12-04 | 7 Rust crates + `python/host_worker` + `ui/` written with real tested logic (zero stubs); `cargo fmt --check` / `cargo clippy -D warnings` / `cargo test --workspace` (48 passed) exit 0; `pnpm typecheck && lint && test (2) && build` exit 0; `docs/release/M0_EVIDENCE.md` | `c99227f` |
-| **M0-06** Milestone 0 Gate | 2026-12-04 | All gate commands in `docs/release/M0_EVIDENCE.md` §1 exit 0; `agent_status.py --strict` PASS (0 stubs); tag `m0-verified` pushed | (checkpoint commit) |
+| **M0-06** Milestone 0 Gate | 2026-12-04 | All gate commands in `docs/release/M0_EVIDENCE.md` §1 exit 0; `agent_status.py --strict` PASS (0 stubs); tag `m0-verified` pushed | `fee02db` |
+
+## Milestone 1: Core Local Agent + Browser Infra + Local LLM Excellence
+
+| Task | Completed (UTC) | Evidence & Verification | Commit |
+|---|---|---|---|
+| **M1-01** `core-domain` entities, IDs, state machines, error taxonomy, event envelope | 2026-12-04 | Full set implemented + tested: UUIDv7 `LbapId` (ordering/serde), Run state machine (PSD §4 graph), `Session` (single-browser owner), `BrowserLifecycle` (provision→ready→attached→drain→released/crashed), `Profile`+`ProfileLease` (exclusive, non-idempotent re-acquire, CAS-ready revision), `ViewerLease`/`InputLease` (agent/human/readonly, non-stealable, viewport lock), `DomainError` taxonomy (+`InvalidLifecycle`), durable `EventEnvelope`. Rust gate: fmt/clippy `-D warnings`/`cargo test --workspace` = **57 tests exit 0** | (M1-01 commit) |
+| **CI-fix** `pnpm/action-setup@v4` version error on GitHub Actions | 2026-12-04 | `ui/package.json` gained `"packageManager": "pnpm@9.15.9"`; pitfall #15 recorded; web-ui job previously failed at "Setup pnpm & Node" | (M1-01 commit) |
