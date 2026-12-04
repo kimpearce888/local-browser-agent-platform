@@ -23,4 +23,4 @@
 | Session # | Date (UTC) | Git Commit(s) | Tasks Completed | Verification Run | Notes |
 |---|---|---|---|---|---|
 | 0 | 2026-12-05 | Initial starter | GitHub handover kit initialized | `agent_status.py --strict` PASSED | Ready for `chat.z.ai` kickoff via `START_PROMPT_CHAT_Z_AI.md` |
-| 1 | 2026-12-04 | starter push `2d333b7` + M0 bulk + checkpoint | M0-01…M0-06 (6) | Rust 48 tests, Python 21 tests, UI 2 tests, all gates exit 0 | Sandbox had no rustc/pnpm — installed; browser-use pinned 1.0.9 (PyPI truth, ADR-009); Cloud V4 OpenAPI vendored w/ SHA-256 |
+| 1 | 2026-12-04 | `2d333b7`, `c99227f` + checkpoint | M0-01…M0-06 (6) | Rust 48 tests, Python 21 tests, UI 2 tests, all gates exit 0 | Sandbox had no rustc/pnpm — installed; browser-use pinned 1.0.9 (PyPI truth, ADR-009); Cloud V4 OpenAPI vendored w/ SHA-256 |
