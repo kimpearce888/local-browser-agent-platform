@@ -1,11 +1,16 @@
 //! LBAP v5.0 storage engine: SQLite (WAL) via `rusqlite`, embedded
-//! migrations, durable transactional event log, and ZDR secure purge.
+//! migrations, durable transactional event log, idempotent run rows, the
+//! atomic XDG artifact/workspace store, and ZDR secure purge.
 //! PostgreSQL/S3 adapters land in M4 behind the same traits (ADR-008/ADR-011).
 
+pub mod artifacts;
 pub mod engine;
 pub mod events;
 pub mod migrations;
+pub mod runs;
 
+pub use artifacts::{default_store_root, ArtifactError, ArtifactStore};
 pub use engine::{Db, StorageError};
 pub use events::EventStore;
 pub use migrations::MIGRATIONS;
+pub use runs::{Created, RunRow, RunStore};

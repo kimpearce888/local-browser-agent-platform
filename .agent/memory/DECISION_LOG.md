@@ -13,5 +13,6 @@
 | ADR-009 | 2026-12-05 | Accepted | **Pin `browser-use==1.0.9` (Verified Latest Stable)** — `1.0.11` does not exist on PyPI; locking a fictional version would violate the zero-unverified-claims law. Exact upstream transitive pins locked via `uv.lock`; re-verify when >=1.0.11 ships. |
 | ADR-010 | 2026-12-05 | Accepted | **Rust Workspace Baseline: Minimal Per-Crate Deps, Verified Versions** — axum 0.8.9 / tokio 1.54.1 / thiserror 2 / uuid v7 1.29.3 / clap 4.6.10 etc. (rmcp 3.12.1, sqlx 0.9.1, reqwest 0.13.5 verified and deferred to M2/M4 milestones that use them) to keep 2-core gate builds fast. |
 | ADR-011 | 2026-12-05 | Accepted | **`rusqlite` (bundled SQLite) for M0–M3 Storage Engine** — Direct PRAGMA/ZDR control (`secure_delete`, `wal_checkpoint`, `VACUUM`), fast builds; repository traits keep the M4 `sqlx`/PostgreSQL adapter swap clean. |
+| ADR-012 | 2026-12-04 | Accepted | **Idempotent Run Rows + Atomic XDG Artifact Store (M1-02)** — `UNIQUE (project_id, idempotency_key)` on a nullable `runs` column (atomic create-or-get; ZDR purge frees the key), PSD §4 result fields never collapse into status, `ArtifactStore` writes temp-file+rename with component/symlink/escape defenses. |
 
-*(Append ADR-012+ here as you make autonomous decisions during M0–M4.)*
+*(Append ADR-013+ here as you make autonomous decisions during M0–M4.)*

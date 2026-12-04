@@ -18,7 +18,7 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 ## Milestone 1: Core Local Agent + Browser Infra + Local LLM Excellence
 
 - [x] **M1-01** Implement `core-domain` entities, ULID/UUIDv7 IDs, state machines (Run, Session, Browser, ProfileLease, HumanLease), error taxonomy, and durable event envelope.
-- [ ] **M1-02** Implement `storage` SQLite WAL engine, migrations, transactional event log (`run_events`), idempotency keys, and atomic filesystem artifact/workspace store (`XDG` paths, traversal/symlink protection).
+- [x] **M1-02** Implement `storage` SQLite WAL engine, migrations, transactional event log (`run_events`), idempotency keys, and atomic filesystem artifact/workspace store (`XDG` paths, traversal/symlink protection).
 - [ ] **M1-03** Implement `browser-runtime` Chromium manager: pinned Chromium for Testing detection/download with SHA-256 verification, Rust-owned process groups/cgroups, dedicated `user_data_dir`, profile exclusive write leases, and clean process-tree teardown.
 - [ ] **M1-04** Implement `browser-runtime` authenticated CDP Gateway (loopback default, scoped capability tokens, token redaction) and single **CDP Frame & Event Multiplexer** (`Page.startScreencast` with bounded backpressure & ack).
 - [ ] **M1-05** Implement `agent-runtime` Rust<->Python Unix-socket IPC (`lbap.ipc.v1`, inherited FD / protected socket auth) and Python `host_worker` wrapping pinned `browser-use` via `Browser(cdp_url=...)`, disabling telemetry before import, enforcing one-Agent-one-Browser and sequential `add_new_task()`.

@@ -854,6 +854,7 @@ dependencies = [
  "chrono",
  "core-domain",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

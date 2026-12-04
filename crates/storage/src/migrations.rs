@@ -6,9 +6,10 @@ use crate::engine::{Db, StorageError};
 
 /// Every migration that has ever shipped, in application order. NEVER edit or
 /// reorder existing entries; append new ones with the next version number.
-pub const MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    r#"
+pub const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        r#"
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version    INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL
@@ -24,7 +25,36 @@ pub const MIGRATIONS: &[(i64, &str)] = &[(
         CREATE INDEX IF NOT EXISTS idx_run_events_run_id
             ON run_events (run_id, sequence);
         "#,
-)];
+    ),
+    (
+        2,
+        // Durable run rows (PSD §4): execution status and task success are
+        // NEVER collapsed — run_status, is_done, is_successful (nullable),
+        // judgement, final_result, structured_output and usage persist
+        // independently. Side-effecting creates carry a unique
+        // (project_id, idempotency_key) pair; NULL keys are never unique.
+        r#"
+        CREATE TABLE IF NOT EXISTS runs (
+            id                TEXT PRIMARY KEY,
+            project_id        TEXT    NOT NULL,
+            session_id        TEXT    NOT NULL,
+            idempotency_key   TEXT,
+            run_status        TEXT    NOT NULL DEFAULT 'created',
+            is_done           INTEGER NOT NULL DEFAULT 0,
+            is_successful     INTEGER,
+            judgement         TEXT,
+            final_result      TEXT,
+            structured_output TEXT,
+            usage             TEXT,
+            created_at        TEXT    NOT NULL,
+            updated_at        TEXT    NOT NULL,
+            UNIQUE (project_id, idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_runs_project
+            ON runs (project_id, created_at);
+        "#,
+    ),
+];
 
 /// Apply all pending migrations inside one transaction per migration.
 pub fn apply(db: &Db) -> Result<(), StorageError> {

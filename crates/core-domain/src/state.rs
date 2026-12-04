@@ -116,6 +116,29 @@ impl std::fmt::Display for RunState {
     }
 }
 
+impl std::str::FromStr for RunState {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let state = match s {
+            "created" => RunState::Created,
+            "validating" => RunState::Validating,
+            "queued" => RunState::Queued,
+            "provisioning" => RunState::Provisioning,
+            "running" => RunState::Running,
+            "awaiting_human" => RunState::AwaitingHuman,
+            "completed" => RunState::Completed,
+            "failed" => RunState::Failed,
+            "timed_out" => RunState::TimedOut,
+            "cancelled" => RunState::Cancelled,
+            "interrupted" => RunState::Interrupted,
+            "recovery_required" => RunState::RecoveryRequired,
+            other => return Err(format!("unknown run status '{other}'")),
+        };
+        Ok(state)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +234,19 @@ mod tests {
         );
         let back: RunState = serde_json::from_str("\"timed_out\"").unwrap();
         assert_eq!(back, RunState::TimedOut);
+    }
+
+    #[test]
+    fn from_str_roundtrips_display_and_rejects_unknown() {
+        for state in [
+            RunState::Created,
+            RunState::AwaitingHuman,
+            RunState::TimedOut,
+            RunState::RecoveryRequired,
+        ] {
+            assert_eq!(state.to_string().parse::<RunState>().unwrap(), state);
+        }
+        assert!("vanished".parse::<RunState>().is_err());
+        assert!("".parse::<RunState>().is_err());
     }
 }
