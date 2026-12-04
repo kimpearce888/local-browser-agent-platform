@@ -31,7 +31,7 @@ source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 75 pas
 - Never commit `tool-results/`, `target/`, `node_modules/`, `.venv/`, `__pycache__/`, or any token.
 
 ## 4. Open Risks / Watchlist
-- CI verified green end-to-end (all 4 jobs) on `e01bebd`; M1-02 push re-checks CI (rust-workspace carries 75 tests now).
+- CI verified green end-to-end on `d5c0e03` (M1-02 push, all 4 jobs success) — no open CI risk.
 - `RunStore::transition` intentionally derives `is_done` from terminality only; judge/usage/result setters NEVER flip status (PSD §4) — keep that invariant when the M1-05 supervisor writes rows.
 - `runs.session_id` has no FK yet (sessions table lands with the supervisor) — documented in ADR-012; add the FK when M1-05 introduces sessions.
 - Sandbox has no GPU/Chromium/local-LLM server; M1-11's E2E must use the deterministic mock OpenAI-compatible HTTP server and honestly detect missing Chromium rather than faking results.
