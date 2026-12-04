@@ -1,0 +1,89 @@
+name: LBAP CI & Zero-Stub Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  agent-hygiene:
+    name: Agent State & Zero-Stub Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run strict agent status & stub gate
+        run: python3 scripts/agent_status.py --strict
+      - name: Check no leaked secrets or sandbox junk
+        run: python3 scripts/git_sync.py --check-only
+
+  rust-workspace:
+    name: Rust Build, Clippy & Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check if Cargo.toml exists
+        id: check
+        run: echo "exists=$(test -f Cargo.toml && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Setup Rust
+        if: steps.check.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format, Clippy & Test
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  python-worker:
+    name: Python Host Worker Lint & Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check if python/pyproject.toml exists
+        id: check
+        run: echo "exists=$(test -f python/pyproject.toml && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Setup uv
+        if: steps.check.outputs.exists == 'true'
+        uses: astral-sh/setup-uv@v4
+      - name: Sync, Lint & Test
+        if: steps.check.outputs.exists == 'true'
+        working-directory: python
+        run: |
+          uv sync --frozen
+          uv run --frozen ruff check .
+          uv run --frozen pytest -v
+
+  web-ui:
+    name: Web Control Plane Typecheck & Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check if ui/package.json exists
+        id: check
+        run: echo "exists=$(test -f ui/package.json && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Setup pnpm & Node
+        if: steps.check.outputs.exists == 'true'
+        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.exists == 'true'
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Install, Typecheck, Test & Build
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build

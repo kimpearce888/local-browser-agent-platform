@@ -1,0 +1,186 @@
+{
+  "schema_version": "1.0",
+  "spec_version": "5.0",
+  "last_updated_utc": "2026-12-05T00:00:00Z",
+  "crates": [
+    "crates/core-domain",
+    "crates/storage",
+    "crates/browser-runtime",
+    "crates/agent-runtime",
+    "crates/policy-security",
+    "crates/api-server",
+    "crates/mcp-cli",
+    "ui",
+    "python/host_worker"
+  ],
+  "requirements": [
+    {
+      "id": "REQ-ENGINE-01",
+      "milestone": "M1",
+      "title": "Pinned upstream browser-use >=1.0.11 with Python REPL & raw CDP preserved",
+      "owner": "crates/agent-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-BROWSER-01",
+      "milestone": "M1",
+      "title": "Rust-owned Chromium lifecycle always passing authenticated Browser(cdp_url=...)",
+      "owner": "crates/browser-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-CDP-MUX-01",
+      "milestone": "M1",
+      "title": "Single Rust CDP Frame & Event Multiplexer owning Page.startScreencast",
+      "owner": "crates/browser-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-LLM-01",
+      "milestone": "M1",
+      "title": "First-class LM Studio, Unsloth Studio, Ollama, llama.cpp, vLLM, SGLang adapters",
+      "owner": "crates/agent-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-LLM-02",
+      "milestone": "M1",
+      "title": "Auto context clamping, GPU/VRAM slot scheduler, non-VLM text mode, local search, separate post-run judge",
+      "owner": "crates/agent-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-PROFILE-01",
+      "milestone": "M1",
+      "title": "Persistent browser profiles with exclusive leases, cache-stripped snapshots, clone-on-use",
+      "owner": "crates/browser-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-HIL-01",
+      "milestone": "M1",
+      "title": "Live browser viewer, human takeover lease, timeout-safe in-run handoff, native window fallback",
+      "owner": "ui",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-V4-01",
+      "milestone": "M2",
+      "title": "Cloud V4 compatible /api/v4 facade verified against vendored OpenAPI JSON and real browser-use-sdk",
+      "owner": "crates/api-server",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-REC-01",
+      "milestone": "M2",
+      "title": "Wall-clock-paced MP4 video recording & redacted HAR 1.2 network capture",
+      "owner": "crates/browser-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-EXT-01",
+      "milestone": "M2",
+      "title": "Manifest V3 extension import, permission review, per-profile assignment",
+      "owner": "crates/browser-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-PROXY-01",
+      "milestone": "M2",
+      "title": "Proxy provider profiles, authenticated local proxy endpoint, stealth backend plugin interface",
+      "owner": "crates/policy-security",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-CLI-MCP-01",
+      "milestone": "M2",
+      "title": "Full lbap CLI + dual-era MCP server (2026-07-28 stateless & 2025-11-25 legacy via rmcp)",
+      "owner": "crates/mcp-cli",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-SKILL-01",
+      "milestone": "M2",
+      "title": "Native Browser Use SKILL.md and agent_helpers.py support",
+      "owner": "crates/agent-runtime",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-SANDBOX-01",
+      "milestone": "M3",
+      "title": "Split Sandbox (Chromium isolated from Python REPL; zero profile FS exposure to Python)",
+      "owner": "crates/policy-security",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-EGRESS-01",
+      "milestone": "M3",
+      "title": "Split-Plane Egress Proxy covering Chromium & Python; bridges only local LLM inference; blocks SSRF & telemetry",
+      "owner": "crates/policy-security",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-VAULT-01",
+      "milestone": "M3",
+      "title": "Encrypted vault, domain-bound credential fill broker, TOTP/2FA, 1Password adapter, canary redaction",
+      "owner": "crates/policy-security",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-ZDR-01",
+      "milestone": "M3",
+      "title": "Zero Data Retention with SQLite secure_delete + WAL checkpoint + VACUUM + temp cleanup",
+      "owner": "crates/storage",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-TEAMS-01",
+      "milestone": "M3",
+      "title": "Multi-agent DAG orchestration + reusable versioned scripts/workflows + cron/webhook scheduler",
+      "owner": "crates/core-domain",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-CLUSTER-01",
+      "milestone": "M4",
+      "title": "PostgreSQL + S3/MinIO + mTLS gRPC cluster workers with fencing-token leases",
+      "owner": "crates/storage",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-PAY-01",
+      "milestone": "M4",
+      "title": "Payment & tokenized-secret adapters (Stripe Link, Agentcard scoped CDP observer, Evervault CA proxy)",
+      "owner": "crates/policy-security",
+      "status": "pending",
+      "tests": []
+    },
+    {
+      "id": "REQ-PKG-01",
+      "milestone": "M4",
+      "title": "Linux .deb, Docker Compose, cross-platform builds, SBOM, docs, and verified release evidence",
+      "owner": "packaging",
+      "status": "pending",
+      "tests": []
+    }
+  ]
+}
