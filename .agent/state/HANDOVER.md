@@ -3,7 +3,7 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-05 (Session 10 — M1-10 complete)
+- **Last Updated (UTC):** 2026-12-05 (Session 10 — M1-10 complete; CI green on `778fe98`)
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
 - **Next Atomic Task:** `M1-11` — **Milestone 1 Acceptance Gate** (TODO.md L30): end-to-end automated test (local fixture LLM + local Chromium) proving setup -> qualify -> run -> live viewer -> human takeover -> return -> follow-up (`add_new_task()`) -> persistent profile survives restart -> zero orphan processes -> zero outbound telemetry. Save `docs/release/M1_EVIDENCE.md`, push, tag `m1-verified`. The control plane is now in place to drive/observe this flow; production wiring needed: gateway attach → ViewerState (M1-09), run creation/worker drive (agent-runtime IPC), cleanup verify (supervisor).
