@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-05 (Session 14 — M1 COMPLETE (tag m1-verified, gate green); M2-01 done: durable sessions/workspaces/message queues per ADR-022; next M2-02); ONE gate leg remains, handoff note in Next Atomic Task)
+- **Last Updated (UTC):** 2026-12-05 (Session 15 — M2-01+M2-02 done (ADR-022/023): durable layer + full /api/v4 facade verified against vendored openapi; next M2-03 browser-use-sdk live compat suite); M2-01 done: durable sessions/workspaces/message queues per ADR-022; next M2-02); ONE gate leg remains, handoff note in Next Atomic Task)
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
-- **Next Atomic Task:** **M2-02** — Cloud V4 Compatibility API `/api/v4` on the M2-01 domain stores (sessions/workspaces/queues ready; wire shapes in `docs/reference/browser-use-cloud-v4.openapi.json`). Physical workspace file IO (multipart upload, staged dirs, browser downloads, `WorkspaceFileInfo.url`) lands there. Post-6ed31bc note: `HANDOVER.md` at `6ed31bc` was corrupted (2.6 MB string-replace blowup) — repaired at this commit; use `358e9d4` content as the base.
+- **Next Atomic Task:** **M2-03** — run the real `browser-use-sdk` (Python) integration suite directly against `http://127.0.0.1:<port>/api/v4` and record the exact compatibility report (which SDK methods hit which routes, pass/fail per call, gaps). The surface is ready: runs/sessions/queue/workspaces/browsers/profiles/network-policies/extensions are schema-validated; share/proxy-update are 501 with plannedMilestone pointers. Keep the pip-network offline fallback in mind (SDK may need `uv`/pip in sandbox — if unreachable, vendor the SDK's request map from its source and note it honestly in the report).
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false

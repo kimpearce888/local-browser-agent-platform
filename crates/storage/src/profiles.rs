@@ -236,6 +236,29 @@ impl ProfileStore {
     }
 
     /// Stamp `last_used_at` (clone-on-use bookkeeping).
+    /// Rename a profile (v4 `PATCH /profiles/{id}` name field).
+    pub fn rename(db: &Db, profile_id: LbapId, name: &str) -> Result<ProfileRow, StorageError> {
+        if name.trim().is_empty() {
+            return Err(StorageError::Invariant(
+                "profile name must not be empty".to_string(),
+            ));
+        }
+        Self::get(db, profile_id)?
+            .ok_or_else(|| StorageError::Invariant(format!("profile {profile_id} not found")))?;
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE profiles SET name = ?2, updated_at = ?3 WHERE id = ?1",
+                rusqlite::params![
+                    profile_id.to_string(),
+                    name.trim(),
+                    chrono::Utc::now().to_rfc3339()
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(Self::get(db, profile_id)?.expect("row just updated"))
+    }
+
     pub fn touch(db: &Db, profile_id: LbapId) -> Result<(), StorageError> {
         let id = profile_id.to_string();
         let now = chrono::Utc::now().to_rfc3339();

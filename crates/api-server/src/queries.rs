@@ -114,7 +114,9 @@ pub fn build_router(
         .route("/api/v1/agents", get(agents));
     // viewer::build_router already carries the base routes (/healthz,
     // /api/v1/meta), so IT is the trunk; queries merge onto it.
-    crate::viewer::build_router(viewer, state.meta.clone()).merge(queries.with_state(state))
+    crate::viewer::build_router(viewer, state.meta.clone())
+        .merge(queries.with_state(state.clone()))
+        .merge(crate::v4::router().with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics

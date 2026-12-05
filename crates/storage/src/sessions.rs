@@ -15,6 +15,20 @@ pub struct SessionRow {
     pub status: SessionState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<LbapId>,
+    /// The task the session was created for (v4 `SessionInfo.task`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_run_id: Option<LbapId>,
+    /// Session spending cap in USD (v4 cost-cap budget scope).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_cap_usd: Option<f64>,
+    /// Free-form JSON metadata (browser settings: allowResizing,
+    /// pdfRendererEnabled, screen dims, timeout, extension ids…).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -23,21 +37,90 @@ pub struct SessionRow {
 pub struct SessionStore;
 
 impl SessionStore {
-    /// Create a session in the `queued` state.
-    pub fn create(db: &Db, project_id: LbapId) -> Result<SessionRow, StorageError> {
+    /// Create a session in the `queued` state, optionally with the v4
+    /// context (task, workspace binding, browser metadata) known up front.
+    pub fn create_with_context(
+        db: &Db,
+        project_id: LbapId,
+        task: Option<&str>,
+        workspace_id: Option<LbapId>,
+        metadata: Option<&serde_json::Value>,
+    ) -> Result<SessionRow, StorageError> {
         let id = LbapId::generate();
         let now = chrono::Utc::now().to_rfc3339();
         db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO sessions (id, project_id, status, created_at, updated_at)
-                 VALUES (?1, ?2, 'queued', ?3, ?3)",
-                rusqlite::params![id.to_string(), project_id.to_string(), now],
+                "INSERT INTO sessions (id, project_id, status, workspace_id, task, metadata, created_at, updated_at)
+                 VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?6, ?6)",
+                rusqlite::params![
+                    id.to_string(),
+                    project_id.to_string(),
+                    workspace_id.map(|w| w.to_string()),
+                    task,
+                    metadata.map(|m| m.to_string()),
+                    now
+                ],
             )?;
             Ok(())
         })?;
         Self::get(db, id)?.ok_or(StorageError::Invariant(
             "session INSERT succeeded but the row is unreadable — corrupt index".to_string(),
         ))
+    }
+
+    /// Create a session in the `queued` state.
+    pub fn create(db: &Db, project_id: LbapId) -> Result<SessionRow, StorageError> {
+        Self::create_with_context(db, project_id, None, None, None)
+    }
+
+    /// Patch mutable v4 context fields. `metadata` REPLACES the JSON blob.
+    pub fn update(
+        db: &Db,
+        session_id: LbapId,
+        patch: &SessionPatch,
+    ) -> Result<SessionRow, StorageError> {
+        // Validate the row exists first (a no-op UPDATE on a missing id
+        // would otherwise pretend success).
+        Self::get(db, session_id)?
+            .ok_or_else(|| StorageError::Invariant(format!("session {session_id} not found")))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET
+                     title = COALESCE(?2, title),
+                     task = COALESCE(?3, task),
+                     metadata = COALESCE(?4, metadata),
+                     cost_cap_usd = CASE WHEN ?5 THEN NULL ELSE COALESCE(?6, cost_cap_usd) END,
+                     updated_at = ?7
+                 WHERE id = ?1",
+                rusqlite::params![
+                    session_id.to_string(),
+                    patch.title,
+                    patch.task,
+                    patch.metadata.as_ref().map(|m| m.to_string()),
+                    patch.clear_cost_cap,
+                    patch.cost_cap_usd,
+                    now
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(Self::get(db, session_id)?.expect("row just updated"))
+    }
+
+    /// Record the newest run bound to this session (v4 `latestRunId`).
+    pub fn set_latest_run(db: &Db, session_id: LbapId, run_id: LbapId) -> Result<(), StorageError> {
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET latest_run_id = ?2, updated_at = ?3 WHERE id = ?1",
+                rusqlite::params![
+                    session_id.to_string(),
+                    run_id.to_string(),
+                    chrono::Utc::now().to_rfc3339()
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     /// Fetch one session.
@@ -135,6 +218,16 @@ impl SessionStore {
     }
 }
 
+/// Patch payload for `SessionStore::update` — `None` leaves the column.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionPatch {
+    pub title: Option<String>,
+    pub task: Option<String>,
+    pub metadata: Option<serde_json::Value>,
+    pub cost_cap_usd: Option<f64>,
+    pub clear_cost_cap: bool,
+}
+
 fn row_to_session(row: &rusqlite::Row<'_>) -> Result<SessionRow, rusqlite::Error> {
     let status_raw: String = row.get("status")?;
     Ok(SessionRow {
@@ -148,6 +241,15 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> Result<SessionRow, rusqlite::Error
         workspace_id: row
             .get::<_, Option<String>>("workspace_id")?
             .and_then(|w| LbapId::parse(&w).ok()),
+        task: row.get("task")?,
+        title: row.get("title")?,
+        latest_run_id: row
+            .get::<_, Option<String>>("latest_run_id")?
+            .and_then(|w| LbapId::parse(&w).ok()),
+        cost_cap_usd: row.get("cost_cap_usd")?,
+        metadata: row
+            .get::<_, Option<String>>("metadata")?
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })

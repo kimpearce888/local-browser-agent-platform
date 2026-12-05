@@ -64,3 +64,24 @@
    `query_row(...)` fails to coerce rusqlite::Error → StorageError — use
    `.map_err(StorageError::from)`; and `[x.to_string()]` param arrays can
    mismatch — prefer `params!`.
+
+
+## 2026-12-05 — M2-02 lessons (ADR-023)
+
+1. **Facade owns status mapping, never the store**: v4 lacks LBAP's
+   created/validating/provisioning — `v4_run_status()` folds them into
+   queued/dispatching; BrowserSessionStatus is a two-state VIEW
+   (active|stopped) over the session graph.
+2. **An openapi-driven validator earns its keep immediately**: it caught
+   4 real drifts (enum values, NetworkPolicyDomainList wrapper objects,
+   IntegrationResponse full field list, list-view projections trimmed
+   below required fields). Fix the facade, never the validator.
+3. **ExtensionStore path seam**: derive `{id}.zip` from a caller-chosen
+   id (register_with_id, ADR-021 pattern) BEFORE writing bytes — the
+   register-then-rename dance leaves path/id mismatches.
+4. **Error→status mapping is coarse**: keep store messages carrying the
+   keyword the facade maps on ("must" → 409), or the mapping silently
+   degrades to 500.
+5. **Sandbox toolchain churn**: rustup/CARGO_HOME does not survive every
+   recycle — reinstall with `rustup-init -y --profile minimal` when
+   `cargo: command not found`; repo files always survive.

@@ -30,6 +30,12 @@ pub struct RunRow {
     pub structured_output: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<serde_json::Value>,
+    /// Model id requested at run creation (v4 `RunSummary.model`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Task text (v4 `RunSummary.task`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -162,6 +168,16 @@ impl RunStore {
         Ok(Self::get(db, run_id)?.expect("row just updated"))
     }
 
+    /// Record the requested model id (v4 `RunSummary.model`).
+    pub fn set_model(db: &Db, run_id: LbapId, model: &str) -> Result<(), StorageError> {
+        Self::set_column(db, run_id, "model", Some(model.to_string()))
+    }
+
+    /// Record the task text (v4 `RunSummary.task`).
+    pub fn set_task(db: &Db, run_id: LbapId, task: &str) -> Result<(), StorageError> {
+        Self::set_column(db, run_id, "task", Some(task.to_string()))
+    }
+
     /// Record the agent's final result text (does NOT touch `run_status`).
     pub fn set_final_result(
         db: &Db,
@@ -253,7 +269,14 @@ impl RunStore {
     ) -> Result<(), StorageError> {
         // Column names come only from the fixed call sites above — never user
         // input — so the identifier interpolation here is safe.
-        const ALLOWED: &[&str] = &["final_result", "structured_output", "judgement", "usage"];
+        const ALLOWED: &[&str] = &[
+            "final_result",
+            "structured_output",
+            "judgement",
+            "usage",
+            "model",
+            "task",
+        ];
         if !ALLOWED.contains(&column) {
             return Err(StorageError::Invariant(format!("unknown column {column}")));
         }
@@ -290,6 +313,8 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> Result<RunRow, rusqlite::Error> {
     let judgement: Option<String> = row.get("judgement")?;
     let structured: Option<String> = row.get("structured_output")?;
     let usage: Option<String> = row.get("usage")?;
+    let model: Option<String> = row.get("model")?;
+    let task: Option<String> = row.get("task")?;
     let parse_json = |raw: Option<String>| -> Result<Option<serde_json::Value>, rusqlite::Error> {
         raw.map(|s| serde_json::from_str(&s))
             .transpose()
@@ -338,6 +363,8 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> Result<RunRow, rusqlite::Error> {
         final_result: row.get("final_result")?,
         structured_output: parse_json(structured)?,
         usage: parse_json(usage)?,
+        model,
+        task,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })

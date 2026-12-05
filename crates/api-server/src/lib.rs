@@ -20,6 +20,8 @@ use serde_json::json;
 
 pub mod attach;
 pub mod queries;
+pub mod v4;
+pub mod v4b;
 pub mod viewer;
 
 /// Immutable build/runtime facts served by `/api/v1/meta`.
@@ -38,7 +40,7 @@ impl ServerMeta {
             name: "local-browser-agent-platform",
             version: env!("CARGO_PKG_VERSION"),
             spec: "5.0",
-            milestone: "M1",
+            milestone: "M2",
         }
     }
 }
@@ -164,7 +166,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["name"], "local-browser-agent-platform");
         assert_eq!(v["spec"], "5.0");
-        assert_eq!(v["milestone"], "M1");
+        assert_eq!(v["milestone"], "M2");
         assert_eq!(v["cloud_fallback"], false);
     }
 

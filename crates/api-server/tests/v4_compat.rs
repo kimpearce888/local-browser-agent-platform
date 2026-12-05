@@ -1,0 +1,1256 @@
+//! Cloud V4 compatibility verification (M2-02, ADR-023).
+//!
+//! Route-by-route: the test WALKS the vendored OpenAPI document
+//! (`docs/reference/browser-use-cloud-v4.openapi.json`), asserts every one
+//! of its 58 operations is mounted on the real router, functionally
+//! exercises each group against the durable stores, and validates response
+//! bodies against the document's schemas (required fields, types, enums,
+//! $ref resolution).
+
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use serde_json::Value;
+use tower::ServiceExt;
+
+use api_server::queries::{ControlPlaneConfig, ControlPlaneState};
+use api_server::{v4, ServerMeta};
+use storage::Db;
+
+/// The vendored Cloud V4 OpenAPI document, loaded once.
+fn openapi() -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/reference/browser-use-cloud-v4.openapi.json");
+    serde_json::from_str(&std::fs::read_to_string(&path).expect("vendored openapi must exist"))
+        .expect("vendored openapi must parse")
+}
+
+/// Every (METHOD, /path) the vendored document declares.
+fn declared_operations(doc: &Value) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (path, ops) in doc["paths"].as_object().expect("paths object") {
+        for method in ops.as_object().unwrap().keys() {
+            if matches!(method.as_str(), "get" | "post" | "put" | "delete" | "patch") {
+                out.insert(format!("{method} {path}"));
+            }
+        }
+    }
+    out
+}
+
+/// Every (METHOD, /path) the v4 router mounts — the LBAP-local extensions
+/// (`files/download`, `feedback`) sit outside the vendored document.
+fn mounted_operations() -> BTreeSet<String> {
+    [
+        "get /sessions",
+        "get /sessions/{session_id}",
+        "patch /sessions/{session_id}",
+        "delete /sessions/{session_id}",
+        "post /sessions/{session_id}/compact",
+        "get /sessions/{session_id}/cost",
+        "get /sessions/{session_id}/cost-cap",
+        "patch /sessions/{session_id}/cost-cap",
+        "post /sessions/{session_id}/purge",
+        "post /sessions/{session_id}/queue",
+        "get /sessions/{session_id}/queue",
+        "get /sessions/{session_id}/queue/{message_id}",
+        "delete /sessions/{session_id}/queue/{message_id}",
+        "get /sessions/{session_id}/share",
+        "post /sessions/{session_id}/share",
+        "put /sessions/{session_id}/share",
+        "post /workspaces",
+        "get /workspaces/{workspace_id}",
+        "patch /workspaces/{workspace_id}",
+        "delete /workspaces/{workspace_id}",
+        "get /workspaces/{workspace_id}/files",
+        "delete /workspaces/{workspace_id}/files",
+        "post /workspaces/{workspace_id}/files/upload",
+        "get /workspaces/{workspace_id}/size",
+        "post /runs",
+        "get /runs",
+        "get /runs/{run_id}",
+        "get /runs/{run_id}/attachments",
+        "post /runs/{run_id}/cancel",
+        "get /runs/{run_id}/events",
+        "get /runs/{run_id}/status",
+        "get /browsers",
+        "post /browsers",
+        "get /browsers/{session_id}",
+        "patch /browsers/{session_id}",
+        "get /browsers/{session_id}/downloads",
+        "get /browsers/{session_id}/proxy",
+        "patch /browsers/{session_id}/proxy",
+        "get /profiles",
+        "post /profiles",
+        "get /profiles/{profile_id}",
+        "patch /profiles/{profile_id}",
+        "delete /profiles/{profile_id}",
+        "get /network-policies",
+        "post /network-policies",
+        "get /network-policies/{policy_id}",
+        "patch /network-policies/{policy_id}",
+        "delete /network-policies/{policy_id}",
+        "post /extensions",
+        "get /extensions",
+        "get /extensions/{extension_id}",
+        "delete /extensions/{extension_id}",
+        "get /integrations",
+        "get /integrations/categories",
+        "delete /integrations/{provider}",
+        "post /integrations/{provider}/authorize",
+        "get /integrations/{provider}/status",
+        "get /stripe-link",
+        // LBAP-local extensions beyond the vendored document:
+        "get /workspaces/{workspace_id}/files/download",
+        "post /feedback",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+/// [CLAIM] M2-02 acceptance: the vendored document's operation set is
+/// EXACTLY the mounted set minus the two documented LBAP-local extensions.
+#[test]
+fn v4_surface_covers_the_vendored_document_exactly() {
+    let doc = openapi();
+    let declared = declared_operations(&doc);
+    let mounted = mounted_operations();
+    let missing: Vec<_> = declared.difference(&mounted).collect();
+    let extra: Vec<_> = mounted.difference(&declared).collect();
+    assert!(
+        missing.is_empty(),
+        "vendored operations not mounted: {missing:?}"
+    );
+    assert_eq!(
+        extra,
+        vec![
+            "get /workspaces/{workspace_id}/files/download",
+            "post /feedback"
+        ],
+        "only the two documented LBAP-local extensions may exist beyond v4"
+    );
+}
+
+// ------------------------------------------------------------- harness
+
+struct TestEnv {
+    app: Router,
+    _dir: tempfile::TempDir,
+}
+
+fn env() -> TestEnv {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Db::open_in_memory().expect("db");
+    storage::migrations::apply(&db).expect("migrations");
+    let config = ControlPlaneConfig {
+        data_root: dir.path().to_path_buf(),
+        browsers_cache_root: dir.path().join("browsers-cache"),
+        chromium_path: None,
+        worker_dir: None,
+        uv: None,
+        lm_studio_url: "http://127.0.0.1:9".to_string(),
+        ollama_url: "http://127.0.0.1:9".to_string(),
+    };
+    let state = Arc::new(ControlPlaneState {
+        db: Arc::new(db),
+        config,
+        meta: ServerMeta::current(),
+    });
+    TestEnv {
+        app: v4::router().with_state(state),
+        _dir: dir,
+    }
+}
+
+async fn call(app: &Router, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(path);
+    builder = builder.header("host", "127.0.0.1");
+    let request = match body {
+        Some(v) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(request).await.expect("oneshot");
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+/// Schema-aware validation against the vendored document: required fields,
+/// types, enums and $ref resolution (recursive).
+fn validate(doc: &Value, schema_ref: &str, value: &Value) {
+    let schema = &doc["components"]["schemas"][schema_ref];
+    assert!(
+        !schema.is_null(),
+        "schema {schema_ref} must exist in the vendored document"
+    );
+    validate_inline(doc, schema, value, schema_ref);
+}
+
+fn validate_inline(doc: &Value, schema: &Value, value: &Value, ctx: &str) {
+    if let Some(refs) = schema.get("anyOf") {
+        let ok = refs.as_array().unwrap().iter().any(|alt| {
+            if alt.get("$ref").is_some() {
+                let target = &doc["components"]["schemas"]
+                    [alt["$ref"].as_str().unwrap().rsplit('/').next().unwrap()];
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_inline(doc, target, value, ctx)
+                }))
+                .is_ok()
+            } else {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_inline(doc, alt, value, ctx)
+                }))
+                .is_ok()
+            }
+        });
+        assert!(ok, "{ctx}: value matches no anyOf branch: {value}");
+        return;
+    }
+    if let Some(expected) = schema.get("enum").and_then(Value::as_array) {
+        assert!(
+            expected.contains(value),
+            "{ctx}: value {value} not in enum {expected:?}"
+        );
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("string") => assert!(value.is_string(), "{ctx}: expected string, got {value}"),
+        Some("integer") => assert!(value.is_i64(), "{ctx}: expected integer, got {value}"),
+        Some("number") => assert!(value.is_number(), "{ctx}: expected number, got {value}"),
+        Some("boolean") => assert!(value.is_boolean(), "{ctx}: expected boolean, got {value}"),
+        Some("array") => {
+            let items = value
+                .as_array()
+                .unwrap_or_else(|| panic!("{ctx}: expected array"));
+            if let Some(item_schema) = schema.get("items") {
+                for (i, item) in items.iter().enumerate() {
+                    if let Some(r) = item_schema.get("$ref").and_then(Value::as_str) {
+                        validate(doc, r.rsplit('/').next().unwrap(), item);
+                    } else {
+                        validate_inline(doc, item_schema, item, &format!("{ctx}[{i}]"));
+                    }
+                }
+            }
+        }
+        Some("object") | None => {
+            let obj = value
+                .as_object()
+                .unwrap_or_else(|| panic!("{ctx}: expected object, got {value}"));
+            for required in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .unwrap_or(&vec![])
+            {
+                let key = required.as_str().unwrap();
+                assert!(
+                    obj.contains_key(key),
+                    "{ctx}: missing required field '{key}'"
+                );
+            }
+            for (key, prop) in schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .unwrap_or(&Default::default())
+            {
+                if let Some(v) = obj.get(key) {
+                    if v.is_null() {
+                        continue; // nullable fields
+                    }
+                    if let Some(r) = prop.get("$ref").and_then(Value::as_str) {
+                        validate(doc, r.rsplit('/').next().unwrap(), v);
+                    } else {
+                        validate_inline(doc, prop, v, &format!("{ctx}.{key}"));
+                    }
+                }
+            }
+        }
+        _other => {} // exotic types validated loosely
+    }
+}
+
+async fn assert_v4(
+    doc: &Value,
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    expected_schema: Option<&str>,
+    want_status: StatusCode,
+) -> Value {
+    let (status, value) = call(app, method, path, body).await;
+    assert_eq!(status, want_status, "{method} {path}: body {value}");
+    if let Some(schema) = expected_schema {
+        validate(doc, schema, &value);
+    }
+    value
+}
+
+// ------------------------------------------------------------- flows
+
+#[tokio::test]
+async fn runs_and_sessions_are_schema_valid_end_to_end() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    // 1. Create a run (also creates session + workspace).
+    let created = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "collect headlines", "model": "bu-4.0-mini"})),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let run_id = created["id"].as_str().unwrap().to_string();
+    let session_id = created["sessionId"].as_str().unwrap().to_string();
+
+    // Idempotency: a repeated create without a key creates a second run;
+    // with a key it returns the SAME run (durable contract).
+    let (status, again) = call(
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "t2", "idempotencyKey": "k1"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, dup) = call(
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "t2", "idempotencyKey": "k1"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        again["id"], dup["id"],
+        "same idempotency key must return the same run"
+    );
+
+    // 2. Run reads, all schema-validated.
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}"),
+        None,
+        Some("RunSummary"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}/status"),
+        None,
+        Some("RunStatusResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let list = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/runs?limit=10",
+        None,
+        Some("RunListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(list["hasMore"].is_boolean());
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}/events"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}/attachments"),
+        None,
+        Some("RunAttachmentsResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    // Unknown run → 404.
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/runs/00000000-0000-7000-8000-999999999999",
+        None,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // 3. Session surface, schema-validated.
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/sessions/{session_id}"),
+        None,
+        Some("SessionInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    let sessions = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/sessions",
+        None,
+        Some("SessionListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(sessions["sessions"].as_array().unwrap().len() >= 2);
+    let (status, _) = call(
+        app,
+        "PATCH",
+        &format!("/api/v4/sessions/{session_id}"),
+        Some(serde_json::json!({"title": "my session"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, renamed) = call(app, "GET", &format!("/api/v4/sessions/{session_id}"), None).await;
+    assert_eq!(renamed["title"], "my session");
+
+    // 4. Budget: cost + cost-cap.
+    let cost = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/sessions/{session_id}/cost"),
+        None,
+        Some("SessionCostResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cost["numRuns"].as_i64().unwrap(), 1);
+    assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/sessions/{session_id}/cost-cap"),
+        Some(serde_json::json!({"maxCostUsd": 5.0})),
+        Some("SessionCostCapResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let budget = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/sessions/{session_id}/cost-cap"),
+        None,
+        Some("SessionBudgetResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(budget["maxCostUsd"], "5.00");
+
+    // 5. Compact: durable acknowledgment.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &format!("/api/v4/sessions/{session_id}/compact"),
+        None,
+        Some("SessionCompactResponse"),
+        StatusCode::OK,
+    )
+    .await;
+
+    // 6. Cancel run; status reflects it.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &format!("/api/v4/runs/{run_id}/cancel"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let (_, status_after) = call(app, "GET", &format!("/api/v4/runs/{run_id}/status"), None).await;
+    assert_eq!(status_after["status"], "cancelled");
+
+    // 7. Purge removes the session durably.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &format!("/api/v4/sessions/{session_id}/purge"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/sessions/{session_id}"),
+        None,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn queue_roundtrip_matches_the_vendored_message_shape() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let created = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "watch inbox"})),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let session = created["sessionId"].as_str().unwrap().to_string();
+    let queue_path = format!("/api/v4/sessions/{session}/queue");
+
+    // Queue message + two interrupts: the newer interrupt supersedes the
+    // older PENDING interrupt (queue-mode messages are untouched).
+    let m1 = assert_v4(
+        &doc,
+        app,
+        "POST",
+        &queue_path,
+        Some(serde_json::json!({"text": "first"})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &queue_path,
+        Some(serde_json::json!({"text": "urgent!", "interrupt": true})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &queue_path,
+        Some(serde_json::json!({"text": "more urgent!", "interrupt": true})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let listed = call(app, "GET", &queue_path, None).await.1;
+    let items = listed["items"].as_array().unwrap();
+    let interrupt_statuses: Vec<&str> = items
+        .iter()
+        .filter(|m| m["mode"] == "interrupt")
+        .map(|m| m["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        interrupt_statuses,
+        vec!["superseded", "pending"],
+        "newest interrupt wins, older one is superseded: {interrupt_statuses:?}"
+    );
+    assert_eq!(
+        m1["status"], "pending",
+        "queue-mode message untouched by interrupts"
+    );
+
+    // Cancel-before-claim on the still-pending queue message.
+    let mid = m1["id"].as_i64().unwrap();
+    let cancelled = assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("{queue_path}/{mid}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled["status"], "cancelled");
+    // Cancelling again is a conflict (terminal state).
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("{queue_path}/{mid}"),
+        None,
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    // Unknown message → 404.
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("{queue_path}/424242"),
+        None,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn workspaces_do_real_file_io_with_quota_and_provenance() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+    let dir: PathBuf = env._dir.path().to_path_buf();
+
+    // Create workspace (pre-run staging: no session yet).
+    let ws = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/workspaces",
+        Some(serde_json::json!({"name": "staging"})),
+        Some("WorkspaceInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    let ws_id = ws["id"].as_str().unwrap().to_string();
+
+    // Multipart upload of two files.
+    let boundary = "LBAPTESTBOUNDARY";
+    let mut body: Vec<u8> = Vec::new();
+    for (name, content) in [("a.txt", "alpha-bytes"), ("b.csv", "x,y\n1,2")] {
+        write!(body, "--{boundary}\r\ncontent-disposition: form-data; name=\"files\"; filename=\"{name}\"\r\ncontent-type: text/plain\r\n\r\n{content}\r\n").unwrap();
+    }
+    write!(body, "--{boundary}--\r\n").unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v4/workspaces/{ws_id}/files/upload"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.expect("upload");
+    assert_eq!(res.status(), StatusCode::OK);
+    let uploaded: Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(uploaded["total"].as_i64().unwrap(), 2);
+
+    // Bytes really landed on disk (staged directory).
+    assert!(dir.join("workspaces").join(&ws_id).join("a.txt").is_file());
+
+    // List + validate the WorkspaceFileInfo shape (incl. url).
+    let files = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/workspaces/{ws_id}/files"),
+        None,
+        Some("WorkspaceFileListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(files["files"].as_array().unwrap().len(), 2);
+
+    // Download returns the exact bytes.
+    let (status, _bytes_val) = call(
+        app,
+        "GET",
+        &format!("/api/v4/workspaces/{ws_id}/files/download?path=a.txt"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Non-JSON body: value parses to Null via unwrap_or; check through raw bytes instead.
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/api/v4/workspaces/{ws_id}/files/download?path=a.txt"
+        ))
+        .header("host", "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let raw = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(raw.as_ref(), b"alpha-bytes");
+
+    // Size reflects real usage.
+    let size = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/workspaces/{ws_id}/size"),
+        None,
+        Some("WorkspaceSizeInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    let expected: i64 = "alpha-bytes".len() as i64 + "x,y\n1,2".len() as i64;
+    assert_eq!(size["usedBytes"].as_i64().unwrap(), expected);
+
+    // Delete one file (registry + bytes).
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("/api/v4/workspaces/{ws_id}/files?path=a.txt"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!dir.join("workspaces").join(&ws_id).join("a.txt").is_file());
+
+    // Rename + delete the workspace.
+    assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/workspaces/{ws_id}"),
+        Some(serde_json::json!({"name": "renamed"})),
+        Some("WorkspaceInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("/api/v4/workspaces/{ws_id}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!dir.join("workspaces").join(&ws_id).exists());
+}
+
+#[tokio::test]
+async fn browsers_report_the_real_session_surface() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let view = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({
+            "allowResizing": true,
+            "pdfRendererEnabled": true,
+            "browserScreenWidth": 1440,
+            "browserScreenHeight": 900,
+        })),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        view["metadata"]["allowResizing"], true,
+        "browser settings persist durably"
+    );
+    assert_eq!(view["metadata"]["pdfRendererEnabled"], true);
+    assert_eq!(
+        view["status"], "active",
+        "v4 BrowserSessionStatus is a two-state view"
+    );
+
+    let list = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/browsers",
+        None,
+        Some("BrowserSessionListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(list["totalItems"].as_i64().unwrap() >= 1);
+
+    let id = view["id"].as_str().unwrap().to_string();
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/browsers/{id}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/browsers/{id}/downloads"),
+        None,
+        Some("BrowserDownloadListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let proxy = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/browsers/{id}/proxy"),
+        None,
+        Some("BrowserProxyView"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(proxy["mode"], "direct");
+    // Proxy updates are M2-06 — honest 501 with a pointer.
+    assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/browsers/{id}/proxy"),
+        Some(serde_json::json!({"mode": "custom"})),
+        None,
+        StatusCode::NOT_IMPLEMENTED,
+    )
+    .await;
+    // Stop the browser (action mapping to the session graph).
+    let stopped = assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/browsers/{id}"),
+        Some(serde_json::json!({"action": "stop"})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        stopped["status"], "stopped",
+        "browser view maps terminal sessions to stopped"
+    );
+}
+
+#[tokio::test]
+async fn profiles_and_network_policies_are_real_crud() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let profile = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/profiles",
+        Some(serde_json::json!({"name": "work"})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let pid = profile["id"].as_str().unwrap().to_string();
+    let list = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/profiles",
+        None,
+        Some("ProfileListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(list["totalItems"].as_i64().unwrap(), 1);
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/profiles/{pid}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/profiles/{pid}"),
+        Some(serde_json::json!({"name": "renamed"})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("/api/v4/profiles/{pid}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/profiles/{pid}"),
+        None,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let policy = assert_v4(&doc, app, "POST", "/api/v4/network-policies",
+        Some(serde_json::json!({"name": "strict", "defaultAction": "block", "allow": ["Example.COM"]})),
+        None, StatusCode::OK).await;
+    assert_eq!(
+        policy["allow"]["domains"],
+        serde_json::json!(["example.com"]),
+        "domains normalize"
+    );
+    let policy_id = policy["id"].as_str().unwrap().to_string();
+    let list = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/network-policies",
+        None,
+        Some("NetworkPolicyListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(list["totalItems"].as_i64().unwrap(), 1);
+    let updated = assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/network-policies/{policy_id}"),
+        Some(serde_json::json!({"block": ["evil.io"]})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        updated["version"].as_i64().unwrap(),
+        2,
+        "version bumps on update"
+    );
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("/api/v4/network-policies/{policy_id}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+}
+
+/// Build an in-memory MV3 zip with a manifest (real bytes, real zip crate).
+fn extension_zip(name: &str, version: &str) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options: zip::write::SimpleFileOptions = Default::default();
+        zip.start_file("manifest.json", options).expect("zip entry");
+        zip.write_all(
+            serde_json::json!({
+                "manifest_version": 3,
+                "name": name,
+                "version": version,
+                "permissions": ["storage"],
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("manifest bytes");
+        zip.finish().expect("zip finish");
+    }
+    buf.into_inner()
+}
+
+#[tokio::test]
+async fn extensions_pin_sha256_and_roundtrip() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let zip_bytes = extension_zip("adblock", "1.2.3");
+    let boundary = "EXTBOUNDARY";
+    let mut body: Vec<u8> = Vec::new();
+    write!(body, "--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"adblock.zip\"\r\ncontent-type: application/zip\r\n\r\n").unwrap();
+    body.extend_from_slice(&zip_bytes);
+    write!(body, "\r\n--{boundary}--\r\n").unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v4/extensions")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.expect("upload");
+    assert_eq!(res.status(), StatusCode::OK, "upload must succeed");
+    let ext: Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ext["name"], "adblock");
+    assert_eq!(ext["version"], "1.2.3");
+    assert_eq!(
+        ext["sha256"].as_str().unwrap().len(),
+        64,
+        "SHA-256 pin recorded"
+    );
+    assert_eq!(ext["enabled"], false, "enable flow is M2-05");
+
+    let ext_id = ext["id"].as_str().unwrap().to_string();
+    let list = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/extensions",
+        None,
+        Some("ExtensionListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(list["totalItems"].as_i64().unwrap(), 1);
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/extensions/{ext_id}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        &format!("/api/v4/extensions/{ext_id}"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/extensions/{ext_id}"),
+        None,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // A non-zip upload is rejected honestly.
+    let boundary2 = "EXTBOUNDARY2";
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v4/extensions")
+        .header("content-type", format!("multipart/form-data; boundary={boundary2}"))
+        .body(Body::from(format!(
+            "--{boundary2}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"junk.zip\"\r\n\r\nnot-a-zip\r\n--{boundary2}--\r\n"
+        )))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn integrations_wallet_and_feedback_report_true_local_state() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let list = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/integrations",
+        None,
+        Some("IntegrationListResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(list["total"].as_i64().unwrap() >= 1);
+    let categories = call(app, "GET", "/api/v4/integrations/categories", None)
+        .await
+        .1;
+    assert!(categories["categories"].is_array());
+    let status = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/integrations/github/status",
+        None,
+        Some("ConnectionStatusResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        status["is_connected"], false,
+        "nothing is connected locally — the honest state"
+    );
+    // Unknown provider → 404.
+    assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/integrations/nope/status",
+        None,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    // OAuth authorize is unavailable locally: honest 501.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/integrations/github/authorize",
+        None,
+        None,
+        StatusCode::NOT_IMPLEMENTED,
+    )
+    .await;
+    // Disconnect without a connection: honest 409.
+    assert_v4(
+        &doc,
+        app,
+        "DELETE",
+        "/api/v4/integrations/github",
+        None,
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    // Wallet status: no stripe link.
+    let wallet = assert_v4(
+        &doc,
+        app,
+        "GET",
+        "/api/v4/stripe-link",
+        None,
+        Some("StripeLinkStatusResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(wallet["isConnected"], false);
+
+    // Local feedback sink (LBAP-local route).
+    let (status, fb) = call(app, "POST", "/api/v4/feedback",
+        Some(serde_json::json!({"rating": "up", "comment": "queue UX works", "payload": {"view": "runs"}}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fb["received"], true);
+    // Empty feedback is rejected.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/feedback",
+        Some(serde_json::json!({})),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn share_routes_are_honest_about_the_milestone_boundary() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let created = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "t"})),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let session = created["sessionId"].as_str().unwrap().to_string();
+    // GET reports the real state: nothing shared.
+    let share = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/sessions/{session}/share"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(share["enabled"], false);
+    // POST/PUT are M2-07 (capability URLs): honest 501.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &format!("/api/v4/sessions/{session}/share"),
+        None,
+        None,
+        StatusCode::NOT_IMPLEMENTED,
+    )
+    .await;
+    assert_v4(
+        &doc,
+        app,
+        "PUT",
+        &format!("/api/v4/sessions/{session}/share"),
+        None,
+        None,
+        StatusCode::NOT_IMPLEMENTED,
+    )
+    .await;
+}

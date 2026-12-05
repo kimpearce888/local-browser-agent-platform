@@ -9,6 +9,13 @@ pub mod events;
 pub mod migrations;
 pub mod profiles;
 pub mod queue;
+pub mod registries;
+pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
+pub use registries::{
+    ExtensionRow, ExtensionStore, FeedbackRow, FeedbackStore, NetworkPolicyRow, NetworkPolicyStore,
+};
+pub use sessions::{SessionPatch, SessionRow, SessionStore};
+pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
 pub mod runs;
 pub mod sessions;
 pub mod workspaces;

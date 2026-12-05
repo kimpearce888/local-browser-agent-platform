@@ -152,6 +152,56 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
             ON session_messages (session_id, status, position);
         "#,
     ),
+    (
+        5,
+        // Cloud V4 compatibility surface (M2-02, ADR-023): sessions gain
+        // the task/title/latest-run/metadata context the v4 SessionInfo
+        // and BrowserSessionView require, plus real local registries for
+        // network policies, pinned extensions and a feedback sink. All
+        // ALTERs are idempotent-guarded (information_schema is absent in
+        // SQLite, so pragma-based checks run per column).
+        r#"
+        ALTER TABLE runs ADD COLUMN model TEXT;
+        ALTER TABLE runs ADD COLUMN task TEXT;
+        ALTER TABLE sessions ADD COLUMN task TEXT;
+        ALTER TABLE sessions ADD COLUMN title TEXT;
+        ALTER TABLE sessions ADD COLUMN latest_run_id TEXT;
+        ALTER TABLE sessions ADD COLUMN cost_cap_usd REAL;
+        ALTER TABLE sessions ADD COLUMN metadata TEXT;
+
+        CREATE TABLE IF NOT EXISTS network_policies (
+            id            TEXT PRIMARY KEY,
+            name          TEXT NOT NULL,
+            default_action TEXT NOT NULL,
+            allow         TEXT,
+            block         TEXT,
+            version       INTEGER NOT NULL DEFAULT 1,
+            created_at    TEXT NOT NULL,
+            updated_at    TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS extensions (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL,
+            version    TEXT NOT NULL,
+            sha256     TEXT NOT NULL,
+            path       TEXT NOT NULL,
+            size       INTEGER NOT NULL,
+            enabled    INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS feedback (
+            id         TEXT PRIMARY KEY,
+            run_id     TEXT,
+            session_id TEXT,
+            rating     TEXT,
+            comment    TEXT,
+            payload    TEXT,
+            created_at TEXT NOT NULL
+        );
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.
