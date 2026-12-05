@@ -17,6 +17,14 @@ pub enum StorageError {
 
     #[error("storage invariant violated: {0}")]
     Invariant(String),
+
+    /// A workspace write would exceed its quota (M2-01, ADR-022).
+    #[error("workspace quota exceeded: used={used_bytes} + requested={requested_bytes} > max={max_bytes}")]
+    QuotaExceeded {
+        used_bytes: i64,
+        max_bytes: i64,
+        requested_bytes: i64,
+    },
 }
 
 /// A single-process SQLite handle. The connection is wrapped in a `Mutex`

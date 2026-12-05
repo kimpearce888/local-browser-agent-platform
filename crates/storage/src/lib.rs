@@ -8,7 +8,10 @@ pub mod engine;
 pub mod events;
 pub mod migrations;
 pub mod profiles;
+pub mod queue;
 pub mod runs;
+pub mod sessions;
+pub mod workspaces;
 
 pub use artifacts::{default_store_root, ArtifactError, ArtifactStore};
 pub use engine::{Db, StorageError};

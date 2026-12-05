@@ -84,6 +84,74 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         );
         "#,
     ),
+    (
+        4,
+        // Durable sessions, workspaces and session message queues
+        // (M2-01, ADR-022). A session is the durable anchor runs execute
+        // against (Cloud V4 status graph); a workspace is its file staging
+        // area (NULL session_id allows pre-run staging before the session
+        // exists; max_bytes enforces the upload quota); workspace_files
+        // records provenance for every file; session_messages is the
+        // pull-only queue delivered at safe turn boundaries (integer ids,
+        // position-ordered, cancel-before-claim).
+        r#"
+        CREATE TABLE IF NOT EXISTS sessions (
+            id          TEXT PRIMARY KEY,
+            project_id  TEXT NOT NULL,
+            status      TEXT NOT NULL,
+            workspace_id TEXT,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_project
+            ON sessions (project_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id          TEXT PRIMARY KEY,
+            session_id  TEXT,
+            name        TEXT,
+            archived    INTEGER NOT NULL DEFAULT 0,
+            max_bytes   INTEGER NOT NULL,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_workspaces_session
+            ON workspaces (session_id);
+
+        CREATE TABLE IF NOT EXISTS workspace_files (
+            id           TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            path         TEXT NOT NULL,
+            size         INTEGER NOT NULL,
+            content_type TEXT,
+            sha256       TEXT,
+            provenance   TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            UNIQUE (workspace_id, path),
+            FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS session_messages (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id    TEXT NOT NULL,
+            run_id        TEXT,
+            mode          TEXT NOT NULL,
+            status        TEXT NOT NULL,
+            text          TEXT NOT NULL,
+            attached_file_ids TEXT,
+            needs_confirmation INTEGER NOT NULL DEFAULT 0,
+            reason        TEXT,
+            position      INTEGER NOT NULL,
+            created_at    TEXT NOT NULL,
+            dispatched_at TEXT,
+            finished_at   TEXT,
+            FOREIGN KEY (session_id) REFERENCES sessions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_session
+            ON session_messages (session_id, status, position);
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

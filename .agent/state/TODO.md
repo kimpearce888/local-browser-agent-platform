@@ -33,7 +33,7 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 
 ## Milestone 2: Browser Use Cloud V4 Parity, Observability, CLI & MCP
 
-- [ ] **M2-01** Implement durable Sessions, Workspaces (pre-run staging, uploads, downloads, provenance, quotas), and Session Message Queues (append, reorder, cancel-before-claim, safe turn boundary delivery).
+- [x] **M2-01** (ADR-022; sessions/workspaces/session_messages tables + Session/Workspace/Queue stores, 21 new tests) Implement durable Sessions, Workspaces (pre-run staging, uploads, downloads, provenance, quotas), and Session Message Queues (append, reorder, cancel-before-claim, safe turn boundary delivery).
 - [ ] **M2-02** Implement Cloud V4 Compatibility API (`/api/v4`) backed by the same domain services as `/api/v1`, generated/verified route-by-route against `docs/reference/browser-use-cloud-v4.openapi.json` (Runs, Sessions, Budgets/Compact, Queues, Share, Workspaces, Browsers incl. `allowResizing` & `pdfRendererEnabled`, Profiles, Extensions, Network Policies, Integrations, Wallet Status, local `/feedback` sink).
 - [ ] **M2-03** Run real `browser-use-sdk` (Python) integration test suite directly against `http://127.0.0.1:<port>/api/v4` and record exact compatibility report.
 - [ ] **M2-04** Implement Wall-Clock-Paced MP4 Video Recording (via CDP Multiplexer + FFmpeg/GStreamer, opt-in default, `disabled|capturing|finalizing|available|failed|purged`) and CDP Network Capture + HAR 1.2 export with secret/header redaction.

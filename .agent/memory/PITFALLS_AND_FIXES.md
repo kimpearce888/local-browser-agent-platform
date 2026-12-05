@@ -44,3 +44,23 @@
    `ProfileStore::create_with_id` (idempotent per id).
 7. **Broadcast Lagged kills naive `while let Ok(rx.recv())` pumps** — handle
    Lagged explicitly or the stream dies silently.
+
+
+## 2026-12-05 — M2-01 lessons (ADR-022)
+
+1. **`str.replace("", new)` blows up exponentially** — an empty search string
+   inserts `new` between EVERY character (2.6 MB HANDOVER at 6ed31bc).
+   Always assert the search string was found: `needle in src` before replace,
+   or use bounded `re.sub` with count=1.
+2. **Quota checks must be replacement-aware**: SUM(size) + incoming over-
+   counts when a re-upload at the same path replaces a bigger file — check
+   `used - replaced_at_path + incoming` inside ONE connection closure.
+3. **Message queues**: cancel is legal only pre-claim (pending → cancelled);
+   claimed = dispatching is committed (consumed/failed only). Reorder must
+   be an exact permutation of PENDING ids; renumber AFTER the highest
+   non-pending position so history never interleaves.
+4. **A new interrupt supersedes older pending interrupts** on append.
+5. **rusqlite closures**: a single-expression `with_conn` closure returning
+   `query_row(...)` fails to coerce rusqlite::Error → StorageError — use
+   `.map_err(StorageError::from)`; and `[x.to_string()]` param arrays can
+   mismatch — prefer `params!`.
