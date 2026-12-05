@@ -49,6 +49,9 @@ pub struct ControlPlaneConfig {
     pub browsers_cache_root: PathBuf,
     pub chromium_path: Option<PathBuf>,
     pub worker_dir: Option<PathBuf>,
+    /// Resolved `uv` binary (worker setup path). Injected, never read
+    /// from PATH inside handlers — CI runners legitimately lack it.
+    pub uv: Option<PathBuf>,
     pub lm_studio_url: String,
     pub ollama_url: String,
 }
@@ -77,6 +80,7 @@ impl ControlPlaneConfig {
                         .ok()
                         .map(|cwd| cwd.join("python/host_worker"))
                 }),
+            uv: which("uv"),
             lm_studio_url: std::env::var("LBAP_LMSTUDIO_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:1234".to_string()),
             ollama_url: std::env::var("LBAP_OLLAMA_URL")
@@ -212,7 +216,7 @@ fn check_worker(config: &ControlPlaneConfig) -> Check {
     match &config.worker_dir {
         Some(dir) => {
             let worker_py = dir.join("worker.py");
-            let uv = which("uv");
+            let uv = config.uv.as_ref();
             let status = if worker_py.exists() && uv.is_some() {
                 "ok"
             } else if worker_py.exists() {
@@ -567,6 +571,7 @@ mod tests {
             browsers_cache_root: dir.path().join("browsers-cache"),
             chromium_path: Some(dir.path().join("chromium-missing")),
             worker_dir: Some(dir.path().join("host_worker")),
+            uv: Some(dir.path().join("uv-stub")),
             lm_studio_url: "http://127.0.0.1:9".to_string(), // unreachable port
             ollama_url: "http://127.0.0.1:9".to_string(),
         };
@@ -596,6 +601,7 @@ mod tests {
             browsers_cache_root: dir.path().join("browsers-cache"),
             chromium_path: Some(dir.path().join("chromium-missing")),
             worker_dir: Some(dir.path().join("host_worker")),
+            uv: Some(dir.path().join("uv-stub")),
             lm_studio_url: format!("http://127.0.0.1:{port}"),
             ollama_url: "http://127.0.0.1:9".to_string(),
         };
@@ -639,7 +645,37 @@ mod tests {
             "warn",
             "missing chromium is a warn (setup can install), required"
         );
-        assert_eq!(by_id("worker")["status"], "ok");
+        assert_eq!(
+            by_id("worker")["status"],
+            "ok",
+            "worker.py + injected uv → ok (no PATH dependence)"
+        );
+        // A missing uv on a required check degrades to warn, honestly.
+        let no_uv = {
+            let mut config = ControlPlaneConfig {
+                uv: None,
+                ..state.config.clone()
+            };
+            // Reuse the same tempdir but a distinct worker dir.
+            config.worker_dir = Some(dir.path().join("host_worker"));
+            let doc = diagnostics_payload(&ControlPlaneState {
+                db: Arc::clone(&state.db),
+                config,
+                meta: state.meta.clone(),
+            })
+            .await;
+            doc["checks"]
+                .as_array()
+                .expect("checks")
+                .iter()
+                .find(|c| c["id"] == "worker")
+                .expect("worker check")
+                .clone()
+        };
+        assert_eq!(
+            no_uv["status"], "warn",
+            "worker.py without uv must warn, not silently pass"
+        );
         assert_eq!(
             by_id("lm_studio")["status"],
             "ok",
