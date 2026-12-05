@@ -12,6 +12,7 @@
 pub mod cdp;
 pub mod chromium;
 pub mod profile;
+pub mod profile_manager;
 #[cfg(unix)]
 pub mod supervisor;
 
@@ -28,6 +29,7 @@ pub use chromium::{
     PATH_CANDIDATES, PINNED_VERSION,
 };
 pub use profile::{strip_profile_caches, CACHE_STRIP_DIRS};
+pub use profile_manager::{ProfileManager, ProfileManagerError, ProfileRecord, WorkingCopy};
 #[cfg(unix)]
 pub use supervisor::{
     read_devtools_port, reap_process_tree, wait_for_devtools_port, BrowserHandle,

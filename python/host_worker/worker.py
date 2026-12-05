@@ -31,6 +31,7 @@ import os
 import sys
 
 from .agent_runner import AgentRunner, RunnerConfig, run_one_task
+from .browser_options import BrowserOptionsError, browser_options_from_env
 from .clamp import effective_context_chars
 from .clamp import max_context_chars as clamp_max_context_chars
 from .ipc_client import IpcClient, TokenSourceError, token_from_environment
@@ -131,6 +132,14 @@ def serve_once() -> int:
         print(json.dumps({"status": "error", "reason": str(exc)}))
         return 2
 
+    # Supervisor browser options (M1-08): allowlisted, path-free; a path
+    # key here is a split-sandbox violation and refuses to start.
+    try:
+        browser_options = browser_options_from_env()
+    except BrowserOptionsError as exc:
+        print(json.dumps({"status": "error", "reason": str(exc)}))
+        return 2
+
     ctx_tokens, ctx_problem = resolve_ctx_tokens(
         os.environ[MODEL_SPEC_ENV], os.environ.get(MODEL_CTX_ENV)
     )
@@ -145,6 +154,7 @@ def serve_once() -> int:
         ),
         independent_judge=os.environ.get("LBAP_INDEPENDENT_JUDGE", "0") == "1",
         use_vision=_env_wants_vision(os.environ.get(MODEL_SPEC_ENV, "")),
+        browser_options=browser_options,
     )
 
     async def _run() -> int:

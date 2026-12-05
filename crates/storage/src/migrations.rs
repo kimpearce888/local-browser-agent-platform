@@ -1,6 +1,7 @@
 //! Embedded, strictly ordered migrations. Migration 1 seeds the durable
-//! `run_events` table (unique monotonic `(run_id, sequence)`, PSD §4) and the
-//! workspace profiles table used from M1 onward.
+//! `run_events` table (unique monotonic `(run_id, sequence)`, PSD §4);
+//! migration 2 seeds durable run rows; migration 3 seeds the profile
+//! registry and profile→session linkage used from M1-08 onward.
 
 use crate::engine::{Db, StorageError};
 
@@ -52,6 +53,35 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         );
         CREATE INDEX IF NOT EXISTS idx_runs_project
             ON runs (project_id, created_at);
+        "#,
+    ),
+    (
+        3,
+        // Profile registry (PSD §3.3, M1-08): one row per persistent
+        // Chromium profile. `current_version` is the snapshot version the
+        // CAS commit protocol advances; `chrome_kind` records whether the
+        // profile runs on managed Chromium-for-Testing or the operator's
+        // local Chrome copy (which always surfaces an explicit warning).
+        // `profile_sessions` links profiles to the sessions that used them
+        // (one live working copy per session; unique pair, re-link updates
+        // used_at and the snapshot version the session cloned).
+        r#"
+        CREATE TABLE IF NOT EXISTS profiles (
+            id              TEXT PRIMARY KEY,
+            name            TEXT    NOT NULL,
+            current_version INTEGER NOT NULL DEFAULT 0,
+            chrome_kind     TEXT    NOT NULL DEFAULT 'managed_chromium',
+            last_used_at    TEXT,
+            created_at      TEXT    NOT NULL,
+            updated_at      TEXT    NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS profile_sessions (
+            profile_id       TEXT NOT NULL REFERENCES profiles(id),
+            session_id       TEXT NOT NULL,
+            snapshot_version INTEGER NOT NULL,
+            used_at          TEXT NOT NULL,
+            PRIMARY KEY (profile_id, session_id)
+        );
         "#,
     ),
 ];

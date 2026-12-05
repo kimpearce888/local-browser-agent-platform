@@ -213,3 +213,32 @@
   including SSE streaming and a 500-error route.
 - clippy -D warnings clean; cargo fmt --check clean; ruff clean;
   UI typecheck/lint/tests/build green; agent_status --strict PASS.
+
+## M1-08 — Persistent Chromium Profiles & Profile Manager (2026-12-05)
+
+### Facts established from pinned sources
+- browser-use 1.0.x REMOVED BrowserProfile (`browser_use.browser.profile`
+  raises a migration note); options go straight into `Browser(...)` kwargs
+  (full signature captured: kind/profile/headless/user_data_dir/…).
+- age 0.11.5 API verified from its registry source: Encryptor::
+  with_user_passphrase(SecretString), passphrase decrypt via
+  age::scrypt::Identity, armor via age::armor::ArmoredWriter::wrap_output
+  (NOT automatic) + ArmoredReader on import.
+- Migration 1's doc-comment claimed a "workspace profiles table" its SQL
+  never created — the seam was an overstatement; migration 3 supplies it.
+
+### Implementation facts
+- FS layout: profiles/<id>/snapshots/v<N> (immutable canonical) +
+  working/<id>/<session> (clone-on-use). Symlinks/specials never copied.
+- Commit = strip caches → atomic rename v(expected+1) → DB CAS; CAS loss
+  rolls the disk back (test proves the working copy survives a loss).
+- Export/import: zip(deflate) + lbap_profile.json manifest, age
+  passphrase encryption, ASCII armor; wrong passphrase = honest Decrypt
+  error; zip-slip (../, absolute, backslash) refused pre-write.
+- Worker: LBAP_SESSION_BROWSER_JSON 3-key allowlist; forbidden keys are
+  loud startup errors (PSD §4 split-sandbox law).
+
+### Real tests
+- Rust 153 tests exit 0 (11 new); clippy -D warnings + fmt clean.
+- Python 83 tests exit 0 (7 new); ruff clean.
+- UI typecheck/lint/tests/build green; agent_status --strict PASS.

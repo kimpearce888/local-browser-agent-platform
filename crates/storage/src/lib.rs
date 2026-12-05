@@ -7,10 +7,12 @@ pub mod artifacts;
 pub mod engine;
 pub mod events;
 pub mod migrations;
+pub mod profiles;
 pub mod runs;
 
 pub use artifacts::{default_store_root, ArtifactError, ArtifactStore};
 pub use engine::{Db, StorageError};
 pub use events::EventStore;
 pub use migrations::MIGRATIONS;
+pub use profiles::{ChromeKind, ProfileRow, ProfileSessionRow, ProfileStore, LOCAL_CHROME_WARNING};
 pub use runs::{Created, RunRow, RunStore};

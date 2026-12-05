@@ -8,6 +8,7 @@ description = "LBAP v5.0 browser infrastructure: Chromium supervisor, profile ca
 
 [dependencies]
 core-domain = { workspace = true }
+storage = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
 getrandom = { workspace = true }
@@ -20,6 +21,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 zip = { workspace = true }
+age = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

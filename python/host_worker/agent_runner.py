@@ -13,6 +13,8 @@ Guarantees enforced here (ADR-015):
 - `judge` follows the independent-judge configuration (PSD §3.1);
 - `use_vision` follows the discovery engine's `vision` flag (M1-07:
   Text-Only DOM Mode for non-VLM local models);
+- Browser construction carries ONLY allowlisted, path-free supervisor
+  options (M1-08) — profile directories never reach Python (PSD §4);
 - NO `timeout=` is passed to `Agent.run()` — the Rust supervisor owns the
   active execution timer (it suspends while awaiting_human).
 """
@@ -78,6 +80,9 @@ class RunnerConfig:
     # Text-Only DOM Mode (PRD FR-06): False → Agent(use_vision=False) —
     # no screenshot reaches the model (non-VLM local models, privacy).
     use_vision: bool = False
+    # Supervisor-provided, allowlisted Browser kwargs (M1-08) — never
+    # contains profile paths (PSD §4; enforced by browser_options).
+    browser_options: dict[str, Any] = field(default_factory=dict)
 
 
 class LlmFactory(Protocol):
@@ -127,6 +132,7 @@ class AgentRunner:
         self._browser = bu.Browser(
             cdp_url=self._config.cdp_url,
             keep_alive=self._config.keep_alive,
+            **self._config.browser_options,
         )
         return self._browser
 
