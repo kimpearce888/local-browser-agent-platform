@@ -22,10 +22,11 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
 use axum::http::StatusCode;
 use axum::response::Json;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use serde_json::{json, Value};
 
+use crate::v4b::put_workspace_object;
 use core_domain::{LbapId, MessageMode, RunState, SessionState};
 use storage::{Db, QueueStore, SessionPatch, SessionStore, WorkspaceStore};
 
@@ -93,6 +94,12 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         .route(
             "/api/v4/workspaces/{workspace_id}/size",
             get(get_workspace_size),
+        )
+        // LBAP-local presign transport (ADR-024): the byte target of the
+        // `uploadUrl` returned by the JSON presign flow.
+        .route(
+            "/api/v4/workspaces/{workspace_id}/files/object/{stored_name}",
+            put(put_workspace_object),
         )
         // LBAP-local extension: byte sink for `WorkspaceFileInfo.url`.
         .route(
@@ -303,6 +310,31 @@ async fn create_run(
 
     // Idempotent create (ADR on runs): same idempotency key returns the
     // same run instead of a duplicate.
+    // Attachment resolution: every attachedFileIds entry must name a real
+    // file row in the run's workspace; unknown ids surface in
+    // `missingFileIds` (v4 soft warning, never a silent lie).
+    let mut missing_file_ids: Vec<String> = Vec::new();
+    if let Some(ids) = body.get("attachedFileIds").and_then(Value::as_array) {
+        for raw in ids {
+            if let Some(raw) = raw.as_str() {
+                let fid = LbapId::parse(raw).map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": format!("attachedFileIds: {e}")})),
+                    )
+                })?;
+                if WorkspaceStore::get_file_by_id(db, workspace_id, fid)
+                    .map_err(err)?
+                    .is_none()
+                {
+                    missing_file_ids.push(raw.to_string());
+                }
+            } else {
+                missing_file_ids.push(raw.to_string());
+            }
+        }
+    }
+
     let created = storage::RunStore::create(
         db,
         project_id(),
@@ -314,6 +346,15 @@ async fn create_run(
     storage::RunStore::set_model(db, run.id, &model).map_err(err)?;
     storage::RunStore::set_task(db, run.id, &task).map_err(err)?;
     SessionStore::set_latest_run(db, session.id, run.id).map_err(err)?;
+    // The API layer records the event it just caused (workers append their
+    // own later): run.created is the SDK's poll anchor.
+    storage::EventStore::append_for_run(
+        db,
+        run.id,
+        core_domain::EventKind::RunCreated,
+        json!({"task": task, "model": model, "sessionId": session.id.to_string()}),
+    )
+    .map_err(err)?;
 
     ok(json!({
         "id": run.id.to_string(),
@@ -322,7 +363,7 @@ async fn create_run(
         "sessionId": session.id.to_string(),
         "workspaceId": workspace_id.to_string(),
         "eventsUrl": format!("/api/v4/runs/{}/events", run.id),
-        "missingFileIds": [],
+        "missingFileIds": missing_file_ids,
         "skippedVaultItems": [],
     }))
 }
@@ -403,14 +444,29 @@ async fn cancel_run(
 ) -> ApiResult {
     let id = parse_id(&run_id)?;
     let run = storage::RunStore::transition(&state.db, id, RunState::Cancelled).map_err(err)?;
-    ok(json!({"id": run.id.to_string(), "status": v4_run_status(run.run_status)}))
+    storage::EventStore::append_for_run(
+        &state.db,
+        id,
+        core_domain::EventKind::RunStateChanged,
+        json!({"to": "cancelled", "via": "api"}),
+    )
+    .map_err(err)?;
+    // v4 contract: cancel returns the full RunSummary (the SDK validates it).
+    ok(run_summary(&run))
 }
 
 async fn list_runs(
     State(state): State<Arc<ControlPlaneState>>,
     AxumQuery(query): AxumQuery<HashMap<String, String>>,
 ) -> ApiResult {
-    let runs = storage::RunStore::list(&state.db, Some(&project_id()), 500).map_err(err)?;
+    let session_filter = match query.get("sessionId") {
+        Some(raw) => Some(parse_id(raw)?),
+        None => None,
+    };
+    let mut runs = storage::RunStore::list(&state.db, Some(&project_id()), 500).map_err(err)?;
+    if let Some(sid) = session_filter {
+        runs.retain(|r| r.session_id == sid);
+    }
     let limit = extract_limit(&query);
     let (start, end) = page_window(query.get("cursor").map(String::as_str), limit, runs.len());
     let items: Vec<Value> = runs[start..end].iter().map(run_summary).collect();
@@ -422,26 +478,70 @@ async fn list_runs(
     }))
 }
 
+/// LBAP event kinds -> Cloud V4 dot-form event types. Terminal states map
+/// to the exact types `runs.wait_for_event` polls for; everything else
+/// becomes its dotted kind.
+fn v4_event_type(kind: &core_domain::EventKind, payload: &Value) -> String {
+    let kind_str = serde_json::to_string(kind)
+        .unwrap_or_else(|_| "\"unknown\"".to_string())
+        .trim_matches('"')
+        .to_string();
+    if kind_str == "run_state_changed" {
+        return match payload.get("to").and_then(Value::as_str) {
+            Some("completed") => "run.completed".to_string(),
+            Some("failed") | Some("timed_out") => "run.failed".to_string(),
+            Some("cancelled") => "run.cancelled".to_string(),
+            _ => "run.state_changed".to_string(),
+        };
+    }
+    if kind_str == "run_created" {
+        return "run.created".to_string();
+    }
+    kind_str.replace('_', ".")
+}
+
 async fn get_run_events(
     State(state): State<Arc<ControlPlaneState>>,
     AxumPath(run_id): AxumPath<String>,
+    AxumQuery(query): AxumQuery<HashMap<String, String>>,
 ) -> ApiResult {
     let id = parse_id(&run_id)?;
-    let events = storage::EventStore::list_for_run(&state.db, id).map_err(err)?;
-    let items: Vec<Value> = events
+    let after: i64 = query.get("after").and_then(|a| a.parse().ok()).unwrap_or(0);
+    let limit: usize = query
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(100)
+        .clamp(1, 1000);
+    let all = storage::EventStore::list_for_run(&state.db, id).map_err(err)?;
+    let window: Vec<_> = all
+        .iter()
+        .filter(|e| e.sequence > after)
+        .take(limit)
+        .collect();
+    let last = window.last().map(|e| e.sequence);
+    let items: Vec<Value> = window
         .iter()
         .map(|e| {
-            let kind = serde_json::to_string(&e.kind).unwrap_or_else(|_| "\"unknown\"".to_string());
+            let data = match &e.payload_json {
+                Value::Object(map) => Value::Object(map.clone()),
+                Value::Null => json!({}),
+                other => json!({ "value": other }),
+            };
             json!({
-                "sequence": e.sequence,
                 "runId": e.run_id.to_string(),
-                "kind": kind.trim_matches('"'),
-                "at": e.occurred_at.to_rfc3339(),
-                "payload": e.payload_json,
+                "id": e.sequence,
+                "ts": e.occurred_at.to_rfc3339(),
+                "type": v4_event_type(&e.kind, &e.payload_json),
+                "data": data,
             })
         })
         .collect();
-    ok(json!({"events": items}))
+    let has_more = all.iter().filter(|e| e.sequence > after).count() > items.len();
+    ok(json!({
+        "events": items,
+        "nextAfter": if has_more { Value::from(last.unwrap_or(after)) } else { Value::Null },
+        "hasMore": has_more,
+    }))
 }
 
 async fn list_run_attachments(
@@ -461,11 +561,11 @@ async fn list_run_attachments(
             .iter()
             .map(|f| {
                 json!({
-                    "fileId": f.id.to_string(),
-                    "path": f.path,
-                    "size": f.size,
-                    "contentType": f.content_type,
-                    "provenance": f.provenance.to_string(),
+                    "id": f.id.to_string(),
+                    "name": f.path.rsplit('/').next().unwrap_or(&f.path),
+                    "contentType": f.content_type.clone().unwrap_or_else(|| "application/octet-stream".to_string()),
+                    "sizeBytes": f.size,
+                    "status": "uploaded",
                 })
             })
             .collect::<Vec<_>>(),
@@ -540,17 +640,29 @@ pub(crate) async fn delete_session(
     AxumPath(session_id): AxumPath<String>,
 ) -> ApiResult {
     let id = parse_id(&session_id)?;
-    // v4 semantics: stop then remove. Cancel is the terminal stop; the
-    // queue and session row go with it.
+    SessionStore::get(&state.db, id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("session"))?;
+    // v4 semantics: stop then remove. The full cascade deletes message
+    // rows, runs (ZDR) and finally the session row — FK-safe order.
     SessionStore::transition(&state.db, id, SessionState::Cancelled).map_err(err)?;
-    for m in QueueStore::list(&state.db, id, None).map_err(err)? {
-        let _ = QueueStore::cancel(&state.db, m.id);
-    }
-    let deleted = db_delete_session(&state.db, id).map_err(err)?;
-    if !deleted {
-        return Err(not_found("session"));
-    }
+    cascade_delete_session(&state, id)?;
     ok(json!({"deleted": true}))
+}
+
+/// FK-safe session removal: messages -> runs (ZDR) -> session row.
+fn cascade_delete_session(
+    state: &Arc<ControlPlaneState>,
+    id: LbapId,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    QueueStore::delete_all_for_session(&state.db, id).map_err(err)?;
+    for run in storage::RunStore::list(&state.db, Some(&project_id()), 500).map_err(err)? {
+        if run.session_id == id {
+            storage::RunStore::zdr_purge(&state.db, run.id).map_err(err)?;
+        }
+    }
+    db_delete_session(&state.db, id).map_err(err)?;
+    Ok(())
 }
 
 pub(crate) fn db_delete_session(db: &Arc<Db>, id: LbapId) -> Result<bool, storage::StorageError> {
@@ -592,21 +704,13 @@ async fn purge_session(
         .map_err(err)?
         .ok_or_else(|| not_found("session"))?;
     // ZDR purge (PSD §3.4): runs first, then queue + session row.
-    for run in storage::RunStore::list(&state.db, Some(&project_id()), 500).map_err(err)? {
-        if run.session_id == id {
-            storage::RunStore::zdr_purge(&state.db, run.id).map_err(err)?;
-        }
-    }
-    for m in QueueStore::list(&state.db, id, None).map_err(err)? {
-        let _ = QueueStore::cancel(&state.db, m.id);
-    }
+    cascade_delete_session(&state, id)?;
     if let Some(ws) = session.workspace_id {
         for f in WorkspaceStore::list_files(&state.db, ws).map_err(err)? {
             let _ = WorkspaceStore::remove_file(&state.db, ws, &f.path);
         }
     }
-    let deleted = db_delete_session(&state.db, id).map_err(err)?;
-    ok(json!({"sessionId": id.to_string(), "purged": deleted}))
+    ok(json!({"sessionId": id.to_string(), "purged": true}))
 }
 
 async fn session_cost(
@@ -807,13 +911,10 @@ async fn get_share(
     SessionStore::get(&state.db, id)
         .map_err(err)?
         .ok_or_else(|| not_found("session"))?;
-    Ok(Json(json!({
-        "sessionId": id.to_string(),
-        "shareUrl": Value::Null,
-        "expiresAt": Value::Null,
-        "revoked": false,
-        "enabled": false,
-    })))
+    // v4 contract (SessionShareInfo | null): nothing shared locally = null,
+    // which the SDK maps to `None` ("never shared"). Honest local state.
+    let _ = id;
+    Ok(Json(Value::Null))
 }
 
 async fn create_share(

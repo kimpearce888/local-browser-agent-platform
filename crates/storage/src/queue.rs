@@ -206,6 +206,16 @@ impl QueueStore {
 
     /// Cancel BEFORE claim: pending → cancelled. Claimed messages are
     /// committed; cancelling them is a conflict, not a no-op.
+    /// Hard-delete every message row of a session (ZDR purge / session
+    /// delete cascade). Cancel keeps the row for audit; this removes it.
+    pub fn delete_all_for_session(db: &Db, session_id: LbapId) -> Result<usize, StorageError> {
+        let sid = session_id.to_string();
+        db.with_conn(|conn| {
+            conn.execute("DELETE FROM session_messages WHERE session_id = ?1", [&sid])?;
+            Ok(conn.changes() as usize)
+        })
+    }
+
     pub fn cancel(db: &Db, message_id: i64) -> Result<SessionMessageRow, StorageError> {
         Self::transition_status(db, message_id, MessageStatus::Cancelled)
     }

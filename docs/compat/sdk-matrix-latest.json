@@ -1,0 +1,238 @@
+{
+  "summary": {
+    "PASS": 42,
+    "EXPECTED-FAIL": 4
+  },
+  "results": [
+    {
+      "method": "workspaces.create",
+      "result": "PASS",
+      "detail": "returned WorkspaceInfo"
+    },
+    {
+      "method": "workspaces.get",
+      "result": "PASS",
+      "detail": "returned WorkspaceInfo"
+    },
+    {
+      "method": "workspaces.update",
+      "result": "PASS",
+      "detail": "returned WorkspaceInfo"
+    },
+    {
+      "method": "workspaces.upload (presign+PUT)",
+      "result": "PASS",
+      "detail": "returned list"
+    },
+    {
+      "method": "workspaces.files",
+      "result": "PASS",
+      "detail": "returned WorkspaceFileListResponse"
+    },
+    {
+      "method": "workspaces.size",
+      "result": "PASS",
+      "detail": "returned WorkspaceSizeInfo"
+    },
+    {
+      "method": "workspaces.delete_file",
+      "result": "PASS",
+      "detail": "returned NoneType"
+    },
+    {
+      "method": "workspaces.delete",
+      "result": "PASS",
+      "detail": "returned NoneType"
+    },
+    {
+      "method": "runs.create",
+      "result": "PASS",
+      "detail": "returned RunCreateResponse"
+    },
+    {
+      "method": "runs.get",
+      "result": "PASS",
+      "detail": "returned RunSummary"
+    },
+    {
+      "method": "runs.status",
+      "result": "PASS",
+      "detail": "returned RunStatusResponse"
+    },
+    {
+      "method": "runs.list",
+      "result": "PASS",
+      "detail": "returned RunListResponse"
+    },
+    {
+      "method": "runs.events",
+      "result": "PASS",
+      "detail": "returned RunEventsResponse"
+    },
+    {
+      "method": "runs.attachments",
+      "result": "PASS",
+      "detail": "returned RunAttachmentsResponse"
+    },
+    {
+      "method": "runs.cancel",
+      "result": "PASS",
+      "detail": "returned RunSummary"
+    },
+    {
+      "method": "runs.wait_for_event(run.cancelled)",
+      "result": "PASS",
+      "detail": "returned RunEvent"
+    },
+    {
+      "method": "runs.wait_for_event sees terminal type",
+      "result": "PASS",
+      "detail": "event type=run.cancelled"
+    },
+    {
+      "method": "sessions.list",
+      "result": "PASS",
+      "detail": "returned SessionListResponse"
+    },
+    {
+      "method": "sessions.get",
+      "result": "PASS",
+      "detail": "returned SessionInfo"
+    },
+    {
+      "method": "sessions.update",
+      "result": "PASS",
+      "detail": "returned SessionInfo"
+    },
+    {
+      "method": "sessions.cost",
+      "result": "PASS",
+      "detail": "returned SessionCostResponse"
+    },
+    {
+      "method": "sessions.update_cost_cap",
+      "result": "PASS",
+      "detail": "returned SessionCostCapResponse"
+    },
+    {
+      "method": "sessions.get_share (None expected)",
+      "result": "PASS",
+      "detail": "returned NoneType"
+    },
+    {
+      "method": "sessions.send_message",
+      "result": "PASS",
+      "detail": "returned QueuedMessage"
+    },
+    {
+      "method": "sessions.create_share (501 M2-07)",
+      "result": "EXPECTED-FAIL",
+      "detail": "HTTP 501 (declared gap)"
+    },
+    {
+      "method": "sessions.update_share (501 M2-07)",
+      "result": "EXPECTED-FAIL",
+      "detail": "HTTP 501 (declared gap)"
+    },
+    {
+      "method": "sessions.purge",
+      "result": "PASS",
+      "detail": "returned NoneType"
+    },
+    {
+      "method": "browsers.create (allowResizing/pdfRendererEnabled)",
+      "result": "PASS",
+      "detail": "returned BrowserSessionItemView"
+    },
+    {
+      "method": "browsers.list",
+      "result": "PASS",
+      "detail": "returned BrowserSessionListResponse"
+    },
+    {
+      "method": "browsers.get",
+      "result": "PASS",
+      "detail": "returned BrowserSessionView"
+    },
+    {
+      "method": "browsers.downloads",
+      "result": "PASS",
+      "detail": "returned BrowserDownloadListResponse"
+    },
+    {
+      "method": "browsers.stop",
+      "result": "PASS",
+      "detail": "returned BrowserSessionView"
+    },
+    {
+      "method": "profiles.create",
+      "result": "PASS",
+      "detail": "returned ProfileView"
+    },
+    {
+      "method": "profiles.list",
+      "result": "PASS",
+      "detail": "returned ProfileListResponse"
+    },
+    {
+      "method": "profiles.get",
+      "result": "PASS",
+      "detail": "returned ProfileView"
+    },
+    {
+      "method": "profiles.update",
+      "result": "PASS",
+      "detail": "returned ProfileView"
+    },
+    {
+      "method": "profiles.delete",
+      "result": "PASS",
+      "detail": "returned NoneType"
+    },
+    {
+      "method": "extensions.create (zip upload)",
+      "result": "PASS",
+      "detail": "returned ExtensionView"
+    },
+    {
+      "method": "extensions.list",
+      "result": "PASS",
+      "detail": "returned ExtensionListResponse"
+    },
+    {
+      "method": "extensions.get",
+      "result": "PASS",
+      "detail": "returned ExtensionView"
+    },
+    {
+      "method": "extensions.delete",
+      "result": "PASS",
+      "detail": "returned NoneType"
+    },
+    {
+      "method": "integrations.list",
+      "result": "PASS",
+      "detail": "returned IntegrationListResponse"
+    },
+    {
+      "method": "integrations.categories",
+      "result": "PASS",
+      "detail": "returned IntegrationCategoryResponse"
+    },
+    {
+      "method": "integrations.status(github)",
+      "result": "PASS",
+      "detail": "returned ConnectionStatusResponse"
+    },
+    {
+      "method": "integrations.authorize (501 local-only)",
+      "result": "EXPECTED-FAIL",
+      "detail": "HTTP 501 (declared gap)"
+    },
+    {
+      "method": "integrations.disconnect (409 nothing connected)",
+      "result": "EXPECTED-FAIL",
+      "detail": "HTTP 409 (declared gap)"
+    }
+  ]
+}

@@ -236,9 +236,209 @@ pub async fn download_workspace_file(
 pub async fn upload_workspace_files(
     State(state): State<Arc<ControlPlaneState>>,
     AxumPath(workspace_id): AxumPath<String>,
-    mut multipart: Multipart,
+    headers: axum::http::HeaderMap,
+    request: axum::extract::Request,
+) -> ApiResult {
+    let content_type = request
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if content_type.starts_with("multipart/") {
+        let multipart = <axum::extract::Multipart as axum::extract::FromRequest<()>>::from_request(
+            request,
+            &(),
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("multipart: {e}")})),
+            )
+        })?;
+        let wid = parse_id(&workspace_id)?;
+        return upload_workspace_files_multipart(state, wid, multipart).await;
+    }
+    // Cloud V4 contract (`application/json`): the presign flow. The SDK
+    // requests upload URLs, then PUTs each file's bytes to `uploadUrl`.
+    let bytes = axum::body::to_bytes(request.into_body(), 4 * 1024 * 1024)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("body: {e}")})),
+            )
+        })?;
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let wid = parse_id(&workspace_id)?;
+    presign_uploads(state, wid, &bytes, &host).await
+}
+
+/// Presign handler (Cloud V4 `WorkspaceFileUploadRequest`/`...Response`).
+/// Each item id is registered immediately as a not-yet-filled row so it
+/// can be attached to a run; the bytes land via the PUT object sink.
+async fn presign_uploads(
+    state: Arc<ControlPlaneState>,
+    id: LbapId,
+    bytes: &[u8],
+    host: &str,
+) -> ApiResult {
+    let body: Value = serde_json::from_slice(bytes).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("json body: {e}")})),
+        )
+    })?;
+    let allow_overrides = body
+        .get("allowOverrides")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let files = body
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "files array is required"})),
+            )
+        })?
+        .clone();
+    let mut items: Vec<Value> = Vec::new();
+    for f in files {
+        let name = f
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"error": "each file needs a name"})),
+                )
+            })?
+            .to_string();
+        // Sanitize to a safe relative name (basename; no traversal).
+        let stored_name = name.rsplit('/').next().unwrap_or(&name).to_string();
+        let content_type = f
+            .get("contentType")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let declared_size = f.get("size").and_then(Value::as_i64).ok_or_else(|| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "each file needs a size"})),
+            )
+        })?;
+        let existing = WorkspaceStore::get_file(&state.db, id, &stored_name).map_err(err)?;
+        if existing.is_some() && !allow_overrides {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error": format!("{stored_name} already exists and allowOverrides is false")}),
+                ),
+            ));
+        }
+        let will_override = existing.is_some();
+        let row = WorkspaceStore::create_presigned(
+            &state.db,
+            id,
+            &stored_name,
+            Some(&content_type),
+            declared_size,
+        )
+        .map_err(err)?;
+        let upload_url = format!(
+            "http://{host}/api/v4/workspaces/{}/files/object/{}",
+            id,
+            urlencode(&stored_name)
+        );
+        items.push(json!({
+            "id": row.id.to_string(),
+            "name": name,
+            "storedName": stored_name,
+            "path": stored_name,
+            "willOverride": will_override,
+            "uploadUrl": upload_url,
+        }));
+    }
+    ok(json!({"files": items}))
+}
+
+/// PUT target of `uploadUrl` (LBAP-local presign transport, ADR-024):
+/// verifies the byte count against the presigned size, then pins the
+/// real size + SHA-256 onto the registered row.
+pub async fn put_workspace_object(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath((workspace_id, stored_name)): AxumPath<(String, String)>,
+    _headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> ApiResult {
     let id = parse_id(&workspace_id)?;
+    if stored_name.is_empty() || stored_name.contains("..") || stored_name.contains('/') {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "object name must be a safe single segment"})),
+        ));
+    }
+    let row = WorkspaceStore::get_file(&state.db, id, &stored_name)
+        .map_err(err)?
+        .ok_or_else(|| not_found("presigned upload"))?;
+    let content_length = body.len() as i64;
+    if content_length != row.size {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "presigned for {} bytes, got {} — upload rejected",
+                    row.size, content_length
+                )
+            })),
+        ));
+    }
+    let physical = workspace_root(&state, id).join(&stored_name);
+    if let Some(parent) = physical.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("staging dir: {e}")})),
+            )
+        })?;
+    }
+    std::fs::write(&physical, &body).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("write: {e}")})),
+        )
+    })?;
+    let sha = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(&body);
+        let digest = hasher.finalize();
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let finalized = WorkspaceStore::finalize_upload(&state.db, id, row.id, content_length, &sha)
+        .map_err(err)?;
+    ok(json!({
+        "id": finalized.id.to_string(),
+        "path": finalized.path,
+        "size": finalized.size,
+        "sha256": finalized.sha256,
+    }))
+}
+
+async fn upload_workspace_files_multipart(
+    state: Arc<ControlPlaneState>,
+    id: LbapId,
+    mut multipart: Multipart,
+) -> ApiResult {
     let mut uploaded: Vec<Value> = Vec::new();
     let mut current_path: Option<String> = None;
     while let Some(field) = multipart.next_field().await.map_err(|e| {
@@ -320,19 +520,60 @@ pub async fn upload_workspace_files(
 
 /// Create/update browser metadata JSON (the durable place browser-settings
 /// fields live until their subsystem milestones land).
+/// Browser settings persist as a string->string metadata map (the v4
+/// `BrowserSessionView.metadata` the SDK models as `dict[str, str]`):
+/// booleans become "true"/"false", numbers their decimal form, absent
+/// entries stay absent.
 fn browser_metadata(body: &Value) -> Value {
-    json!({
-        "profileId": body.get("profileId"),
-        "networkPolicyId": body.get("networkPolicyId"),
-        "browserScreenWidth": body.get("browserScreenWidth"),
-        "browserScreenHeight": body.get("browserScreenHeight"),
-        "allowResizing": body.get("allowResizing").and_then(Value::as_bool).unwrap_or(false),
-        "pdfRendererEnabled": body.get("pdfRendererEnabled").and_then(Value::as_bool).unwrap_or(false),
-        "solveCaptchas": body.get("solveCaptchas").and_then(Value::as_bool).unwrap_or(false),
-        "enableRecording": body.get("enableRecording").and_then(Value::as_bool).unwrap_or(false),
-        "extensionIds": body.get("extensionIds").cloned().unwrap_or_else(|| json!([])),
-        "customProxy": body.get("customProxy").cloned().unwrap_or(Value::Null),
-    })
+    let truthy = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .to_string()
+    };
+    let mut meta = serde_json::Map::new();
+    let mut insert = |key: &str, raw: Option<String>| {
+        if let Some(v) = raw {
+            meta.insert(key.to_string(), Value::String(v));
+        }
+    };
+    insert(
+        "profileId",
+        body.get("profileId")
+            .and_then(Value::as_str)
+            .map(String::from),
+    );
+    insert(
+        "networkPolicyId",
+        body.get("networkPolicyId")
+            .and_then(Value::as_str)
+            .map(String::from),
+    );
+    insert(
+        "browserScreenWidth",
+        body.get("browserScreenWidth")
+            .and_then(Value::as_i64)
+            .map(|v| v.to_string()),
+    );
+    insert(
+        "browserScreenHeight",
+        body.get("browserScreenHeight")
+            .and_then(Value::as_i64)
+            .map(|v| v.to_string()),
+    );
+    insert("allowResizing", Some(truthy("allowResizing")));
+    insert("pdfRendererEnabled", Some(truthy("pdfRendererEnabled")));
+    insert("solveCaptchas", Some(truthy("solveCaptchas")));
+    insert("enableRecording", Some(truthy("enableRecording")));
+    if let Some(ids) = body.get("extensionIds").and_then(Value::as_array) {
+        let joined: Vec<String> = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        meta.insert("extensionIds".to_string(), Value::String(joined.join(",")));
+    }
+    Value::Object(meta)
 }
 
 /// v4 `BrowserSessionStatus` is a two-state view (active|stopped) over the
@@ -970,12 +1211,9 @@ fn integration_json(provider: &str) -> Value {
 }
 
 pub async fn list_integration_categories() -> impl IntoResponse {
+    // SDK model: categories is a plain list of category id strings.
     Json(json!({
-        "categories": [
-            {"id": "email", "providers": ["agentmail", "gmail"]},
-            {"id": "code", "providers": ["github"]},
-            {"id": "storage", "providers": ["google-drive"]},
-        ]
+        "categories": ["email", "code", "storage"]
     }))
 }
 

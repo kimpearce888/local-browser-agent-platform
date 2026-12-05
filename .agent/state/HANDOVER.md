@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-05 (Session 15 — M2-01+M2-02 done (ADR-022/023): durable layer + full /api/v4 facade verified against vendored openapi; next M2-03 browser-use-sdk live compat suite); M2-01 done: durable sessions/workspaces/message queues per ADR-022; next M2-02); ONE gate leg remains, handoff note in Next Atomic Task)
+- **Last Updated (UTC):** 2026-12-05 (Session 16 — M2-03 done (ADR-024): real browser-use-sdk 3.12.1 drives /api/v4 at 42 PASS/4 declared/0 FAIL; compat gate committed; next M2-04 worker usage/cost reporting): durable layer + full /api/v4 facade verified against vendored openapi; next M2-03 browser-use-sdk live compat suite); M2-01 done: durable sessions/workspaces/message queues per ADR-022; next M2-02); ONE gate leg remains, handoff note in Next Atomic Task)
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
-- **Next Atomic Task:** **M2-03** — run the real `browser-use-sdk` (Python) integration suite directly against `http://127.0.0.1:<port>/api/v4` and record the exact compatibility report (which SDK methods hit which routes, pass/fail per call, gaps). The surface is ready: runs/sessions/queue/workspaces/browsers/profiles/network-policies/extensions are schema-validated; share/proxy-update are 501 with plannedMilestone pointers. Keep the pip-network offline fallback in mind (SDK may need `uv`/pip in sandbox — if unreachable, vendor the SDK's request map from its source and note it honestly in the report).
+- **Next Atomic Task:** **M2-04** — worker-side usage/cost reporting: the run worker reports token usage (usage JSON) so SessionCostResponse/RunSummary totals become non-zero real numbers; wire the reporting path and extend the compat harness with a usage assertion. See PROGRESS 16 for the /api/v4 surface state; the SDK gate (scripts/sdk_compat_harness.py) must stay green.
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false

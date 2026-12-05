@@ -244,6 +244,123 @@ impl WorkspaceStore {
     }
 
     /// Fetch one file by path.
+    /// Register a presigned-upload row (Cloud V4 `WorkspaceFileUploadResponseItem`):
+    /// the id exists immediately so it can be attached to a run, the bytes
+    /// land when the PUT to the presigned URL completes (`finalize_upload`).
+    /// Size is the DECLARED size until then — the listing shows a not-yet-
+    /// filled row, which is the honest local analog of a pending S3 object.
+    pub fn create_presigned(
+        db: &Db,
+        workspace_id: LbapId,
+        stored_name: &str,
+        content_type: Option<&str>,
+        declared_size: i64,
+    ) -> Result<WorkspaceFileRow, StorageError> {
+        if stored_name.is_empty() || stored_name.starts_with('/') || stored_name.contains("..") {
+            return Err(StorageError::Invariant(format!(
+                "stored_name {stored_name:?} must be a safe relative path"
+            )));
+        }
+        if declared_size < 0 {
+            return Err(StorageError::Invariant(
+                "declared upload size must be non-negative".to_string(),
+            ));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        // Re-presigning an existing path updates the pending row in place
+        // (same stored object identity, refreshed declared size).
+        if let Some(existing) = Self::get_file(db, workspace_id, stored_name)? {
+            db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE workspace_files SET size = ?2, content_type = ?3, sha256 = NULL
+                     WHERE workspace_id = ?4 AND path = ?5",
+                    rusqlite::params![
+                        existing.id.to_string(),
+                        declared_size,
+                        content_type,
+                        workspace_id.to_string(),
+                        stored_name
+                    ],
+                )?;
+                Ok(())
+            })?;
+            return Ok(Self::get_file(db, workspace_id, stored_name)?.expect("row just updated"));
+        }
+        let id = LbapId::generate();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO workspace_files
+                     (id, workspace_id, path, size, content_type, sha256, provenance, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'upload', ?6)",
+                rusqlite::params![
+                    id.to_string(),
+                    workspace_id.to_string(),
+                    stored_name,
+                    declared_size,
+                    content_type,
+                    now
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(Self::get_file(db, workspace_id, stored_name)?.expect("row just inserted"))
+    }
+
+    /// Complete a presigned upload: replace the declared size with the real
+    /// byte count and pin the SHA-256 of what actually landed.
+    pub fn finalize_upload(
+        db: &Db,
+        workspace_id: LbapId,
+        file_id: LbapId,
+        actual_size: i64,
+        sha256: &str,
+    ) -> Result<WorkspaceFileRow, StorageError> {
+        if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(StorageError::Invariant(
+                "upload sha256 must be a 64-char hex digest".to_string(),
+            ));
+        }
+        db.with_conn(|conn| {
+            let affected = conn.execute(
+                "UPDATE workspace_files SET size = ?2, sha256 = ?3
+                 WHERE id = ?1 AND workspace_id = ?4",
+                rusqlite::params![
+                    file_id.to_string(),
+                    actual_size,
+                    sha256.to_ascii_lowercase(),
+                    workspace_id.to_string()
+                ],
+            )?;
+            if affected == 0 {
+                return Err(StorageError::Invariant(format!(
+                    "presigned file {file_id} not found in workspace {workspace_id}"
+                )));
+            }
+            Ok(())
+        })?;
+        Ok(Self::get_file_by_id(db, workspace_id, file_id)?.expect("row just updated"))
+    }
+
+    /// Fetch a workspace file row by id (attachment resolution for
+    /// `RunCreateRequest.attachedFileIds`).
+    pub fn get_file_by_id(
+        db: &Db,
+        workspace_id: LbapId,
+        file_id: LbapId,
+    ) -> Result<Option<WorkspaceFileRow>, StorageError> {
+        let wid = workspace_id.to_string();
+        let fid = file_id.to_string();
+        db.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT * FROM workspace_files WHERE workspace_id = ?1 AND id = ?2",
+                    [&wid, &fid],
+                    row_to_file,
+                )
+                .optional()?)
+        })
+    }
+
     pub fn get_file(
         db: &Db,
         workspace_id: LbapId,

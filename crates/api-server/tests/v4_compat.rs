@@ -789,10 +789,10 @@ async fn browsers_report_the_real_session_surface() {
     )
     .await;
     assert_eq!(
-        view["metadata"]["allowResizing"], true,
-        "browser settings persist durably"
+        view["metadata"]["allowResizing"], "true",
+        "settings persist as the v4 string metadata map"
     );
-    assert_eq!(view["metadata"]["pdfRendererEnabled"], true);
+    assert_eq!(view["metadata"]["pdfRendererEnabled"], "true");
     assert_eq!(
         view["status"], "active",
         "v4 BrowserSessionStatus is a two-state view"
@@ -1204,6 +1204,197 @@ async fn integrations_wallet_and_feedback_report_true_local_state() {
 }
 
 #[tokio::test]
+async fn presign_upload_flow_matches_the_sdk_contract() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+    let dir: PathBuf = env._dir.path().to_path_buf();
+
+    // The SDK flow: presign (JSON) -> PUT bytes -> attach to run.
+    let ws = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/workspaces",
+        Some(serde_json::json!({"name": "presign"})),
+        Some("WorkspaceInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    let ws_id = ws["id"].as_str().unwrap().to_string();
+
+    let presign = assert_v4(
+        &doc,
+        app,
+        "POST",
+        &format!("/api/v4/workspaces/{ws_id}/files/upload"),
+        Some(serde_json::json!({
+            "files": [{"name": "data.csv", "contentType": "text/csv", "size": 6}],
+            "allowOverrides": true,
+        })),
+        Some("WorkspaceFileUploadResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let item = &presign["files"][0];
+    assert!(
+        item["uploadUrl"].as_str().unwrap().starts_with("http://"),
+        "uploadUrl must be absolute for the SDK's httpx PUT"
+    );
+    assert_eq!(item["willOverride"], false);
+    let file_id = item["id"].as_str().unwrap().to_string();
+
+    // PUT the exact presigned byte count.
+    let req = Request::builder()
+        .method("PUT")
+        .uri(
+            item["uploadUrl"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("http://127.0.0.1"),
+        )
+        .header("host", "127.0.0.1")
+        .header("content-type", "text/csv")
+        .body(Body::from(b"a,b,c\n".to_vec()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.expect("put");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Bytes + metadata landed.
+    assert!(dir
+        .join("workspaces")
+        .join(&ws_id)
+        .join("data.csv")
+        .is_file());
+    let files = call(
+        app,
+        "GET",
+        &format!("/api/v4/workspaces/{ws_id}/files"),
+        None,
+    )
+    .await
+    .1;
+    assert_eq!(files["files"][0]["size"].as_i64().unwrap(), 6);
+
+    // Size mismatch is rejected honestly.
+    let presign2 = call(
+        app,
+        "POST",
+        &format!("/api/v4/workspaces/{ws_id}/files/upload"),
+        Some(serde_json::json!({
+            "files": [{"name": "data.csv", "size": 99}],
+            "allowOverrides": true
+        })),
+    )
+    .await
+    .1;
+    let url2 = presign2["files"][0]["uploadUrl"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let req = Request::builder()
+        .method("PUT")
+        .uri(url2.trim_start_matches("http://127.0.0.1"))
+        .header("host", "127.0.0.1")
+        .body(Body::from(b"short".to_vec()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Run attachment: known id resolves, unknown id lands in missingFileIds.
+    let created = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({
+            "task": "use file",
+            "workspaceId": ws_id,
+            "attachedFileIds": [file_id, "00000000-0000-7000-8000-ffffffffffff"]
+        })),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        created["missingFileIds"],
+        serde_json::json!(["00000000-0000-7000-8000-ffffffffffff"])
+    );
+}
+
+#[tokio::test]
+async fn run_events_match_the_sdk_wait_for_event_contract() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    let created = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "watch"})),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let run_id = created["id"].as_str().unwrap().to_string();
+    // Drive to a terminal state so the event the SDK polls for exists.
+    assert_v4(
+        &doc,
+        app,
+        "POST",
+        &format!("/api/v4/runs/{run_id}/cancel"),
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+
+    let events = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}/events"),
+        None,
+        Some("RunEventsResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let types: Vec<&str> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert!(types.contains(&"run.created"), "events: {types:?}");
+    assert!(
+        types.contains(&"run.cancelled"),
+        "terminal type present for wait_for_event: {types:?}"
+    );
+    // after-cursor pagination excludes earlier events.
+    let first = events["events"][0]["id"].as_i64().unwrap();
+    let page2 = call(
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}/events?after={first}"),
+        None,
+    )
+    .await
+    .1;
+    let types2: Vec<&str> = page2["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert!(
+        !types2.contains(&"run.created"),
+        "after cursor excludes earlier events: {types2:?}"
+    );
+}
+
+#[tokio::test]
 async fn share_routes_are_honest_about_the_milestone_boundary() {
     let env = env();
     let doc = openapi();
@@ -1220,18 +1411,20 @@ async fn share_routes_are_honest_about_the_milestone_boundary() {
     )
     .await;
     let session = created["sessionId"].as_str().unwrap().to_string();
-    // GET reports the real state: nothing shared.
-    let share = assert_v4(
-        &doc,
+    // GET reports the real state: never shared = JSON null (the SDK maps
+    // null to `None` per SessionShareInfo | null).
+    let (status, share) = call(
         app,
         "GET",
         &format!("/api/v4/sessions/{session}/share"),
         None,
-        None,
-        StatusCode::OK,
     )
     .await;
-    assert_eq!(share["enabled"], false);
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        share.is_null(),
+        "unshared session must answer null, got {share}"
+    );
     // POST/PUT are M2-07 (capability URLs): honest 501.
     assert_v4(
         &doc,

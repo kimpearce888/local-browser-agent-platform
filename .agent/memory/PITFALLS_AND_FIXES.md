@@ -85,3 +85,25 @@
 5. **Sandbox toolchain churn**: rustup/CARGO_HOME does not survive every
    recycle — reinstall with `rustup-init -y --profile minimal` when
    `cargo: command not found`; repo files always survive.
+
+
+## 2026-12-05 — M2-03 lessons (ADR-024)
+
+1. **The real SDK is the contract, not the schema dump**: pydantic
+   response validation caught 8 wire drifts our openapi schema validator
+   accepted (presign-vs-multipart upload, RunSummary-cancel, str->str
+   metadata maps, categories as list[str], RunEvent {runId,id,ts,type,data},
+   share-null semantics). Always gate a facade on the real client.
+2. **Presigned uploads need an id-before-bytes seam**: register the file
+   row at presign time (declared size, sha NULL) and finalize on PUT —
+   ids stay stable for attachedFileIds; re-presign updates in place.
+3. **FK-safe cascades**: delete/purge order is messages -> runs (ZDR) ->
+   session row; cancelling messages is NOT deletion and breaks the FK.
+4. **wait_for_event needs API-caused events**: append run.created at
+   create and run.state_changed {to: cancelled} at cancel, or the SDK's
+   terminal polling times out against an empty event log.
+5. **Rebuild before harness runs**: the harness launches the debug
+   binary — a stale build makes fixes look absent; build first, then run.
+6. **Sandbox churn**: cargo/rustup AND the cwd can reset between
+   commands; reinstall rustup on `cargo: command not found`, always cd
+   with absolute paths.
