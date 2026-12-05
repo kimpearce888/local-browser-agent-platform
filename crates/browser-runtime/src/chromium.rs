@@ -226,6 +226,32 @@ pub fn http_fetch(url: &str) -> Result<Vec<u8>, BrowserError> {
     Ok(bytes.to_vec())
 }
 
+/// Resolve the first page target's DevTools WebSocket URL from the
+/// HTTP DevTools endpoint (`/json/list`) — required for CfT 140+
+/// headless builds whose browser-wide socket refuses page-domain
+/// sessionId routing (caught by the M1-11 gate; see ADR-021).
+pub fn discover_page_ws_url(cdp_port: u16) -> Result<String, BrowserError> {
+    let body = http_fetch(&format!("http://127.0.0.1:{cdp_port}/json/list"))?;
+    let targets: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| BrowserError::LockParse(format!("/json/list parse: {e}")))?;
+    for target in targets
+        .as_array()
+        .ok_or_else(|| BrowserError::LockParse("/json/list missing array".into()))?
+    {
+        if target.get("type").and_then(serde_json::Value::as_str) == Some("page") {
+            if let Some(url) = target
+                .get("webSocketDebuggerUrl")
+                .and_then(serde_json::Value::as_str)
+            {
+                return Ok(url.to_string());
+            }
+        }
+    }
+    Err(BrowserError::ExecutableNotFound(
+        "no page target in /json/list".to_string(),
+    ))
+}
+
 /// Resolve the browser cache root (XDG): `LBAP_BROWSERS_DIR` →
 /// `$XDG_DATA_HOME/lbap/browsers` → `~/.local/share/lbap/browsers`.
 #[must_use]

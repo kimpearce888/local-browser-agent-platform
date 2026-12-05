@@ -3,6 +3,23 @@
 version = 4
 
 [[package]]
+name = "acceptance"
+version = "0.1.0"
+dependencies = [
+ "agent-runtime",
+ "api-server",
+ "axum",
+ "browser-runtime",
+ "core-domain",
+ "futures-util",
+ "serde_json",
+ "storage",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -41,10 +41,13 @@ pub enum AttachError {
 /// DevToolsActivePort) to a viewer state. Returns the session handle.
 pub async fn attach(
     state: &Arc<ViewerState>,
-    ws_url: &str,
+    page_ws_url: &str,
     config: ScreencastConfig,
 ) -> Result<AttachedSession, AttachError> {
-    let gateway = CdpGateway::connect(ws_url).await?;
+    // PAGE-level socket (chromium::discover_page_ws_url): CfT 140+
+    // headless refuses page-domain sessionId routing on the
+    // browser-wide socket — the M1-11 gate caught this; see ADR-021.
+    let gateway = CdpGateway::connect_page(page_ws_url).await?;
     // Input dispatch: Controller scope — the dispatcher enforces the
     // human-held lease before anything reaches CDP.
     let controller = gateway.issue_token(Scope::Controller);
@@ -63,10 +66,16 @@ pub async fn attach(
     let frames_tx = state.frames.clone();
     let pump = tokio::spawn(async move {
         while let Ok(frame) = pump_rx.recv().await {
-            // Viewer lag drops frames by design (broadcast); the stream
-            // self-heals at the next frame.
+            #[cfg(feature = "attach_debug")]
+            eprintln!(
+                "[attach] frame seq={} bytes={}",
+                frame.seq,
+                frame.data_base64.len()
+            );
             let _ = frames_tx.send(frame);
         }
+        #[cfg(feature = "attach_debug")]
+        eprintln!("[attach] multiplexer viewer stream ended");
     });
 
     Ok(AttachedSession {

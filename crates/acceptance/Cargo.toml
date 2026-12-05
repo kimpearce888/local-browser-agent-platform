@@ -1,0 +1,20 @@
+[package]
+name = "acceptance"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+agent-runtime = { workspace = true }
+api-server = { workspace = true }
+browser-runtime = { workspace = true }
+core-domain = { workspace = true }
+storage = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+futures-util = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }

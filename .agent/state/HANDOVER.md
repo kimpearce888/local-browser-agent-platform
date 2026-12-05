@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-05 (Session 10 — M1-10 complete; CI green on `778fe98`)
+- **Last Updated (UTC):** 2026-12-05 (Session 11 — M1-11 IN PROGRESS: gate harness built; 2 real bugs found+fixed+probe-verified; ONE leg remains)
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
-- **Next Atomic Task:** `M1-11` — **Milestone 1 Acceptance Gate** (TODO.md L30): end-to-end automated test (local fixture LLM + local Chromium) proving setup -> qualify -> run -> live viewer -> human takeover -> return -> follow-up (`add_new_task()`) -> persistent profile survives restart -> zero orphan processes -> zero outbound telemetry. Save `docs/release/M1_EVIDENCE.md`, push, tag `m1-verified`. The control plane is now in place to drive/observe this flow; production wiring needed: gateway attach → ViewerState (M1-09), run creation/worker drive (agent-runtime IPC), cleanup verify (supervisor).
+- **Next Atomic Task:** `M1-11` CONTINUATION (same TODO L30). State: ADR-021 harness runs legs 1-3,5-8 OK (setup/qualify/chromium+attach/IPC+task.push/2-runs/storage/restart/cleanup/telemetry-asserts); **leg 4 (viewer WS frame delivery to the remote client) fails**: screencastFrame ARRIVES at the gateway (cdp_debug logs it) and the SAME chain works END-TO-END in `crates/acceptance/tests/gateway_probe.rs` (probe PASSES: gateway→multiplexer→attach-pump→ViewerState.frames→subscriber gets real JPEG frames), but through the axum-served viewer route the WS client sees only lease+ack, never a frame. Debug data in /tmp/m1gate16.log (chronology: frame event at gateway AFTER client subscribed). Next step: add cdp_debug+attach_debug run and diff run_viewer's frames branch vs probe's subscriber; suspect the select branch ordering or a lagged-drop in run_viewer.
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false
@@ -15,7 +15,7 @@ python3 scripts/agent_status.py --strict
 # env note: rustup stable is NOT persisted across sandbox resets — reinstall if missing:
 curl -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh && sh /tmp/rustup-init.sh -y --profile minimal
 # pnpm (if missing): npm install -g pnpm@9
-source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 176 passing
+source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 181 passing
 # Check the Actions tab is green (web-ui job fixed via packageManager pin)
 ```
 

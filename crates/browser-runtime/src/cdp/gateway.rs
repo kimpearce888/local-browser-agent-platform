@@ -105,6 +105,12 @@ struct Shared {
     closed_rx: watch::Receiver<bool>,
     next_id: AtomicU64,
     page_session: tokio::sync::Mutex<Option<String>>,
+    /// True for a PAGE-LEVEL socket (`/devtools/page/<id>`): CfT 140+
+    /// headless builds reject page-domain commands (and never emit page
+    /// events) routed by sessionId on the browser-wide socket — the M1-11
+    /// gate caught this against the pinned CfT. Direct page sockets need
+    /// no attach and no sessionId routing at all.
+    page_direct: bool,
 }
 
 impl Shared {
@@ -207,12 +213,16 @@ impl Shared {
         Ok(session)
     }
 
-    /// Send with lazy page-session routing for target-scoped domains.
+    /// Send with lazy page-session routing for target-scoped domains —
+    /// except on a direct page socket, where no routing is needed.
     async fn send_scoped_method(
         &self,
         method: &str,
         params: Option<Value>,
     ) -> Result<CdpReply, CdpError> {
+        if self.page_direct {
+            return self.send_core(method, params, None).await;
+        }
         if needs_session(method) {
             let session = self.ensure_page_session().await?;
             self.send_core(method, params, Some(session)).await
@@ -289,6 +299,17 @@ impl CdpGateway {
     /// Connect to a loopback browser-wide DevTools socket
     /// (`ws://127.0.0.1:<port><ws_path>` from DevToolsActivePort).
     pub async fn connect(url: &str) -> Result<Arc<CdpGateway>, CdpError> {
+        Self::connect_inner(url, false).await
+    }
+
+    /// Connect DIRECTLY to a page-level DevTools socket
+    /// (`ws://127.0.0.1:<port>/devtools/page/<id>`): no attach, no
+    /// sessionId routing (see `Shared::page_direct`).
+    pub async fn connect_page(url: &str) -> Result<Arc<CdpGateway>, CdpError> {
+        Self::connect_inner(url, true).await
+    }
+
+    async fn connect_inner(url: &str, page_direct: bool) -> Result<Arc<CdpGateway>, CdpError> {
         parse_loopback_ws_url(url)?;
         let (ws, _resp) = tokio_tungstenite::connect_async(url)
             .await
@@ -306,6 +327,7 @@ impl CdpGateway {
             closed_rx,
             next_id: AtomicU64::new(1),
             page_session: tokio::sync::Mutex::new(None),
+            page_direct,
         });
 
         spawn_socket_tasks(ws, Arc::clone(&shared), cmd_rx);
@@ -395,19 +417,30 @@ fn spawn_socket_tasks(ws: WsStream, shared: Arc<Shared>, cmd_rx: mpsc::Receiver<
                             .expect("pending lock")
                             .remove(&resp.id)
                         {
-                            let _ = tx.send(CdpReply {
+                            let reply = CdpReply {
                                 result: resp.result,
                                 error: resp.error,
-                            });
+                            };
+                            #[cfg(feature = "cdp_debug")]
+                            eprintln!(
+                                "[cdp-gateway] resp id={} error={:?}",
+                                resp.id,
+                                reply.error.as_ref().map(|e| (&e.code, &e.message))
+                            );
+                            let _ = tx.send(reply);
                         }
                     }
                     super::message::Incoming::Event(event) => {
+                        #[cfg(feature = "cdp_debug")]
+                        eprintln!("[cdp-gateway] event: {}", event.method);
                         // No subscribers = fine (broadcast error ignored).
                         let _ = reader_shared.event_tx.send(event);
                     }
                     super::message::Incoming::Unrecognized(value) => {
-                        // Honest visibility for weird frames, no panic.
-                        eprintln!("[cdp-gateway] unrecognized frame: {value}");
+                        #[cfg(feature = "cdp_debug")]
+                        eprintln!("[cdp-gateway] unrecognized: {}", value);
+                        #[cfg(not(feature = "cdp_debug"))]
+                        let _ = &value; // honest visibility lives behind cdp_debug
                     }
                 },
                 Ok(Message::Close(_)) | Err(_) => {
@@ -506,6 +539,42 @@ mod tests {
         assert_eq!(navigate_req["sessionId"], "S-1");
         assert_eq!(navigate_req["params"]["url"], "https://example.com");
 
+        assert_eq!(
+            mock.problems(),
+            Vec::<String>::new(),
+            "mock saw no protocol violations"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_page_socket_never_routes_session_ids() {
+        // M1-11 gate lesson: CfT 140+ headless rejects page-domain
+        // sessionId routing on the browser-wide socket. A page-direct
+        // gateway sends plain commands — no attach, no sessionId.
+        let mock = spawn_mock_cdp().await;
+        let gateway = CdpGateway::connect_page(&mock.url)
+            .await
+            .expect("gateway connects to mock");
+        let (cap_tx, mut cap_rx) = mpsc::channel(4);
+        mock.perform(MockAction::ExpectMethod {
+            method: "Page.startScreencast",
+            result: json!({}),
+            capture: Some(cap_tx),
+        })
+        .await;
+
+        let system = gateway.system_sender();
+        system
+            .send("Page.startScreencast", Some(json!({ "format": "jpeg" })))
+            .await
+            .expect("send succeeds");
+
+        let req = cap_rx.recv().await.expect("capture");
+        assert!(
+            req.get("sessionId").is_none(),
+            "page-direct must not inject a sessionId: {req}"
+        );
+        assert_eq!(req["params"]["format"], "jpeg");
         assert_eq!(
             mock.problems(),
             Vec::<String>::new(),

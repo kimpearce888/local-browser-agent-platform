@@ -7,6 +7,7 @@ members = [
     "crates/agent-runtime",
     "crates/policy-security",
     "crates/api-server",
+    "crates/acceptance",
     "crates/mcp-cli",
 ]
 
@@ -21,6 +22,7 @@ license = "Apache-2.0"
 core-domain = { path = "crates/core-domain" }
 storage = { path = "crates/storage" }
 agent-runtime = { path = "crates/agent-runtime" }
+api-server = { path = "crates/api-server" }
 browser-runtime = { path = "crates/browser-runtime" }
 
 # Verified upstream baselines (see docs/adr/0010-rust-workspace-baseline.md)
