@@ -213,6 +213,24 @@ class IpcClient:
         if reply.get("type") != "run.done_ack":
             raise IpcProtocolError(f"unexpected run.done reply: {reply!r}")
 
+    async def next_task(self) -> tuple[str, str | None] | None:
+        """Ask the supervisor for the next follow-up task (ADR-021).
+
+        The worker stays the initiator: it announces readiness after a
+        finished run; the supervisor answers either `task.push` (execute
+        on the SAME agent runner — browser-use `add_new_task()`
+        continuation) or `bye` (nothing queued; the worker then sends
+        `shutdown`). Returns None when the session is over.
+        """
+        reply = await self.request({"v": 1, "type": "task.next"})
+        if reply.get("type") == "bye":
+            return None
+        task = reply.get("task")
+        if reply.get("type") != "task.push" or not task or not isinstance(task, str):
+            raise IpcProtocolError(f"unexpected task.next reply: {reply!r}")
+        key = reply.get("idempotency_key")
+        return (task, str(key) if key else None)
+
     async def shutdown(self) -> None:
         """Ask the supervisor to close the session politely."""
         await self._send({"v": 1, "type": "shutdown"})

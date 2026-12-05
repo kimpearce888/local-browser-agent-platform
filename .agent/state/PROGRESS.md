@@ -3,7 +3,7 @@
 - **Current Phase:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
 - **Active Milestone:** Milestone 1 (M0 gate PASSED, tagged `m0-verified`)
 - **Active Task:** `M1-03` (browser-runtime Chromium manager: pinned Chromium-for-Testing download w/ SHA-256, Rust-owned process groups, dedicated user_data_dir, profile write leases, clean teardown)
-- **Overall Completion:** 16 / 41 tasks verified complete
+- **Overall Completion:** 16 / 41 tasks verified complete (M1-11 in progress)
 - **Last Pushed Git Commit:** see HANDOVER.md (updated every turn)
 - **GitHub Actions CI:** rust-workspace + agent-hygiene + python-worker green; web-ui job GREEN on `e01bebd` (all 4 CI jobs success)
 - **Open Blockers:** 0
@@ -34,3 +34,4 @@
 | 8 | 2026-12-05 | `aed86bf` | M1-08 (1) | Rust 153 / Python 83 tests exit 0; clippy/ruff clean; UI green; strict PASS | Migration 1's doc-comment overstated its SQL; two channels for keep_alive collide at Browser() construction (found by test, fixed by single-channel rule); age armor is opt-in via ArmoredWriter |
 | 9 | 2026-12-05 | `38a6943` | M1-09 (1) | Rust 171 / Python 83 / UI 10 tests exit 0; clippy/ruff clean; UI gates green; strict PASS | Handoff protocol needs agent-yield-first; std::Mutex guards must be scoped in async tests (current_thread deadlock); tokio-tungstenite client needs a concurrent reader task |
 | 10 | 2026-12-05 | `778fe98` | M1-10 (2) | Rust 176 / Python 83 / UI 18 tests exit 0; fmt/clippy/ruff clean; UI gates green; strict PASS | CI lesson: even `which(uv)` inside a handler breaks hermeticity (CI lacks uv) — every env fact must be injected; `ready` requires required-checks-ok (warn blocks); UI keeps vanilla TS (ADR-020) |
+| 11 | 2026-12-05 | `m1-11-part1` | M1-11 (1) | ADR-021: task.push protocol both sides (Rust serve_with_tasks + Python next_task/serve loop, 2 new tests each) + attach pump (CdpGateway→ScreencastMultiplexer→ViewerState.frames, GatewayCdpSink Controller token, swap-in-able cdp sink). Rust 178 / Python 84 — exit 0; fmt/clippy clean | worker stays initiator (task.next avoids async-push races); ViewerState.cdp became RwLock<Arc<dyn CdpSink>> for post-router attach; fixture LLM must be grounded in recorded browser-use requests, not guessed |

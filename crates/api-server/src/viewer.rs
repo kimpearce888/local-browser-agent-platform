@@ -57,7 +57,8 @@ pub struct ViewerState {
     /// Fan-out of the multiplexer's viewer stream (production wiring
     /// forwards multiplexer frames into this sender; M1-11 e2e proves it).
     pub frames: broadcast::Sender<MultiplexedFrame>,
-    pub cdp: Arc<dyn CdpSink>,
+    /// Swap-in-able sink (None-attached placeholder until M1-11 attach).
+    pub cdp: Arc<tokio::sync::RwLock<Arc<dyn CdpSink>>>,
 }
 
 /// Build the router with the viewer WS route attached.
@@ -206,7 +207,7 @@ async fn dispatch_input(state: &ViewerState, session: &str, input: &HumanInput) 
             "message": format!("scope {effective_scope:?} forbids {method}"),
         });
     }
-    match state.cdp.send(&method, Some(params)).await {
+    match state.cdp.read().await.send(&method, Some(params)).await {
         Ok(()) => json!({ "kind": "ack", "method": method, "session": session }),
         Err(e) => json!({ "kind": "error", "message": e.to_string() }),
     }
@@ -266,7 +267,7 @@ mod tests {
                 height: 720,
             }),
             frames: frames.clone(),
-            cdp: sink.clone(),
+            cdp: Arc::new(tokio::sync::RwLock::new(sink.clone() as Arc<dyn CdpSink>)),
         });
         (state, frames, sink)
     }

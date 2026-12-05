@@ -16,6 +16,7 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::json;
 
+pub mod attach;
 pub mod queries;
 pub mod viewer;
 
@@ -111,7 +112,13 @@ fn control_plane_router() -> Result<Router, String> {
         config: queries::ControlPlaneConfig::from_env(),
         meta: ServerMeta::current(),
     });
-    Ok(queries::build_router(state))
+    // Detached viewer: honest errors until a browser attaches (M1-11
+    // attach wiring runs when a session launches).
+    let viewer = attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+        width: 1280,
+        height: 720,
+    });
+    Ok(queries::build_router(state, viewer))
 }
 
 #[tokio::main]

@@ -96,8 +96,12 @@ pub struct ControlPlaneState {
     pub meta: crate::ServerMeta,
 }
 
-/// Build the full read-model router and merge it over the base router.
-pub fn build_router(state: Arc<ControlPlaneState>) -> Router {
+/// Build the full read-model router and merge it over the base router,
+/// plus the Live Viewer WS route bound to `viewer` (M1-11 attach wiring).
+pub fn build_router(
+    state: Arc<ControlPlaneState>,
+    viewer: Arc<crate::viewer::ViewerState>,
+) -> Router {
     let queries: Router<Arc<ControlPlaneState>> = Router::new()
         .route("/api/v1/diagnostics", get(diagnostics))
         .route("/api/v1/browsers", get(browsers))
@@ -108,7 +112,9 @@ pub fn build_router(state: Arc<ControlPlaneState>) -> Router {
         .route("/api/v1/runs/{id}/events", get(run_events))
         .route("/api/v1/models", get(models))
         .route("/api/v1/agents", get(agents));
-    crate::build_router(state.meta.clone()).merge(queries.with_state(state))
+    // viewer::build_router already carries the base routes (/healthz,
+    // /api/v1/meta), so IT is the trunk; queries merge onto it.
+    crate::viewer::build_router(viewer, state.meta.clone()).merge(queries.with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics
@@ -707,7 +713,12 @@ mod tests {
         )
         .expect("event");
 
-        let router = build_router(Arc::clone(&state));
+        let viewer =
+            crate::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+                width: 1280,
+                height: 720,
+            });
+        let router = build_router(Arc::clone(&state), viewer);
         use axum::body::Body;
         use axum::http::Request;
         use tower::ServiceExt;
@@ -819,7 +830,12 @@ mod tests {
     #[tokio::test]
     async fn models_and_agents_serve_contract_facts() {
         let (state, _dir) = state();
-        let router = build_router(state);
+        let viewer =
+            crate::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+                width: 1280,
+                height: 720,
+            });
+        let router = build_router(state, viewer);
         use axum::body::Body;
         use axum::http::Request;
         use tower::ServiceExt;

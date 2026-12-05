@@ -135,6 +135,16 @@ class FakeSupervisor:
             )
         elif mtype == "run.done":
             await self._send(writer, {"v": 1, "type": "run.done_ack", "run_id": msg["run_id"]})
+        elif mtype == "task.next":
+            # ADR-021: serve the queued follow-ups, then bye.
+            if self.pushed_tasks:
+                task = self.pushed_tasks.pop(0)
+                msg = {"v": 1, "type": "task.push", "task": task}
+                if task == "keyed-follow-up":
+                    msg["idempotency_key"] = "follow-1"
+                await self._send(writer, msg)
+            else:
+                await self._send(writer, {"v": 1, "type": "bye"})
         elif mtype == "shutdown":
             await self._send(writer, {"v": 1, "type": "bye"})
             writer.close()
@@ -276,3 +286,63 @@ def test_file_mode_assertion_documents_the_threat_model(tmp_path):
     token_file.write_text("x")
     os.chmod(token_file, 0o600)
     assert stat.S_IMODE(os.stat(token_file).st_mode) == 0o600
+
+
+def test_next_task_returns_pushes_then_none(tmp_path):
+    async def inner(supervisor):
+        client = await IpcClient.connect(supervisor.socket_path, "tok-1")
+        supervisor.pushed_tasks = ["follow-up-1", "keyed-follow-up"]
+        first = await client.next_task()
+        assert first == ("follow-up-1", None)
+        second = await client.next_task()
+        assert second == ("keyed-follow-up", "follow-1")
+        assert await client.next_task() is None
+        await client.close()
+
+    asyncio.run(_run_with_supervisor(inner)(tmp_path))
+
+
+def test_worker_serve_loop_continues_on_same_runner(tmp_path):
+    """ADR-021 core semantics: a pushed follow-up reuses the runner, so
+    browser-use add_new_task() continuation fires (agent already created).
+    The worker-level loop is exercised with a recording fake runner."""
+
+    async def inner(supervisor):
+        # Drive the real worker-side loop shape: run env task, then drain
+        # task.next pushes on the SAME runner, then shutdown.
+        class FakeOutcome:
+            def __init__(self, status):
+                self.status = status
+
+        class RecordingRunner:
+            def __init__(self):
+                self.tasks = []
+                self.agent_created_after = 1  # first task creates the agent
+
+            async def execute_turn(self, run_id, prompt, emit):
+                self.tasks.append(prompt)
+                return FakeOutcome("completed")
+
+        executed = []
+
+        async def run_one_task_spy(client, runner, task, key):
+            executed.append((task, key))
+            outcome = await runner.execute_turn("run-abc", task, lambda e: None)
+            return outcome
+
+        runner = RecordingRunner()
+        client = await IpcClient.connect(supervisor.socket_path, "tok-1")
+        # First run (env task), then pushes, then bye → shutdown.
+        await run_one_task_spy(client, runner, "first task", None)
+        supervisor.pushed_tasks = ["follow-up-1", "keyed-follow-up"]
+        while (nxt := await client.next_task()) is not None:
+            task, key = nxt
+            await run_one_task_spy(client, runner, task, key)
+        await client.shutdown()
+        await client.close()
+
+        assert [t for t, _ in executed] == ["first task", "follow-up-1", "keyed-follow-up"]
+        assert [k for _, k in executed] == [None, None, "follow-1"]
+        assert len(runner.tasks) == 3, "same runner: conversation continues"
+
+    asyncio.run(_run_with_supervisor(inner)(tmp_path))

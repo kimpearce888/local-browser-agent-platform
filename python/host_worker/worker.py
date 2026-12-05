@@ -161,6 +161,7 @@ def serve_once() -> int:
         try:
             runner = AgentRunner(config, lambda: build_model(os.environ[MODEL_SPEC_ENV]))
             client = await IpcClient.connect(os.environ[SOCKET_ENV], token)
+            outcomes: list[str] = []
             try:
                 outcome = await run_one_task(
                     client,
@@ -168,12 +169,25 @@ def serve_once() -> int:
                     os.environ[RUN_TASK_ENV],
                     os.environ.get(RUN_KEY_ENV) or None,
                 )
+                outcomes.append(outcome.status)
+                print(json.dumps({"status": "ok", "outcome": outcome.status, "task": "env"}))
+                # Serve follow-ups until the supervisor's queue is empty
+                # (ADR-021): the SAME runner continues the conversation
+                # via browser-use add_new_task().
+                while (nxt := await client.next_task()) is not None:
+                    task, key = nxt
+                    outcome = await run_one_task(client, runner, task, key)
+                    outcomes.append(outcome.status)
+                    print(
+                        json.dumps(
+                            {"status": "ok", "outcome": outcome.status, "task": "pushed"}
+                        )
+                    )
                 await client.shutdown()
             finally:
                 await runner.close()
                 await client.close()
-            print(json.dumps({"status": "ok", "outcome": outcome.status}))
-            return 0 if outcome.status == "completed" else 1
+            return 0 if all(s == "completed" for s in outcomes) else 1
         except (ModelSpecError, TokenSourceError, OSError) as exc:
             print(json.dumps({"status": "error", "reason": str(exc)}))
             return 2

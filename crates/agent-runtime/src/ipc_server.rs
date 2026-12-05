@@ -46,6 +46,12 @@ pub const MSG_PING: &str = "ping";
 pub const MSG_PONG: &str = "pong";
 pub const MSG_SHUTDOWN: &str = "shutdown";
 pub const MSG_BYE: &str = "bye";
+/// Supervisor→worker follow-up delivery (ADR-021): the worker announces
+/// readiness with `task.next` after a finished run; the supervisor
+/// answers `task.push` (execute on the SAME agent runner — browser-use
+/// `add_new_task()` continuation) or `bye` (queue empty).
+pub const MSG_TASK_NEXT: &str = "task.next";
+pub const MSG_TASK_PUSH: &str = "task.push";
 
 pub const ERR_AUTH_FAILED: &str = "auth_failed";
 pub const ERR_PROTOCOL_MISMATCH: &str = "protocol_mismatch";
@@ -227,6 +233,17 @@ impl SessionIpcServer {
         &self,
         handler: &mut dyn SessionHandler,
     ) -> Result<ServedOutcome, IpcServerError> {
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        self.serve_with_tasks(handler, rx).await
+    }
+
+    /// Serve a session that may receive follow-up tasks (ADR-021):
+    /// on `task.next`, answer from `tasks` while it yields, then `bye`.
+    pub async fn serve_with_tasks(
+        &self,
+        handler: &mut dyn SessionHandler,
+        mut tasks: tokio::sync::mpsc::Receiver<(String, Option<String>)>,
+    ) -> Result<ServedOutcome, IpcServerError> {
         let (stream, _addr) = self.listener.accept().await?;
         let std_stream = stream.into_std()?;
 
@@ -284,6 +301,19 @@ impl SessionIpcServer {
                     write_frame(&mut write_half, &json!({ "v": 1, "type": MSG_BYE })).await?;
                     return Ok(ServedOutcome::Shutdown);
                 }
+                MSG_TASK_NEXT => match tasks.recv().await {
+                    Some((task, key)) => {
+                        let mut push = json!({ "v": 1, "type": MSG_TASK_PUSH, "task": task });
+                        if let Some(k) = key {
+                            push["idempotency_key"] = json!(k);
+                        }
+                        write_frame(&mut write_half, &push).await?;
+                    }
+                    None => {
+                        write_frame(&mut write_half, &json!({ "v": 1, "type": MSG_BYE })).await?;
+                        return Ok(ServedOutcome::Shutdown);
+                    }
+                },
                 MSG_RUN_START => {
                     let task = msg.get("task").and_then(Value::as_str).unwrap_or("");
                     if task.is_empty() {
@@ -491,6 +521,43 @@ mod tests {
             ]
             .concat()
         );
+    }
+
+    #[tokio::test]
+    async fn task_next_pushes_follow_up_then_bye() {
+        let tmp = TempDir::new().expect("tmpdir");
+        let server = SessionIpcServer::bind(tmp.path()).expect("bind");
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+
+        let client_flow = async {
+            let mut client = TestClient::connect(&server).await;
+            client.hello(server.token(), PROTOCOL_NAME).await;
+            client.expect_type(MSG_HELLO_OK).await;
+            // First task.next → the queued follow-up.
+            client.send(&json!({ "v": 1, "type": MSG_TASK_NEXT })).await;
+            let pushed = client.expect_type(MSG_TASK_PUSH).await;
+            assert_eq!(pushed["task"], "follow-up-1");
+            assert_eq!(pushed["idempotency_key"], "follow-1");
+            // Queue drained → bye.
+            client.send(&json!({ "v": 1, "type": MSG_TASK_NEXT })).await;
+            client.expect_type(MSG_BYE).await;
+        };
+
+        tx.send(("follow-up-1".to_string(), Some("follow-1".to_string())))
+            .await
+            .expect("queue task");
+        drop(tx); // empty queue → bye
+
+        let outcome = tokio::join!(
+            async {
+                server
+                    .serve_with_tasks(&mut RecordingHandler::default(), rx)
+                    .await
+            },
+            client_flow
+        )
+        .0;
+        assert_eq!(outcome.expect("serve"), ServedOutcome::Shutdown);
     }
 
     #[tokio::test]
