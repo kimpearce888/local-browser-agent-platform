@@ -821,10 +821,7 @@ mod tests {
             client.expect_type(MSG_HELLO_OK).await;
             // Declare 64 MiB without sending a payload.
             let huge = (33u32 * 1024 * 1024).to_be_bytes();
-            client.stream
-                .write_all(&huge)
-                .await
-                .expect("write len");
+            client.stream.write_all(&huge).await.expect("write len");
             // Server must close on us.
             let mut buf = [0u8; 64];
             let n = client.stream.read(&mut buf).await.expect("read");
