@@ -48,6 +48,11 @@ pub enum SupervisorError {
 pub struct LaunchOptions {
     pub headless: bool,
     pub extra_args: Vec<String>,
+    /// Launch against an explicit directory instead of the profile-
+    /// derived one (M1-09 native-window fallback: a fresh clone-on-use
+    /// working copy from the ProfileManager). Validated with the same
+    /// symlink-escape defense as the derived path.
+    pub user_data_dir_override: Option<PathBuf>,
     /// 0 lets Chromium pick an ephemeral port (the normal LBAP path).
     pub remote_debugging_port: u16,
     /// How long to wait for `<user_data_dir>/DevToolsActivePort`.
@@ -63,6 +68,7 @@ impl Default for LaunchOptions {
         Self {
             headless: true,
             extra_args: Vec::new(),
+            user_data_dir_override: None,
             remote_debugging_port: 0,
             devtools_timeout_ms: 10_000,
             term_grace_ms: 3_000,
@@ -171,6 +177,32 @@ impl ChromiumSupervisor {
         Ok(canonical)
     }
 
+    /// Validate an explicit user-data dir (M1-09 override). Overrides are
+    /// TRUSTED IN-PROCESS dirs built by the ProfileManager (its tree is a
+    /// sibling of `browsers_root`, so browsers-root containment does not
+    /// apply here — that defense stays for the derived path). What must
+    /// hold: no symlink at the dir itself, canonicalizable, absolute.
+    fn validate_override_dir(&self, dir: &Path) -> Result<PathBuf, SupervisorError> {
+        // The derived path creates the tree lazily; so must the override.
+        std::fs::create_dir_all(&self.browsers_root).map_err(|e| SupervisorError::Io {
+            path: self.browsers_root.display().to_string(),
+            source: e,
+        })?;
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() {
+                return Err(SupervisorError::UnsafePath(dir.display().to_string()));
+            }
+        }
+        let canonical = dir.canonicalize().map_err(|e| SupervisorError::Io {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
+        if !canonical.is_absolute() {
+            return Err(SupervisorError::UnsafePath(canonical.display().to_string()));
+        }
+        Ok(canonical)
+    }
+
     /// Launch a Chromium process tree for `session_id`, which MUST already
     /// hold the exclusive profile write lease. Fails honestly (never spawns)
     /// when the lease is free or held by another session.
@@ -198,7 +230,10 @@ impl ChromiumSupervisor {
             }
         }
 
-        let user_data_dir = self.prepare_user_data_dir(&lease.profile_id)?;
+        let user_data_dir = match &opts.user_data_dir_override {
+            Some(dir) => self.validate_override_dir(dir)?,
+            None => self.prepare_user_data_dir(&lease.profile_id)?,
+        };
 
         let mut cmd = Command::new(executable);
         cmd.arg(format!("--user-data-dir={}", user_data_dir.display()));

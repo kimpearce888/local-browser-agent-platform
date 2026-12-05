@@ -11,6 +11,16 @@
       <h1>Local Browser Agent Platform</h1>
       <p id="meta">Connecting to the local API server…</p>
       <section id="health" aria-live="polite"></section>
+      <section id="viewer" hidden>
+        <h2>Live Viewer</h2>
+        <p id="viewer-status">Idle — nobody controls</p>
+        <canvas id="viewer-canvas" width="1280" height="720" tabindex="0"
+          aria-label="Live browser view"></canvas>
+        <p>
+          <button id="viewer-take" type="button">Take control</button>
+          <button id="viewer-release" type="button" disabled>Release</button>
+        </p>
+      </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

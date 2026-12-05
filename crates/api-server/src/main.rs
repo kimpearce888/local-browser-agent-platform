@@ -1,7 +1,9 @@
-//! LBAP v5.0 API server. M0 skeleton: binds `127.0.0.1` only (web control
-//! plane law), exposes `/healthz` and `/api/v1/meta`. The full `/api/v1`
+//! LBAP v5.0 API server. Binds `127.0.0.1` only (web control
+//! plane law), exposes `/healthz` and `/api/v1/meta`. The Live Viewer
+//! WS bridge (`viewer.rs`, M1-09) is tested and ready; the full `/api/v1`
 //! surface and the Cloud V4 `/api/v4` facade (verified against the vendored
-//! OpenAPI) are implemented in M1/M2 on this same router.
+//! OpenAPI) are implemented in M1/M2 on this same router, and the viewer
+//! route is mounted into production at the M1-11 setup/attach wiring.
 
 use std::net::SocketAddr;
 
@@ -12,6 +14,8 @@ use axum::response::Json;
 use axum::routing::get;
 use axum::Router;
 use serde_json::json;
+
+pub mod viewer;
 
 /// Immutable build/runtime facts served by `/api/v1/meta`.
 #[derive(Debug, Clone)]
@@ -29,7 +33,7 @@ impl ServerMeta {
             name: "local-browser-agent-platform",
             version: env!("CARGO_PKG_VERSION"),
             spec: "5.0",
-            milestone: "M0",
+            milestone: "M1",
         }
     }
 }
@@ -136,7 +140,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["name"], "local-browser-agent-platform");
         assert_eq!(v["spec"], "5.0");
-        assert_eq!(v["milestone"], "M0");
+        assert_eq!(v["milestone"], "M1");
         assert_eq!(v["cloud_fallback"], false);
     }
 

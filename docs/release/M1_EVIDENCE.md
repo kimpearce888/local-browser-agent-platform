@@ -246,3 +246,38 @@
   smoke is now strictly opt-in via LBAP_LIVE_CHROMIUM_SMOKE=1.
 - Python 83 tests exit 0 (7 new); ruff clean.
 - UI typecheck/lint/tests/build green; agent_status --strict PASS.
+
+## M1-09 — Human-in-the-Loop Handoff & Live Viewer (2026-12-05)
+
+### Implementation facts
+- `Scope::Controller` (capability.rs): exact Input-dispatch surface
+  (dispatchMouseEvent incl. wheel, dispatchKeyEvent, dispatchTouchEvent,
+  insertText); Viewer stays insertText-only (read-only + clipboard/IME
+  bridge). Double enforcement: bridge policy + gateway scope check.
+- ControlLease: exclusive Agent|Human control, viewport lock tracks the
+  agent, begin_takeover → standalone TakeoverWaiter (no lease borrow
+  held across the await), accept requires the agent yielded first;
+  timeout → CheckpointSink + agent re-acquires (run continues).
+- InputDispatcher: CSS coords → Input.* params, viewport-clamped
+  refusal with bounds, insertText allowed read-only.
+- api-server viewer bridge (`viewer.rs`): WS `/api/v1/viewer/{session}`;
+  frames from the multiplexer fan-out as JSON; lease announcements;
+  take_control/release; input gated by lease + effective-scope check;
+  lag surfaced (`{kind:"lagged"}`), never hidden. Injectable CdpSink
+  (prod = GatewayCdpSink over the System sender).
+- NativeWindow fallback: fresh clone-on-use per window (visible launch,
+  user_data_dir_override in LaunchOptions; override validation =
+  symlink refusal + canonicalize + absolute — browsers-root containment
+  applies only to derived paths, overrides are trusted in-process dirs).
+- UI: viewer.ts (ViewerClient, frame rendering, pointer/keyboard/wheel
+  mapping to CSS coords, lease-status UX with viewport-lock affordance).
+
+### Real tests (+18 Rust, +5 UI)
+- Rust 171/0, clippy -D warnings clean, fmt clean; Python 83/0; UI
+  typecheck/lint/10 tests/build; strict PASS.
+- WS round-trip with a REAL WebSocket client (tokio-tungstenite) proves
+  frame fan-out, lease announcements, exclusive take_control, refusal
+  wording, viewport-clamped error, read-only insert bridge.
+- Debug lessons (recorded in ADR-019): agent-yields-first handoff
+  protocol; scoped std::sync::Mutex guards in async tests; concurrent
+  reader task for WS test clients.

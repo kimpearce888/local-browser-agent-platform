@@ -12,10 +12,16 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { workspace = true }
+browser-runtime = { workspace = true }
+core-domain = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+tempfile = { workspace = true }
+tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }

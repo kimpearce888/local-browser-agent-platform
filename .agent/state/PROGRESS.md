@@ -3,7 +3,7 @@
 - **Current Phase:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
 - **Active Milestone:** Milestone 1 (M0 gate PASSED, tagged `m0-verified`)
 - **Active Task:** `M1-03` (browser-runtime Chromium manager: pinned Chromium-for-Testing download w/ SHA-256, Rust-owned process groups, dedicated user_data_dir, profile write leases, clean teardown)
-- **Overall Completion:** 14 / 41 tasks verified complete
+- **Overall Completion:** 15 / 41 tasks verified complete
 - **Last Pushed Git Commit:** see HANDOVER.md (updated every turn)
 - **GitHub Actions CI:** rust-workspace + agent-hygiene + python-worker green; web-ui job GREEN on `e01bebd` (all 4 CI jobs success)
 - **Open Blockers:** 0
@@ -13,7 +13,7 @@
 | Milestone | Status | Done / Total | Gate Tag |
 |---|---|---:|---|
 | M0: Bootstrap & Research Lock | **PASSED** | 6 / 6 | `m0-verified` ✓ |
-| M1: Core Local Agent & Local LLMs | Active | 8 / 11 | `m1-verified` (pending) |
+| M1: Core Local Agent & Local LLMs | Active | 9 / 11 | `m1-verified` (pending) |
 | M2: Cloud V4 Parity, CLI & MCP | Queued | 0 / 10 | `m2-verified` (pending) |
 | M3: Split-Sandbox, Vault & Teams | Queued | 0 / 8 | `m3-verified` (pending) |
 | M4: Server, Cluster & Packaging | Queued | 0 / 6 | `v1.0.0` (pending) |
@@ -32,3 +32,4 @@
 | 6 | 2026-12-05 | `5949805` | M1-06 (1) | Rust 136 / Python 47 tests exit 0; clippy/ruff clean; UI green; strict PASS | LM Studio v1 shape pinned from official docs (identifier `key`, loaded-instance ctx priority); Ollama vision via capabilities not projector_info; zero new runtime deps (tokio TcpStream probe client); non-loopback rejected before any network byte |
 | 7 | 2026-12-05 | `3365acd` | M1-07 (6) | Rust 142 / Python 76 tests exit 0; clippy/ruff clean; UI green; strict PASS | use_vision=False is browser-use 1.0.9's native text-only seam (pinned source); judge failures become is_successful=null, never fake certainty; acquire_among blocks on the loaded candidate instead of loading a second VRAM model |
 | 8 | 2026-12-05 | `aed86bf` | M1-08 (1) | Rust 153 / Python 83 tests exit 0; clippy/ruff clean; UI green; strict PASS | Migration 1's doc-comment overstated its SQL; two channels for keep_alive collide at Browser() construction (found by test, fixed by single-channel rule); age armor is opt-in via ArmoredWriter |
+| 9 | 2026-12-05 | `M1-09 commit` | M1-09 (1) | Rust 171 / Python 83 / UI 10 tests exit 0; clippy/ruff clean; UI gates green; strict PASS | Handoff protocol needs agent-yield-first; std::Mutex guards must be scoped in async tests (current_thread deadlock); tokio-tungstenite client needs a concurrent reader task |

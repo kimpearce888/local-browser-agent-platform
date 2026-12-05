@@ -18,6 +18,9 @@ pub enum Scope {
     Agent,
     /// A human Live Viewer session — read-only by construction.
     Viewer,
+    /// A human ACTIVELY DRIVING the browser (M1-09 ControlLease is
+    /// human-held): input dispatch methods only, nothing else.
+    Controller,
 }
 
 /// Methods the multiplexer exclusively owns (single `Page.startScreencast`
@@ -34,13 +37,25 @@ pub const MULTIPLEXER_OWNED_METHODS: &[&str] = &[
 /// - `Agent`: everything EXCEPT the multiplexer-owned screencast methods.
 /// - `Viewer`: allowlist ONLY `Input.insertText` (PSD: read-only human
 ///   viewer; clipboard/IME bridged via `Input.insertText`).
+/// - `Controller` (M1-09): the human-driving scope — the input dispatch
+///   methods ONLY (mouse incl. wheel, keyboard, touch, text insert).
+///   Never screencast, never evaluation, never page lifecycle.
 pub fn allows(scope: Scope, method: &str) -> bool {
     match scope {
         Scope::System => true,
         Scope::Agent => !MULTIPLEXER_OWNED_METHODS.contains(&method),
         Scope::Viewer => method == "Input.insertText",
+        Scope::Controller => CONTROLLER_ALLOWED_METHODS.contains(&method),
     }
 }
+
+/// Exact input-dispatch surface a human controller may drive.
+pub const CONTROLLER_ALLOWED_METHODS: &[&str] = &[
+    "Input.dispatchMouseEvent",
+    "Input.dispatchKeyEvent",
+    "Input.dispatchTouchEvent",
+    "Input.insertText",
+];
 
 /// An opaque bearer token handed to a consumer, bound to one `Scope`.
 ///
@@ -104,6 +119,32 @@ mod tests {
         assert!(!allows(Scope::Viewer, "Page.navigate"));
         assert!(!allows(Scope::Viewer, "Page.startScreencast"));
         assert!(!allows(Scope::Viewer, "Input.dispatchMouseEvent"));
+    }
+
+    #[test]
+    fn controller_is_input_dispatch_only() {
+        for m in CONTROLLER_ALLOWED_METHODS {
+            assert!(allows(Scope::Controller, m));
+        }
+        // Everything outside the input surface is refused.
+        for m in [
+            "Page.startScreencast",
+            "Page.captureScreenshot",
+            "Runtime.evaluate",
+            "Page.navigate",
+            "Target.createTarget",
+            "Emulation.setDeviceMetricsOverride",
+        ] {
+            assert!(!allows(Scope::Controller, m), "Controller must not get {m}");
+        }
+    }
+
+    #[test]
+    fn viewer_remains_read_only_alongside_controller() {
+        assert!(allows(Scope::Viewer, "Input.insertText"));
+        assert!(!allows(Scope::Viewer, "Input.dispatchMouseEvent"));
+        assert!(!allows(Scope::Viewer, "Input.dispatchKeyEvent"));
+        assert!(!allows(Scope::Controller, "Page.startScreencast"));
     }
 
     #[test]
