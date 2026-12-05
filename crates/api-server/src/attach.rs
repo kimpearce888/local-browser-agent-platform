@@ -65,17 +65,33 @@ pub async fn attach(
 
     let frames_tx = state.frames.clone();
     let pump = tokio::spawn(async move {
-        while let Ok(frame) = pump_rx.recv().await {
-            #[cfg(feature = "attach_debug")]
-            eprintln!(
-                "[attach] frame seq={} bytes={}",
-                frame.seq,
-                frame.data_base64.len()
-            );
-            let _ = frames_tx.send(frame);
+        loop {
+            match pump_rx.recv().await {
+                Ok(frame) => {
+                    #[cfg(feature = "attach_debug")]
+                    eprintln!(
+                        "[attach] frame seq={} bytes={} viewers={}",
+                        frame.seq,
+                        frame.data_base64.len(),
+                        frames_tx.receiver_count()
+                    );
+                    let _ = frames_tx.send(frame);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    // A slow ViewerState consumer must NOT kill the pump:
+                    // skip the dropped frames and keep the stream alive.
+                    #[cfg(feature = "attach_debug")]
+                    eprintln!("[attach] pump lagged, {n} frames dropped");
+                    #[cfg(not(feature = "attach_debug"))]
+                    let _ = n;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    #[cfg(feature = "attach_debug")]
+                    eprintln!("[attach] multiplexer viewer stream ended");
+                    return;
+                }
+            }
         }
-        #[cfg(feature = "attach_debug")]
-        eprintln!("[attach] multiplexer viewer stream ended");
     });
 
     Ok(AttachedSession {
@@ -88,9 +104,15 @@ pub async fn attach(
 
 impl AttachedSession {
     /// Graceful detach: stop the screencast, stop the pump. The gateway
-    /// (and its socket tasks) closes when the last Arc drops.
+    /// (and its socket tasks) closes when the last Arc drops. A browser
+    /// that is ALREADY gone (socket closed by supervisor stop) counts as
+    /// detached — the screencast cannot outlive it.
     pub async fn detach(mut self) -> Result<(), MultiplexerError> {
-        self.multiplexer.deactivate().await?;
+        match self.multiplexer.deactivate().await {
+            Ok(()) => {}
+            Err(MultiplexerError::Gateway(CdpError::ConnectionClosed)) => {}
+            Err(err) => return Err(err),
+        }
         self.pump.abort();
         Ok(())
     }

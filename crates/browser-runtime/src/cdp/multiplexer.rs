@@ -168,19 +168,52 @@ impl ScreencastMultiplexer {
                     Ok(event) => {
                         let frame = match ScreencastFrame::try_from(&event) {
                             Ok(f) => f,
-                            Err(_) => continue, // not a screencast frame
+                            Err(_) => {
+                                #[cfg(feature = "cdp_debug")]
+                                {
+                                    let dump =
+                                        serde_json::to_string(&event.params).unwrap_or_default();
+                                    let short: String = dump.chars().take(300).collect();
+                                    eprintln!(
+                                        "[multiplexer] skip {}: params={}",
+                                        event.method, short
+                                    );
+                                }
+                                continue; // not a screencast frame
+                            }
                         };
                         // Fan out first, ack immediately after enqueue — the
                         // bounded broadcast IS the backpressure boundary.
                         let out = MultiplexedFrame {
-                            frame_id: frame.frame_id.clone(),
+                            frame_id: if frame.frame_id.is_empty() {
+                                frame
+                                    .frame_number
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_default()
+                            } else {
+                                frame.frame_id.clone()
+                            },
                             data_base64: frame.data_base64,
                             metadata: frame.metadata,
                             seq: seq.fetch_add(1, Ordering::Relaxed),
                         };
+                        #[cfg(feature = "cdp_debug")]
+                        eprintln!(
+                            "[multiplexer] frame seq={} bytes={} viewers={} recorders={}",
+                            out.seq,
+                            out.data_base64.len(),
+                            viewer_tx.receiver_count(),
+                            recorder_tx.receiver_count()
+                        );
                         let _ = viewer_tx.send(out.clone());
                         let _ = recorder_tx.send(out);
-                        let ack_params = serde_json::json!({ "frameId": frame.frame_id });
+                        // Wire-generation-aware ack: 158+ wants the frame
+                        // NUMBER (integer sessionId); legacy wants frameId.
+                        let ack_params = if let Some(n) = frame.frame_number {
+                            serde_json::json!({ "sessionId": n })
+                        } else {
+                            serde_json::json!({ "frameId": frame.frame_id })
+                        };
                         if let Err(err) = system
                             .send("Page.screencastFrameAck", Some(ack_params))
                             .await

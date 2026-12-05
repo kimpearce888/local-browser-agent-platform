@@ -310,8 +310,12 @@ impl SessionIpcServer {
                         write_frame(&mut write_half, &push).await?;
                     }
                     None => {
+                        // `bye` = "queue empty", NOT connection close (ADR-021):
+                        // the worker answers with its own `shutdown`, which the
+                        // dispatch loop handles below. Closing here would break
+                        // the worker's shutdown write (broken pipe — caught by
+                        // the M1 gate).
                         write_frame(&mut write_half, &json!({ "v": 1, "type": MSG_BYE })).await?;
-                        return Ok(ServedOutcome::Shutdown);
                     }
                 },
                 MSG_RUN_START => {
@@ -557,7 +561,14 @@ mod tests {
             client_flow
         )
         .0;
-        assert_eq!(outcome.expect("serve"), ServedOutcome::Shutdown);
+        // The session ended after the drained bye. Both endings are legal:
+        // the worker's own shutdown (Shutdown) or the client dropping the
+        // socket right after (ClientClosed). The M1 gate asserts the
+        // worker's polite path strictly.
+        assert!(matches!(
+            outcome.expect("serve"),
+            ServedOutcome::Shutdown | ServedOutcome::ClientClosed
+        ));
     }
 
     #[tokio::test]

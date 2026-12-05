@@ -434,7 +434,12 @@ fn spawn_socket_tasks(ws: WsStream, shared: Arc<Shared>, cmd_rx: mpsc::Receiver<
                         #[cfg(feature = "cdp_debug")]
                         eprintln!("[cdp-gateway] event: {}", event.method);
                         // No subscribers = fine (broadcast error ignored).
-                        let _ = reader_shared.event_tx.send(event);
+                        let sent = reader_shared.event_tx.send(event);
+                        #[cfg(feature = "cdp_debug")]
+                        if sent.is_err() {
+                            eprintln!("[cdp-gateway] event dropped: no receivers");
+                        }
+                        let _ = sent;
                     }
                     super::message::Incoming::Unrecognized(value) => {
                         #[cfg(feature = "cdp_debug")]

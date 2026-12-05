@@ -376,9 +376,12 @@ async fn m1_milestone_acceptance_gate() {
 
     // ---- Leg 2: qualify — real qualification subprocess vs fixture.
     let qual_out = root.path().join("qualification.json");
+    // vision: true — the fixture is VLM-like (answers image_url parts),
+    // so the vision_screenshot probe runs and must pass (full coverage).
     let qual_spec = json!({
         "model": "fixture-agent",
-        "base_url": format!("http://127.0.0.1:{llm_port}")
+        "base_url": format!("http://127.0.0.1:{llm_port}"),
+        "vision": true
     });
     let (code, out) = {
         let qual_spec = qual_spec.clone();
@@ -407,13 +410,31 @@ async fn m1_milestone_acceptance_gate() {
     let record: Value =
         serde_json::from_str(&std::fs::read_to_string(&qual_out).expect("qualification record"))
             .expect("parse qualification record");
-    legs.push((
-        "qualify".into(),
+    // The capability record is a flat capability map (no status key):
+    // reachable / chat / tool_calling / structured_json /
+    // vision_screenshot / streaming_cancel, each boolean.
+    let caps = [
+        "reachable",
+        "chat",
+        "tool_calling",
+        "structured_json",
+        "vision_screenshot",
+        "streaming_cancel",
+    ]
+    .iter()
+    .map(|k| {
         format!(
-            "status={}",
-            record.get("status").cloned().unwrap_or(json!("?"))
-        ),
-    ));
+            "{k}={}",
+            record.get(*k).and_then(Value::as_bool).unwrap_or(false)
+        )
+    })
+    .collect::<Vec<_>>()
+    .join(" ");
+    assert!(
+        caps.split(' ').all(|c| c.ends_with("true")),
+        "qualification capabilities must all pass: {caps}"
+    );
+    legs.push(("qualify".into(), caps));
 
     // ---- Leg 3: run — real Chromium via supervisor + attach pump.
     let supervisor = Arc::new(ChromiumSupervisor::new(browsers_root.clone()));
@@ -497,28 +518,6 @@ async fn m1_milestone_acceptance_gate() {
         .expect("bind router");
     let router_port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move { axum::serve(listener, app).await.expect("serve router") });
-
-    // Give the attached page real content: navigate via a System-scoped
-    // sender (same lazy page-session routing the multiplexer uses), so
-    // the screencast has something to paint.
-    {
-        let nav_token = attached
-            .gateway
-            .issue_token(browser_runtime::cdp::capability::Scope::System);
-        let nav_sender = attached
-            .gateway
-            .scoped_sender_for_secret(nav_token.secret())
-            .expect("nav scope");
-        nav_sender
-            .send(
-                "Page.navigate",
-                Some(json!({
-                    "url": "data:text/html,<html><head><title>LBAP Fixture</title></head>                            <body style='background:#2b6cb0;color:#fff'>                            <h1>LBAP M1-11 Fixture Page</h1></body></html>"
-                })),
-            )
-            .await
-            .expect("navigate fixture page");
-    }
 
     // ---- Leg 4: live viewer — takeover, real frame, input, release.
     let (mut ws_write, mut ws_read) = tokio_tungstenite::connect_async(format!(
@@ -706,6 +705,13 @@ async fn m1_milestone_acceptance_gate() {
     );
     attached.detach().await.expect("detach pump");
 
+    ProfileStore::create_with_id(
+        &db,
+        profile_id,
+        "gate-profile",
+        storage::ChromeKind::ManagedChromium,
+    )
+    .expect("create profile row (supervisor-derived id)");
     ProfileStore::link_session(&db, profile_id, session_id, 1).expect("link session");
     lease
         .lock()

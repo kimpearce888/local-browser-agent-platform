@@ -82,7 +82,11 @@ pub fn parse_incoming(text: &str) -> Incoming {
 /// A decoded `Page.screencastFrame` event payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreencastFrame {
+    /// Legacy (pre-158) wire `frameId` (string). Empty on 158+ wires.
     pub frame_id: String,
+    /// Chromium 158+: the event's `sessionId` IS the frame number
+    /// (integer), and `screencastFrameAck` wants `{sessionId: <int>}`.
+    pub frame_number: Option<i64>,
     /// Base64-encoded JPEG/PNG bytes exactly as CDP delivered them.
     pub data_base64: String,
     pub metadata: Option<Value>,
@@ -95,21 +99,30 @@ impl TryFrom<&CdpEvent> for ScreencastFrame {
         if event.method != "Page.screencastFrame" {
             return Err(());
         }
-        let frame_id = event
-            .params
-            .get("frameId")
-            .and_then(|v| v.as_str())
-            .ok_or(())?
-            .to_string();
+        // data is required on every wire generation.
         let data_base64 = event
             .params
             .get("data")
             .and_then(|v| v.as_str())
             .ok_or(())?
             .to_string();
+        let frame_id = event
+            .params
+            .get("frameId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        // 158+: `sessionId` inside the event params is the frame number
+        // (integer) — NOT the target session (which lives on the event
+        // envelope, `CdpEvent.session_id`).
+        let frame_number = event.params.get("sessionId").and_then(|v| v.as_i64());
+        if frame_id.is_empty() && frame_number.is_none() {
+            return Err(());
+        }
         let metadata = event.params.get("metadata").cloned();
         Ok(Self {
             frame_id,
+            frame_number,
             data_base64,
             metadata,
         })
@@ -210,6 +223,34 @@ mod tests {
             session_id: None,
         };
         assert!(ScreencastFrame::try_from(&wrong).is_err());
+    }
+
+    #[test]
+    fn screencast_frame_decodes_chromium_158_shape() {
+        // Chromium 158 (live protocol): the event's params carry the frame
+        // NUMBER as an integer `sessionId` — no string frameId. Caught by
+        // the M1-11 gate against the pinned CfT (see ADR-021).
+        let event = CdpEvent {
+            method: "Page.screencastFrame".to_string(),
+            params: serde_json::json!({
+                "sessionId": 7,
+                "data": "aGVsbG8=",
+                "metadata": {"offsetTop": 0, "pageScaleFactor": 1.0}
+            }),
+            session_id: None, // page-direct socket: no target session
+        };
+        let frame = ScreencastFrame::try_from(&event).expect("decodes 158 shape");
+        assert!(frame.frame_id.is_empty(), "legacy frameId absent");
+        assert_eq!(frame.frame_number, Some(7));
+        assert_eq!(frame.data_base64, "aGVsbG8=");
+
+        // Neither shape present → reject (never fabricate a frame).
+        let bare = CdpEvent {
+            method: "Page.screencastFrame".to_string(),
+            params: serde_json::json!({"data": "aGVsbG8="}),
+            session_id: None,
+        };
+        assert!(ScreencastFrame::try_from(&bare).is_err());
     }
 
     #[test]

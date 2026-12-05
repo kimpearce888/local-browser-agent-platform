@@ -15,3 +15,32 @@
 13. **Clippy `-D warnings` Traps in Fresh Crates (caught in M0):** `#[must_use]` on a fn returning axum's must-use `Router` → `double_must_use`; `iter().any(|h| *h == host)` → `manual_contains` (use `.contains(&host)`); unused crate/workspace deps (`serde`, `tower-http`, unused internal-crate entries) → manifest warnings that break `-D warnings` discipline. **Fix:** declare only what each M0 crate truly uses; add deps in the milestone that uses them (ADR-010).
 14. **Piped Gate Commands Mask Failures:** `cargo test 2>&1 | grep …` succeeds if grep matches even when cargo exits 101 — a "TEST OK" echo after a failed gate is false evidence. **Fix:** `set -o pipefail` before piped gates and check `$?` explicitly; never report a gate as passed without exit-0 proof.
 15. **GitHub Actions `pnpm/action-setup@v4` Fails Without a Version (caught in M0 CI):** The web-ui job died at "Setup pnpm & Node" with `Error: No pnpm version is specified.` because `ui/package.json` had no `packageManager` field. **Fix:** `"packageManager": "pnpm@9.15.9"` in `ui/package.json` PLUS explicit `version: 9.15.9` input on `pnpm/action-setup@v4` (the action runs at repo root and cannot see `ui/package.json`). Always watch the Actions tab after the first push that activates a new CI job.
+
+
+## 2026-12-05 — M1-11 gate: CDP wire-generation lessons (ADR-021)
+
+1. **CfT 140+ headless: NO page-domain sessionId routing on the browser-wide
+   socket.** Commands → `-32601 "wasn't found"`, events never emitted. Use
+   PAGE-level sockets (`/json/list` → `webSocketDebuggerUrl`) +
+   `CdpGateway::connect_page` (no attach, no sessionId injection).
+   Test: `direct_page_socket_never_routes_session_ids`.
+2. **Bind screencast BEFORE navigating.** Cross-process nav detaches the page;
+   `startScreencast` afterwards → `-32000 "Not attached to an active page"`.
+3. **Chromium 158 screencast wire change (verified vs live `/json/protocol`):
+   `Page.screencastFrame` params = `{data, metadata, sessionId:int}` — the
+   frame NUMBER replaced string `frameId`; `screencastFrameAck` wants
+   `{sessionId:<int>}`. Parse BOTH generations; ack per generation.
+   Test: `screencast_frame_decodes_chromium_158_shape`.
+   Without acks the browser stops after 2 frames.
+4. **IPC `bye` = "queue empty", NOT connection close** — closing on bye broke
+   the worker's polite `shutdown` (broken pipe). Server keeps serving until
+   the worker's own shutdown.
+5. **reqwest::blocking + process waits inside tokio tests panic at drop**
+   (blocking runtime inside async). Always `spawn_blocking`. CfT zip
+   (208 MB) exceeds reqwest::blocking's 30 s cap on slow links →
+   `M1_CFT_ZIP` pre-fetched-archive seam (installer still sha256-verifies).
+6. **Profile rows must exist before `profile_sessions` links** (FK) and the
+   supervisor knows the profile id BEFORE any row exists →
+   `ProfileStore::create_with_id` (idempotent per id).
+7. **Broadcast Lagged kills naive `while let Ok(rx.recv())` pumps** — handle
+   Lagged explicitly or the stream dies silently.

@@ -139,6 +139,31 @@ impl ProfileStore {
         ))
     }
 
+    /// Create a profile row with a CALLER-SUPPLIED id — the supervisor
+    /// derives `user_data_dir` from the profile id before any row exists
+    /// (M1-11 gate caught the missing seam; see ADR-021). Idempotent per
+    /// id: an existing row wins (same id = same profile).
+    pub fn create_with_id(
+        db: &Db,
+        id: LbapId,
+        name: &str,
+        chrome_kind: ChromeKind,
+    ) -> Result<ProfileRow, StorageError> {
+        let now = chrono::Utc::now().to_rfc3339();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO profiles (id, name, current_version, chrome_kind, created_at, updated_at)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?4)
+                 ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![id.to_string(), name, chrome_kind.as_str(), now],
+            )?;
+            Ok(())
+        })?;
+        Self::get(db, id)?.ok_or(StorageError::Invariant(
+            "profile INSERT succeeded but the row is unreadable — corrupt index".to_string(),
+        ))
+    }
+
     /// Fetch one profile row.
     pub fn get(db: &Db, profile_id: LbapId) -> Result<Option<ProfileRow>, StorageError> {
         let id = profile_id.to_string();

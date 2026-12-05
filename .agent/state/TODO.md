@@ -27,7 +27,7 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 - [x] **M1-08** Implement Persistent Profiles (create, clone-on-use, versioned snapshots stripping Chromium caches, conflict-safe CAS commit, encrypted export/import, explicit local Chrome copy warning).
 - [x] **M1-09** Implement Human-in-the-Loop Handoff & Live Viewer: WebSocket screencast streaming to Web UI, CSS-coordinate mouse/keyboard/wheel/clipboard/IME handling, viewport lock during agent runs, exclusive control lease, timeout-safe in-run awaited handoff / checkpoint fallback, and "Open Native Chromium Window" fallback.
 - [x] **M1-10** Implement Local Web Control Plane (`ui/` served on `127.0.0.1`): Setup Wizard, Overview, Agents, Runs & Live Viewer, Sessions, Browsers, Profiles, Models & Qualification, and Diagnostics.
-- [ ] **M1-11** **Milestone 1 Acceptance Gate:** End-to-end automated test (local fixture LLM + local Chromium) proving setup -> qualify -> run -> live viewer -> human takeover -> return -> follow-up (`add_new_task()`) -> persistent profile survives restart -> zero orphan processes -> zero outbound telemetry -> save `docs/release/M1_EVIDENCE.md`, push to GitHub, tag `m1-verified`.
+- [x] **M1-11** (verified `docs/release/M1_EVIDENCE.md`; tag `m1-verified`) **Milestone 1 Acceptance Gate:** End-to-end automated test (local fixture LLM + local Chromium) proving setup -> qualify -> run -> live viewer -> human takeover -> return -> follow-up (`add_new_task()`) -> persistent profile survives restart -> zero orphan processes -> zero outbound telemetry -> save `docs/release/M1_EVIDENCE.md`, push to GitHub, tag `m1-verified`.
 
 ---
 

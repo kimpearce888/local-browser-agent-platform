@@ -95,6 +95,12 @@ async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session: Str
             frame = frames.recv() => {
                 match frame {
                     Ok(frame) => {
+                        #[cfg(feature = "attach_debug")]
+                        eprintln!(
+                            "[viewer-ws] forward frame seq={} bytes={}",
+                            frame.seq,
+                            frame.data_base64.len()
+                        );
                         let msg = json!({
                             "kind": "frame",
                             "frame_id": frame.frame_id,
@@ -107,6 +113,8 @@ async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session: Str
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
+                        #[cfg(feature = "attach_debug")]
+                        eprintln!("[viewer-ws] lagged, {n} frames dropped");
                         // Backpressure surfaced, never hidden (gateway law).
                         let _ = send_json(
                             &mut socket,
