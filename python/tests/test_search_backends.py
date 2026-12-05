@@ -122,7 +122,13 @@ class TestDuckDuckGoLiteBackend:
         ]
 
     def test_network_errors_are_structured(self):
-        backend = duckduckgo_lite_backend()
+        # Hermetic: a bound-then-closed loopback port is guaranteed
+        # unreachable (CI runners have real internet; the default endpoint
+        # would actually answer — this suite must never call out).
+        listener = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+        port = listener.server_address[1]
+        listener.server_close()
+        backend = duckduckgo_lite_backend(base_url=f"http://127.0.0.1:{port}/lite/")
         result = backend("anything")
         assert result["status"] == "error"
         assert "results" not in result
