@@ -5,6 +5,7 @@
 //! qualification suite grow here in M1 (tasks M1-06…M1-07).
 
 pub mod clamp;
+pub mod discovery;
 pub mod ipc;
 #[cfg(unix)]
 pub mod ipc_server;
@@ -13,6 +14,10 @@ pub mod providers;
 pub mod session_handler;
 
 pub use clamp::max_context_chars;
+pub use discovery::{
+    default_dialect, discover, resolve_spec, validate_loopback_url, Dialect, DiscoveredModel,
+    DiscoveryError, ResolvedModelSpec,
+};
 pub use ipc::{FrameDecoder, IpcError, PROTOCOL_NAME};
 #[cfg(unix)]
 pub use ipc_server::{IpcServerError, ServedOutcome, SessionHandler, SessionIpcServer};

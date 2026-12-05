@@ -131,3 +131,49 @@
   **125 passed** (agent-runtime 24, browser-runtime 42, others unchanged)
 - ruff check+format clean; pytest 44; UI typecheck/lint/2 tests/build;
   agent_status --strict PASS.
+
+## M1-06 — Loopback provider discovery engine + explicit dialect (2026-12-05)
+
+### Upstream shapes pinned from primary docs (not memory)
+- LM Studio v1 REST (lmstudio.ai/docs/developer/rest/list): models[]
+  entries are keyed by `key`; loaded state = loaded_instances[];
+  ctx policy: LOADED instance config.context_length wins,
+  max_context_length fallback; vision via capabilities.vision.
+- Ollama (ollama docs api.md): /api/tags models[] (name/model/digest/
+  details); /api/show model_info["<arch>.context_length"] (e.g.
+  llama.context_length: 8192) + capabilities ["completion","vision"].
+- OpenAI-compatible family: {"data":[{id, max_model_len?}]} — absence
+  of max_model_len tolerated.
+
+### Implementation facts
+- Zero new runtime deps: probe client is GET/POST-JSON over tokio
+  TcpStream with Connection: close and 5s timeouts (loopback-only by
+  design; no TLS surface to configure).
+- validate_loopback_url mirrors ADR-014: only 127.0.0.1/localhost/[::1]
+  over plain http:// — rejection happens BEFORE any network byte
+  (test asserts no request reaches a fixture for non-loopback URLs).
+- Unsloth Studio: engine refuses to probe with no bearer configured;
+  the exact "Bearer sk-unsloth-..." header is asserted on the wire;
+  fixture 401s without it.
+- Dialect explicit (Dialect::OpenAi|Anthropic): Unsloth defaults
+  anthropic (its native /v1/messages surface), others openai; URL
+  sniffing variant was caught in self-review and rejected.
+- ResolvedModelSpec.to_worker_json() = LBAP_MODEL_SPEC_JSON contract;
+  python/tests/test_model_factory.py builds a REAL OpenAIChatModel from
+  the Rust fixture JSON (parity proven on both languages).
+
+### Real HTTP tests (in-process axum fixtures on 127.0.0.1:0)
+- LM Studio v1 full shape: 3 models, loaded ctx 4096 (not 262144),
+  unloaded fallback 131072, embedding type surfaced, vision flag.
+- Ollama: tags→show sequence, ctx 8192 from llama.context_length,
+  vision from capabilities.
+- Unsloth: no-bearer refusal (zero requests sent), bearer probe OK.
+- vLLM/SGLang/llama.cpp/generic: max_model_len mapping, absence tolerated.
+- Non-loopback + https + ws + bad-port URLs → typed NonLoopback error.
+- Unreachable port → typed Http error; malformed shape → Json error.
+
+### Gate runs (all exit 0)
+- cargo fmt --check; clippy -D warnings; cargo test --workspace →
+  **136 passed** (agent-runtime 36)
+- ruff check+format clean; pytest **47**; UI typecheck/lint/2 tests/build;
+  agent_status --strict PASS.

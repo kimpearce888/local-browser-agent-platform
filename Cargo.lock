@@ -6,10 +6,12 @@ version = 4
 name = "agent-runtime"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "core-domain",
  "getrandom 0.4.3",
  "libc",
+ "serde",
  "serde_json",
  "storage",
  "tempfile",

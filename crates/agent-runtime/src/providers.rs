@@ -18,6 +18,29 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Parse the canonical wire name (round-trips with `as_str`).
+    #[must_use]
+    pub fn parse(wire: &str) -> Option<Self> {
+        Self::all_kinds()
+            .iter()
+            .copied()
+            .find(|k| k.as_str() == wire)
+    }
+
+    /// Every kind, for exhaustive iteration (registry/config UIs).
+    #[must_use]
+    pub fn all_kinds() -> &'static [ProviderKind] {
+        &[
+            Self::LmStudio,
+            Self::UnslothStudio,
+            Self::Ollama,
+            Self::LlamaCpp,
+            Self::Vllm,
+            Self::Sglang,
+            Self::OpenAiCompatible,
+        ]
+    }
+
     /// Canonical wire name (used in configs, DB rows, and the API).
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
@@ -93,6 +116,15 @@ mod tests {
     fn lm_studio_admin_plane_never_doubles_as_inference() {
         // Regression guard: the spec-forbidden route must not appear.
         assert_ne!(ProviderKind::LmStudio.inference_path(), "/api/v1/chat");
+    }
+
+    #[test]
+    fn wire_names_round_trip_through_parse() {
+        for kind in ProviderKind::all_kinds() {
+            assert_eq!(ProviderKind::parse(kind.as_str()), Some(*kind));
+        }
+        assert_eq!(ProviderKind::parse("not_a_provider"), None);
+        assert_eq!(ProviderKind::parse(""), None);
     }
 
     #[test]
