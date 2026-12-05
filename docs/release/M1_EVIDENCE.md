@@ -281,3 +281,41 @@
 - Debug lessons (recorded in ADR-019): agent-yields-first handoff
   protocol; scoped std::sync::Mutex guards in async tests; concurrent
   reader task for WS test clients.
+
+## M1-10 — Local Web Control Plane (2026-12-05)
+
+### Implementation facts (ADR-020: READ-ONLY /api/v1 read model)
+- storage: `Runs::list(db, project, limit)` (newest-first, limit clamped
+  1..=500) + `Profiles::sessions(db)` (distinct (profile, session) pairs,
+  newest usage first) — 2 new unit tests.
+- api-server `queries.rs`: GET-only `/api/v1/{diagnostics,browsers,
+  profiles,sessions,runs,runs/{id},runs/{id}/events,models,agents}` over
+  `ControlPlaneState { db, config, meta }` with INJECTED config
+  (hermetic; env resolved in main()). Diagnostics = typed checks
+  (data dir writable, browser cache, chromium resolve with
+  allow_download=false, worker+uv presence, provider TCP probes 300ms);
+  `ready` = every REQUIRED check fully ok (a warn blocks the wizard).
+  main() opens `<default_store_root>/control_plane.sqlite`, applies
+  migrations, mounts queries + viewer bridge; falls back to base router
+  with an honest stderr note if the Db cannot open.
+- models endpoint: live agent-runtime `discover()` per provider
+  (loopback-validated), unreachable provider → reachable:false + detail,
+  never an error. agents endpoint: REAL agent-runtime constants (clamp
+  factors, dialects, worker modules). Zero invented facts.
+- ui: `controlPlane.ts` typed client; `lib/control.ts` pure logic
+  (hash router with overview fallback, wizard state machine — cursor
+  parks at first blocked required step, overview aggregate with
+  unknown≠false readiness); `views.ts` nine renderers with explicit
+  loading/error/empty/data states; mutation affordances render DISABLED
+  with M1-11 labels. Live Viewer mounted in Overview + Runs views
+  (WS connects only while visible).
+- React deviation recorded: vanilla TS kept (working viewer code, zero
+  runtime deps; React can land in M2 when views grow state-heavy).
+
+### Real tests (+5 Rust, +8 UI)
+- Rust 176/0 (fmt, clippy -D warnings clean); Python 83/0; UI
+  typecheck/lint/18 tests/build; strict PASS. Endpoint tests drive the
+  real router with a seeded in-memory Db (profiles/sessions/runs/events
+  + unknown-run typed error); diagnostics test covers ok/warn/fail
+  including a LIVE listener probe and an unreachable port; wizard/
+  overview/router unit tests.

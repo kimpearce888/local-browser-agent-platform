@@ -11,8 +11,10 @@ name = "lbap-api-server"
 path = "src/main.rs"
 
 [dependencies]
+agent-runtime = { workspace = true }
 axum = { workspace = true }
 browser-runtime = { workspace = true }
+storage = { workspace = true }
 core-domain = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }

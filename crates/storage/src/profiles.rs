@@ -264,6 +264,29 @@ impl ProfileStore {
     }
 
     /// All sessions linked to a profile (delete-time safety checks).
+    /// Distinct sessions with their profile links (M1-10 read model for
+    /// the Sessions view): one row per (profile, session) pair, newest
+    /// session usage first. Empty table → empty vec.
+    pub fn sessions(db: &Db) -> Result<Vec<ProfileSessionRow>, StorageError> {
+        db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT profile_id, session_id FROM profile_sessions \
+                 ORDER BY used_at DESC",
+            )?;
+            let pairs: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            pairs
+                .into_iter()
+                .map(|(profile, session)| {
+                    link_from(conn, &profile, &session)?.ok_or(StorageError::Invariant(
+                        "listed link vanished mid-iteration".to_string(),
+                    ))
+                })
+                .collect()
+        })
+    }
+
     pub fn links_for_profile(
         db: &Db,
         profile_id: LbapId,
@@ -325,6 +348,28 @@ mod tests {
         assert!(conflict.to_string().contains("cas conflict"), "{conflict}");
         let next = ProfileStore::commit_version(&db, p.id, 1, 2).expect("second commit");
         assert_eq!(next.current_version, 2);
+    }
+
+    #[test]
+    fn sessions_lists_distinct_pairs_newest_first() {
+        let db = db();
+        let p1 = ProfileStore::create(&db, "one", ChromeKind::ManagedChromium).expect("create");
+        let p2 = ProfileStore::create(&db, "two", ChromeKind::ManagedChromium).expect("create");
+        let s1 = LbapId::generate();
+        let s2 = LbapId::generate();
+        ProfileStore::link_session(&db, p1.id, s1, 1).expect("link 1");
+        ProfileStore::link_session(&db, p2.id, s2, 1).expect("link 2");
+        ProfileStore::link_session(&db, p1.id, s2, 2).expect("re-link across");
+        let sessions = ProfileStore::sessions(&db).expect("sessions");
+        assert_eq!(sessions.len(), 3, "one row per (profile, session) pair");
+        assert_eq!(
+            sessions.iter().map(|r| r.session_id).collect::<Vec<_>>()[..2],
+            [s2, s2],
+            "session s2 (touched last) first"
+        );
+        let empty =
+            ProfileStore::sessions(&Db::open_in_memory().expect("db")).expect("sessions empty");
+        assert!(empty.is_empty());
     }
 
     #[test]

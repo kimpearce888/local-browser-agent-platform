@@ -6,6 +6,7 @@
 //! route is mounted into production at the M1-11 setup/attach wiring.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -15,6 +16,7 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::json;
 
+pub mod queries;
 pub mod viewer;
 
 /// Immutable build/runtime facts served by `/api/v1/meta`.
@@ -70,7 +72,10 @@ fn meta_response(meta: &ServerMeta) -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-/// Bind loopback-only and serve until shutdown.
+/// Bind loopback-only and serve until shutdown, with the full control
+/// plane mounted: read-model queries (M1-10) over a storage Db at
+/// `<default_store_root>/control_plane.sqlite` plus the Live Viewer WS
+/// bridge (M1-09; gateway attach lands with M1-11's setup flow).
 pub async fn serve(addr: SocketAddr) -> Result<(), std::io::Error> {
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(
@@ -80,10 +85,33 @@ pub async fn serve(addr: SocketAddr) -> Result<(), std::io::Error> {
         .with_target(false)
         .finish();
     let _ = tracing::subscriber::set_global_default(subscriber);
-    let app = build_router(ServerMeta::current());
+    let app = match control_plane_router() {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("control plane unavailable: {e}");
+            build_router(ServerMeta::current())
+        }
+    };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("LBAP API server listening on {addr} (loopback-only)");
     axum::serve(listener, app).await
+}
+
+/// Open the control-plane Db, apply migrations, resolve config from env,
+/// and build the full router (queries + viewer bridge).
+fn control_plane_router() -> Result<Router, String> {
+    let data_root = queries::ControlPlaneConfig::from_env().data_root;
+    std::fs::create_dir_all(&data_root)
+        .map_err(|e| format!("data root {}: {e}", data_root.display()))?;
+    let db =
+        storage::Db::open(&data_root.join("control_plane.sqlite")).map_err(|e| e.to_string())?;
+    storage::migrations::apply(&db).map_err(|e| e.to_string())?;
+    let state = Arc::new(queries::ControlPlaneState {
+        db: Arc::new(db),
+        config: queries::ControlPlaneConfig::from_env(),
+        meta: ServerMeta::current(),
+    });
+    Ok(queries::build_router(state))
 }
 
 #[tokio::main]

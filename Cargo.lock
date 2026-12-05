@@ -146,12 +146,14 @@ dependencies = [
 name = "api-server"
 version = "0.1.0"
 dependencies = [
+ "agent-runtime",
  "axum",
  "browser-runtime",
  "core-domain",
  "futures-util",
  "serde",
  "serde_json",
+ "storage",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",

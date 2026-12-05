@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-05 (Session 9 — M1-09 complete)
+- **Last Updated (UTC):** 2026-12-05 (Session 10 — M1-10 complete)
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
-- **Next Atomic Task:** `M1-10` — Local Web Control Plane (`ui/` served on `127.0.0.1`): Setup Wizard, Overview, Agents, Runs & Live Viewer, Sessions, Browsers, Profiles, Models & Qualification, and Diagnostics.
+- **Next Atomic Task:** `M1-11` — **Milestone 1 Acceptance Gate** (TODO.md L30): end-to-end automated test (local fixture LLM + local Chromium) proving setup -> qualify -> run -> live viewer -> human takeover -> return -> follow-up (`add_new_task()`) -> persistent profile survives restart -> zero orphan processes -> zero outbound telemetry. Save `docs/release/M1_EVIDENCE.md`, push, tag `m1-verified`. The control plane is now in place to drive/observe this flow; production wiring needed: gateway attach → ViewerState (M1-09), run creation/worker drive (agent-runtime IPC), cleanup verify (supervisor).
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false
@@ -15,13 +15,14 @@ python3 scripts/agent_status.py --strict
 # env note: rustup stable is NOT persisted across sandbox resets — reinstall if missing:
 curl -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh && sh /tmp/rustup-init.sh -y --profile minimal
 # pnpm (if missing): npm install -g pnpm@9
-source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 171 passing
+source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 176 passing
 # Check the Actions tab is green (web-ui job fixed via packageManager pin)
 ```
 
 ## 3. Key Context Carried Forward
 - **M0 DONE + tagged `m0-verified`:** 7-crate workspace, `python/host_worker`, `ui/` shell, vendored Cloud V4 OpenAPI (SHA-256 `5f71836b…c4c27`), ADR-009/010/011.
 - **M1-01 DONE:** `core-domain` entities + leases (`Session`, `BrowserLifecycle`, `Profile`/`ProfileLease`, `ViewerLease`/`InputLease`, `RunState` incl. `FromStr`) — see ADR log. GPU/VRAM slot scheduler lands with M1-07, teams/DAG with M3-06.
+- **M1-10 DONE (ADR-020):** read-only GET-only /api/v1 read model (diagnostics/browsers/profiles/sessions/runs+events/models/agents) with injected ControlPlaneConfig (hermetic); storage Runs::list + Profiles::sessions; ui nine views (hash router, wizard machine — required-warn blocks, overview aggregate, Live Viewer in Overview+Runs), disabled M1-11 mutation affordances; main() opens control_plane.sqlite and mounts queries+viewer. **Rust 176 / Python 83 / UI 18 — exit 0.**
 - **M1-09 DONE (ADR-019):** Controller scope (Input-dispatch-only), ControlLease+viewport lock+TakeoverWaiter (agent yields at handoff point, timeout→checkpoint→re-acquire), InputDispatcher (CSS coords, viewport clamp), api-server WS bridge `/api/v1/viewer/{session}` (frames/lease/gated input/lag surfaced, injectable CdpSink), NativeWindow fallback (fresh clone + visible launch), ui viewer.ts. Production attach wiring (gateway boot → ViewerState) lands with M1-11 setup.
 - **M1-08 DONE (ADR-018):** persistent profiles — storage migration 3 (`profiles` + `profile_sessions`), `ProfileManager` (clone-on-use, two-phase CAS commit w/ disk rollback, cache-strip, age-armored export/import w/ zip-slip refusal, delete-refusal, LocalChrome warning), worker `LBAP_SESSION_BROWSER_JSON` 3-key path-free allowlist. Layout: profiles/<id>/snapshots/vN + working/<id>/<session>.
 - **M1-07 DONE (ADR-017):** reliability layer — `resolve_ctx_tokens` (spec ctx_tokens authoritative, env fallback, None→stock 240k); `slot_scheduler.rs` (per-(provider,model) semaphores, RAII permits, loaded-first `acquire_among` that blocks instead of pulling a second VRAM model); Text-Only DOM Mode via browser-use 1.0.9's native `use_vision=False` (`RunnerConfig.use_vision`, default False); `search_backends.py` (SearXNG JSON + DDG Lite, `configure_from_env` wired into serve_once); `judge.py` (JudgeVerdict, failures→uncertain null); `qualification.py` (9 capability fields, real HTTP probes, CLI).

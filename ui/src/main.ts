@@ -1,5 +1,20 @@
 import { ApiClient, renderStatus } from "./api";
-import { ViewerClient, drawFrame, leaseStatus, type LeaseState, type ServerMessage } from "./viewer";
+import { ControlPlaneApi } from "./controlPlane";
+import {
+  buildViewer,
+  renderAgents,
+  renderBrowsers,
+  renderDiagnostics,
+  renderModels,
+  renderOverview,
+  renderProfiles,
+  renderRuns,
+  renderSessions,
+  renderView,
+  renderWizard,
+  type ViewerHandles,
+} from "./views";
+import { viewFromHash, type ViewId } from "./lib/control";
 
 async function bootstrap(): Promise<void> {
   const target = document.getElementById("meta");
@@ -16,65 +31,82 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-function wireViewer(): void {
-  const section = document.getElementById("viewer");
-  const canvas = document.getElementById("viewer-canvas") as HTMLCanvasElement | null;
-  const status = document.getElementById("viewer-status");
-  const take = document.getElementById("viewer-take") as HTMLButtonElement | null;
-  const release = document.getElementById("viewer-release") as HTMLButtonElement | null;
-  if (!section || !canvas || !status || !take || !release) return;
-  section.hidden = false;
-
-  const session = "local";
-  const proto = window.location.protocol === "https:" ? "wss" : "ws";
-  const client = new ViewerClient(`${proto}://${window.location.host}/api/v1/viewer/${session}`);
-
-  const applyLease = (state: LeaseState): void => {
-    status.textContent = leaseStatus(state);
-    take.disabled = state.controller === "human";
-    release.disabled = state.controller !== "human";
-    // Viewport lock law: pointer input only while the human controls.
-    canvas.style.pointerEvents = state.controller === "human" ? "auto" : "none";
-    canvas.style.outline = state.controller === "human" ? "2px solid #2b6cb0" : "none";
+function labelFor(view: ViewId): string {
+  const labels: Record<ViewId, string> = {
+    overview: "Overview",
+    wizard: "Setup Wizard",
+    agents: "Agents",
+    runs: "Runs & Live Viewer",
+    sessions: "Sessions",
+    browsers: "Browsers",
+    profiles: "Profiles",
+    models: "Models & Qualification",
+    diagnostics: "Diagnostics",
   };
-
-  client.onMessage((msg: ServerMessage) => {
-    if (msg.kind === "lease") {
-      applyLease({ controller: msg.controller, viewportLocked: msg.viewport_locked === true });
-    } else if (msg.kind === "frame") {
-      void drawFrame(canvas, msg.data_base64);
-    } else if (msg.kind === "error") {
-      status.textContent = `Viewer: ${msg.message}`;
-    }
-  });
-
-  client.connect();
-
-  canvas.addEventListener("pointerdown", (ev) => {
-    ev.preventDefault();
-    client.send({ kind: "input", input: mouseHelper(canvas, ev) });
-  });
-  canvas.addEventListener("pointerup", (ev) => {
-    ev.preventDefault();
-    client.send({ kind: "input", input: mouseHelper(canvas, ev) });
-  });
-  canvas.addEventListener("pointermove", (ev) => {
-    client.send({ kind: "input", input: mouseHelper(canvas, ev) });
-  });
-  canvas.addEventListener("wheel", (ev) => {
-    ev.preventDefault();
-    client.send({ kind: "input", input: wheelHelper(canvas, ev) });
-  }, { passive: false });
-  canvas.addEventListener("keydown", (ev) => {
-    ev.preventDefault();
-    client.send({ kind: "input", input: keyHelper(ev) });
-  });
-  take.addEventListener("click", () => client.takeControl());
-  release.addEventListener("click", () => client.release());
+  return labels[view];
 }
 
-// Imported helpers (kept as thin aliases for testability).
-import { mouseEventToInput as mouseHelper, wheelEventToInput as wheelHelper, keyboardEventToInput as keyHelper } from "./viewer";
+function wireControlPlane(): void {
+  const nav = document.getElementById("nav");
+  const app = document.getElementById("views");
+  if (!nav || !app) return;
 
-void wireViewer();
+  const api = new ControlPlaneApi();
+  const viewer: ViewerHandles = buildViewer();
+
+  const views: Record<ViewId, HTMLElement> = {
+    overview: document.createElement("section"),
+    wizard: document.createElement("section"),
+    agents: document.createElement("section"),
+    runs: document.createElement("section"),
+    sessions: document.createElement("section"),
+    browsers: document.createElement("section"),
+    profiles: document.createElement("section"),
+    models: document.createElement("section"),
+    diagnostics: document.createElement("section"),
+  };
+  const loaders: Record<ViewId, () => Promise<void>> = {
+    overview: () => renderOverview(views.overview, api, viewer.target),
+    wizard: () => renderWizard(views.wizard, api),
+    agents: () => renderAgents(views.agents, api),
+    runs: () => renderRuns(views.runs, api, viewer.target),
+    sessions: () => renderSessions(views.sessions, api),
+    browsers: () => renderBrowsers(views.browsers, api),
+    profiles: () => renderProfiles(views.profiles, api),
+    models: () => renderModels(views.models, api),
+    diagnostics: () => renderDiagnostics(views.diagnostics, api),
+  };
+  for (const section of Object.values(views)) app.append(section);
+
+  for (const view of Object.keys(views) as ViewId[]) {
+    const a = document.createElement("a");
+    a.href = `#/${view}`;
+    a.dataset.view = view;
+    a.textContent = labelFor(view);
+    nav.append(a);
+  }
+
+  let connected = false;
+  const navigate = (view: ViewId): void => {
+    renderView(view, views);
+    for (const a of nav.querySelectorAll("a")) {
+      a.classList.toggle("active", (a as HTMLAnchorElement).dataset.view === view);
+    }
+    // The viewer WS lives while a section hosting it is visible.
+    const viewerVisible = view === "overview" || view === "runs";
+    if (viewerVisible && !connected) {
+      viewer.connect();
+      connected = true;
+    } else if (!viewerVisible && connected) {
+      viewer.disconnect();
+      connected = false;
+    }
+    void loaders[view]();
+  };
+
+  window.addEventListener("hashchange", () => navigate(viewFromHash(window.location.hash)));
+  navigate(viewFromHash(window.location.hash));
+}
+
+void wireControlPlane();
 void bootstrap();

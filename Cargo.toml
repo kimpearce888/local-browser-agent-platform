@@ -20,6 +20,7 @@ license = "Apache-2.0"
 # Internal crates (single source of truth for cross-crate wiring)
 core-domain = { path = "crates/core-domain" }
 storage = { path = "crates/storage" }
+agent-runtime = { path = "crates/agent-runtime" }
 browser-runtime = { path = "crates/browser-runtime" }
 
 # Verified upstream baselines (see docs/adr/0010-rust-workspace-baseline.md)

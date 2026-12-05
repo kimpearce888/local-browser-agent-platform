@@ -103,6 +103,39 @@ impl RunStore {
         db.with_conn(|conn| query_row(conn, "SELECT * FROM runs WHERE id = ?1", [&id]))
     }
 
+    /// List runs newest-first, optionally scoped to one project
+    /// (M1-10 read model for the Runs view). `limit` is clamped to
+    /// 1..=500 so a fat finger cannot dump the whole history.
+    pub fn list(
+        db: &Db,
+        project: Option<&LbapId>,
+        limit: u32,
+    ) -> Result<Vec<RunRow>, StorageError> {
+        let limit = limit.clamp(1, 500);
+        db.with_conn(|conn| {
+            let mut stmt = conn.prepare(match project {
+                Some(_) => {
+                    "SELECT * FROM runs WHERE project_id = ?1 ORDER BY created_at DESC LIMIT ?2"
+                }
+                None => "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?1",
+            })?;
+            let rows = match project {
+                Some(p) => {
+                    let pid = p.to_string();
+                    let lim = i64::from(limit);
+                    stmt.query_map(rusqlite::params![pid, lim], row_to_run)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                None => {
+                    let lim = i64::from(limit);
+                    stmt.query_map(rusqlite::params![lim], row_to_run)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                }
+            };
+            Ok(rows)
+        })
+    }
+
     /// Advance a run's status through the legal graph; sets `is_done` for
     /// terminal states and stamps `updated_at`. The run's event stream should
     /// record the same transition (supervisor's job, M1-05).
@@ -339,6 +372,35 @@ mod tests {
         assert!(RunStore::get(&db, LbapId::generate())
             .expect("get")
             .is_none());
+    }
+
+    #[test]
+    fn list_orders_newest_first_and_scopes_by_project() {
+        let db = db();
+        let project_a = LbapId::generate();
+        let project_b = LbapId::generate();
+        let session = LbapId::generate();
+        let mut ids = Vec::new();
+        for project in [project_a, project_a, project_b] {
+            let run = RunStore::create(&db, project, session, None)
+                .expect("create")
+                .record;
+            ids.push(run.id);
+        }
+        let all = RunStore::list(&db, None, 100).expect("list all");
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].id, ids[2], "newest first");
+        let scoped = RunStore::list(&db, Some(&project_a), 100).expect("list scoped");
+        assert_eq!(scoped.len(), 2);
+        assert!(scoped.iter().all(|r| r.project_id == project_a));
+        // Limit clamped and honored.
+        let one = RunStore::list(&db, None, 1).expect("list 1");
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].id, ids[2]);
+        let zero = RunStore::list(&db, None, 0).expect("list clamped");
+        assert_eq!(zero.len(), 1, "limit 0 clamps to 1");
+        let empty = RunStore::list(&db, Some(&LbapId::generate()), 50).expect("empty");
+        assert!(empty.is_empty());
     }
 
     #[test]
