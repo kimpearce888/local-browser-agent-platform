@@ -240,5 +240,9 @@
 
 ### Real tests
 - Rust 153 tests exit 0 (11 new); clippy -D warnings + fmt clean.
+- CI lesson (M1-08 first run): ubuntu runner images now ship a Chrome
+  binary, so the old 'skip when undetectable' live-smoke turned into a
+  real failing launch (DevToolsTimeout). Detectable ≠ launchable — the
+  smoke is now strictly opt-in via LBAP_LIVE_CHROMIUM_SMOKE=1.
 - Python 83 tests exit 0 (7 new); ruff clean.
 - UI typecheck/lint/tests/build green; agent_status --strict PASS.

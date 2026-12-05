@@ -565,13 +565,18 @@ mod tests {
         assert!(status.success());
     }
 
-    /// Live smoke test against a REAL Chromium. Runs only when an executable
-    /// is detectable (`LBAP_CHROMIUM_PATH` or PATH); otherwise it reports the
-    /// skip honestly. In this repo's CI no browser is installed on purpose
-    /// (hermetic gates) — the sandbox verification runs it with the pinned
-    /// CfT binary when its libraries are available.
+    /// Live smoke test against a REAL Chromium. Strictly opt-in:
+    /// `LBAP_LIVE_CHROMIUM_SMOKE=1` AND an executable must both be present.
+    /// Detectable is NOT launchable — CI images ship a Chrome binary whose
+    /// headless launch still fails in the runner sandbox (learned the hard
+    /// way when an ubuntu runner update flipped this from skip to timeout).
+    /// The sandbox verification runs it with the pinned CfT binary.
     #[test]
     fn live_chromium_smoke_when_available() {
+        if std::env::var("LBAP_LIVE_CHROMIUM_SMOKE").as_deref() != Ok("1") {
+            eprintln!("SKIP: set LBAP_LIVE_CHROMIUM_SMOKE=1 to run the live smoke (hermetic gates by default)");
+            return;
+        }
         let Ok(executable) = crate::chromium::detect_system_executable() else {
             eprintln!("SKIP: no chromium detected (LBAP_CHROMIUM_PATH/PATH); live smoke not run");
             return;
