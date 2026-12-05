@@ -177,3 +177,39 @@
   **136 passed** (agent-runtime 36)
 - ruff check+format clean; pytest **47**; UI typecheck/lint/2 tests/build;
   agent_status --strict PASS.
+
+## M1-07 — Local-LLM Reliability Layer (2026-12-05)
+
+### Facts established from pinned sources
+- browser-use 1.0.9 agent/service.py:270 + loop.py:136,207: `use_vision=False`
+  = no screenshot reaches the model + "read the page as text" annotation —
+  the Text-Only DOM Mode seam already exists upstream.
+- PSD §3.1: judge=False on Agent + separate post-run judge call.
+- pydantic-ai 2.66 TestModel: custom_output_args for structured output.
+
+### Implementation facts
+- worker.resolve_ctx_tokens: spec ctx_tokens authoritative (live server
+  metadata, ADR-016), env fallback, None → stock 240k. Parity test:
+  8192 tokens → 17694 chars on BOTH languages.
+- slot_scheduler.rs: per-(provider,model) semaphores, RAII SlotPermit,
+  loaded-first stable ordering, acquire_among blocks on the loaded
+  candidate when ALL candidates are saturated (timeout-proven, never
+  steals a second VRAM slot).
+- search_backends.py: SearXNG JSON API + DuckDuckGo Lite HTML
+  (stdlib html.parser); configure_from_env wired into serve_once with
+  typed startup errors; off/unset keeps honest "unavailable".
+- judge.py: JudgeVerdict(is_successful nullable, is_done, reasons);
+  broken judge → uncertain verdict with reason; Agent construction
+  inside the try (test with a non-iterable model object proves it).
+- qualification.py: 9 capability fields; unreachable → short-circuit
+  with nulls; vision null = not applicable; streaming_cancel = first SSE
+  chunk then early close; CLI writes results JSON.
+
+### Real tests
+- Rust 142 tests exit 0 (6 new slot-scheduler tokio tests).
+- Python 76 tests exit 0 (29 new: 8 reliability + 11 search fixtures +
+  5 judge + 5 qualification). Search + qualification suites run against
+  REAL local HTTP servers (ThreadingHTTPServer on 127.0.0.1:0),
+  including SSE streaming and a 500-error route.
+- clippy -D warnings clean; cargo fmt --check clean; ruff clean;
+  UI typecheck/lint/tests/build green; agent_status --strict PASS.

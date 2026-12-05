@@ -11,6 +11,8 @@ Guarantees enforced here (ADR-015):
 - `max_context_chars` is the Rust-agreed clamp (`int(ctx_tokens * 3.0 *
   0.72)`, see `clamp.py`);
 - `judge` follows the independent-judge configuration (PSD §3.1);
+- `use_vision` follows the discovery engine's `vision` flag (M1-07:
+  Text-Only DOM Mode for non-VLM local models);
 - NO `timeout=` is passed to `Agent.run()` — the Rust supervisor owns the
   active execution timer (it suspends while awaiting_human).
 """
@@ -73,6 +75,9 @@ class RunnerConfig:
     max_context_chars: int | None = None
     independent_judge: bool = False
     max_steps: int = 100
+    # Text-Only DOM Mode (PRD FR-06): False → Agent(use_vision=False) —
+    # no screenshot reaches the model (non-VLM local models, privacy).
+    use_vision: bool = False
 
 
 class LlmFactory(Protocol):
@@ -149,6 +154,7 @@ class AgentRunner:
             web_search=False,
             max_context_chars=self._config.max_context_chars,
             judge=not self._config.independent_judge,
+            use_vision=self._config.use_vision,
         )
         return self._agent
 

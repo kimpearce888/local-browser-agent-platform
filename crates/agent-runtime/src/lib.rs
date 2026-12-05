@@ -12,6 +12,7 @@ pub mod ipc_server;
 pub mod providers;
 #[cfg(unix)]
 pub mod session_handler;
+pub mod slot_scheduler;
 
 pub use clamp::max_context_chars;
 pub use discovery::{

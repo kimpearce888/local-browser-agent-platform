@@ -14,8 +14,10 @@ M1-06). Required env:
     LBAP_IPC_TOKEN_FD /    one-time token via inherited FD or 0600 file
     LBAP_IPC_TOKEN_FILE    (never argv)
     LBAP_SESSION_CDP_URL   the browser handle's cdp endpoint
-    LBAP_MODEL_SPEC_JSON   {"model": ..., "base_url": ..., "api_key"?}
-    LBAP_MODEL_CTX_TOKENS  model context length for the clamp formula
+    LBAP_MODEL_SPEC_JSON   {"model": ..., "base_url": ..., "ctx_tokens"?,
+                            "vision"?, "dialect"?} (ADR-016 contract)
+    LBAP_MODEL_CTX_TOKENS  fallback context length when the server never
+                           advertised one (spec ctx_tokens is authoritative)
     LBAP_RUN_TASK          the task to run
     LBAP_RUN_IDEMPOTENCY_KEY  optional retry-safe key
 """
@@ -29,9 +31,12 @@ import os
 import sys
 
 from .agent_runner import AgentRunner, RunnerConfig, run_one_task
+from .clamp import effective_context_chars
 from .clamp import max_context_chars as clamp_max_context_chars
 from .ipc_client import IpcClient, TokenSourceError, token_from_environment
+from .local_search import set_backend
 from .model_factory import ModelSpecError, build_model
+from .search_backends import SearchBackendConfigError, configure_from_env
 from .version_check import CloudKeyPresentError, VersionMismatchError, run_self_check
 
 SOCKET_ENV = "LBAP_IPC_SOCKET"
@@ -40,6 +45,48 @@ MODEL_SPEC_ENV = "LBAP_MODEL_SPEC_JSON"
 MODEL_CTX_ENV = "LBAP_MODEL_CTX_TOKENS"
 RUN_TASK_ENV = "LBAP_RUN_TASK"
 RUN_KEY_ENV = "LBAP_RUN_IDEMPOTENCY_KEY"
+
+
+def _env_wants_vision(spec_json: str) -> bool:
+    """Text-Only DOM Mode decision (PRD FR-06, M1-07): screenshots only go
+    to models the discovery engine flagged as vision-capable. Everything
+    else runs text-only (`use_vision=False` in browser-use 1.0.9 terms —
+    no screenshot ever reaches the model; the loop annotates "read the
+    page as text" instead). Unknown/absent `vision` → False (safe default)."""
+    try:
+        spec = json.loads(spec_json)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(spec, dict) and spec.get("vision") is True
+
+
+def resolve_ctx_tokens(spec_json: str, ctx_env: str | None) -> tuple[int | None, str | None]:
+    """Resolve the model context length for the clamp formula (M1-07a).
+
+    Authority order: the resolved spec JSON's `ctx_tokens` (written by the
+    Rust discovery engine from LIVE server metadata, ADR-016) wins; the
+    explicit `LBAP_MODEL_CTX_TOKENS` env is the fallback for operators
+    configuring models that were never discovered; `None` means "server
+    did not advertise" and callers keep browser-use's stock budget
+    (`effective_context_chars(None)`).
+
+    Returns (ctx_tokens | None, problem | None).
+    """
+    spec_ctx: int | None = None
+    try:
+        spec = json.loads(spec_json)
+    except json.JSONDecodeError as exc:
+        return None, f"{MODEL_SPEC_ENV} is not valid JSON: {exc}"
+    if isinstance(spec, dict) and "ctx_tokens" in spec:
+        value = spec["ctx_tokens"]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            return None, f"{MODEL_SPEC_ENV} ctx_tokens must be a positive integer, got {value!r}"
+        spec_ctx = value
+    if ctx_env is not None and (not ctx_env.isdigit() or int(ctx_env) <= 0):
+        return None, f"{MODEL_CTX_ENV} must be a positive integer"
+    # The discovery-provided value is authoritative; the env only fills the
+    # gap when the server never advertised a context length.
+    return (spec_ctx if spec_ctx is not None else (int(ctx_env) if ctx_env else None)), None
 
 
 def _serve_env_problem() -> str | None:
@@ -53,14 +100,8 @@ def _serve_env_problem() -> str | None:
         return f"{MODEL_SPEC_ENV} is required for --serve"
     if not target.get(RUN_TASK_ENV):
         return f"{RUN_TASK_ENV} is required for --serve"
-    ctx = target.get(MODEL_CTX_ENV, "")
-    if not ctx.isdigit() or int(ctx) <= 0:
-        return f"{MODEL_CTX_ENV} must be a positive integer"
-    try:
-        json.loads(target[MODEL_SPEC_ENV])
-    except json.JSONDecodeError as exc:
-        return f"{MODEL_SPEC_ENV} is not valid JSON: {exc}"
-    return None
+    _, problem = resolve_ctx_tokens(target[MODEL_SPEC_ENV], target.get(MODEL_CTX_ENV))
+    return problem
 
 
 def serve_once() -> int:
@@ -82,12 +123,28 @@ def serve_once() -> int:
         print(json.dumps({"status": "error", "reason": str(exc)}))
         return 2
 
-    ctx_tokens = int(os.environ[MODEL_CTX_ENV])
+    # Local search backend (M1-07): loud at startup, never mid-task. `off`
+    # keeps the honest "unavailable" answer for the browser-use tool.
+    try:
+        set_backend(configure_from_env())
+    except SearchBackendConfigError as exc:
+        print(json.dumps({"status": "error", "reason": str(exc)}))
+        return 2
+
+    ctx_tokens, ctx_problem = resolve_ctx_tokens(
+        os.environ[MODEL_SPEC_ENV], os.environ.get(MODEL_CTX_ENV)
+    )
     config = RunnerConfig(
         cdp_url=os.environ[CDP_URL_ENV],
         keep_alive=os.environ.get("LBAP_WORKER_KEEP_ALIVE", "1") not in ("0", "false"),
-        max_context_chars=clamp_max_context_chars(ctx_tokens),
+        # None keeps browser-use's stock budget (server never advertised).
+        max_context_chars=(
+            clamp_max_context_chars(ctx_tokens)
+            if ctx_tokens is not None
+            else effective_context_chars(None)
+        ),
         independent_judge=os.environ.get("LBAP_INDEPENDENT_JUDGE", "0") == "1",
+        use_vision=_env_wants_vision(os.environ.get(MODEL_SPEC_ENV, "")),
     )
 
     async def _run() -> int:
