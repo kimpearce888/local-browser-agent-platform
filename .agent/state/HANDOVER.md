@@ -35,7 +35,7 @@ source "$HOME/.cargo/env" && cd lbap && cargo test --workspace   # expect 142 pa
 - Never commit `tool-results/`, `target/`, `node_modules/`, `.venv/`, `__pycache__/`, or any token.
 
 ## 4. Open Risks / Watchlist
-- CI: all 4 jobs green through M1-07 push (see PROGRESS session table). Discovery/qualification/search tests are loopback-HTTP only (in-process fixtures on 127.0.0.1:0) — hermetic. UI needs `npx pnpm@10 install --frozen-lockfile` after a sandbox reset. The cross-language demo script is local evidence, NOT in CI (uv + cargo build inside CI would break hermeticity). Live smoke still env-gated.
+- CI: all 4 jobs green on `3365acd` (M1-07 push + hermeticity fix; first CI run `1ff6a9c` caught a non-hermetic DDG test — fixed by pointing at a bound-then-closed loopback port). Discovery/qualification/search tests are loopback-HTTP only (in-process fixtures on 127.0.0.1:0) — hermetic. UI needs `npx pnpm@10 install --frozen-lockfile` after a sandbox reset. The cross-language demo script is local evidence, NOT in CI (uv + cargo build inside CI would break hermeticity). Live smoke still env-gated.
 - `RunStore::transition` intentionally derives `is_done` from terminality only; judge/usage/result setters NEVER flip status (PSD §4) — keep that invariant when the M1-05 supervisor writes rows.
 - `runs.session_id` has no FK yet (sessions table lands with the supervisor) — documented in ADR-012; add the FK when M1-05 introduces sessions.
 - Sandbox has no GPU/Chromium/local-LLM server; M1-11's E2E must use the deterministic mock OpenAI-compatible HTTP server and honestly detect missing Chromium rather than faking results.
