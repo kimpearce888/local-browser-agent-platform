@@ -6,8 +6,15 @@ version = 4
 name = "agent-runtime"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "core-domain",
+ "getrandom 0.4.3",
+ "libc",
  "serde_json",
+ "storage",
+ "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

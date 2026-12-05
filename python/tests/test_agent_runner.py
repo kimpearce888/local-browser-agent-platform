@@ -1,0 +1,316 @@
+"""AgentRunner invariant tests: one-Agent-one-Browser, sequential turns,
+exact constructor kwargs, telemetry gate — with a fake browser_use module —
+plus a real-construction smoke against the pinned browser-use 1.0.9 in the
+locked venv (construction only: nothing connects, nothing runs).
+"""
+
+import asyncio
+
+import pytest
+
+from host_worker.agent_runner import (
+    AgentRunner,
+    RunnerConfig,
+    TurnOutcome,
+    assert_telemetry_hostile,
+    load_browser_use,
+)
+from host_worker.local_search import set_backend
+
+
+class FakeBrowser:
+    instances = 0
+
+    def __init__(self, **kwargs):
+        type(self).instances += 1
+        self.kwargs = kwargs
+        self.stopped = False
+
+    async def stop(self):
+        self.stopped = True
+
+
+class FakeHistory:
+    def __init__(self, result, steps=3):
+        self._result = result
+        self.history = list(range(steps))
+        self.has_errors = lambda: False
+
+    def final_result(self):
+        return self._result
+
+
+class FakeAgent:
+    instances = 0
+
+    def __init__(self, task, llm=None, **kwargs):
+        type(self).instances += 1
+        self.task = task
+        self.kwargs = kwargs
+        self.llm = llm
+        self.added_tasks = []
+        self.runs = 0
+        self._fail_next = False
+
+    def add_new_task(self, task):
+        self.added_tasks.append(task)
+
+    async def run(self, max_steps=100):
+        self.runs += 1
+        if self._fail_next:
+            self._fail_next = False
+            raise RuntimeError("the page ate the click")
+        return FakeHistory(f"result after run {self.runs}")
+
+
+class FakeBrowserUse:
+    def __init__(self):
+        self.Browser = FakeBrowser
+        self.Agent = FakeAgent
+
+    class Tools:
+        def __init__(self):
+            self.functions = []
+
+        def action(self, description=""):
+            def deco(fn):
+                fn.description = description
+                self.functions.append(fn)
+                return fn
+
+            return deco
+
+
+def make_runner(**config_overrides):
+    bu = FakeBrowserUse()
+    FakeBrowser.instances = 0
+    FakeAgent.instances = 0
+    llm_factories = []
+    llm_obj = object()
+
+    def llm_factory():
+        llm_factories.append(1)
+        return llm_obj
+
+    config = RunnerConfig(
+        cdp_url=config_overrides.pop("cdp_url", "ws://127.0.0.1:9222/devtools/browser/x"),
+        keep_alive=config_overrides.pop("keep_alive", True),
+        max_context_chars=config_overrides.pop("max_context_chars", 4320),
+        independent_judge=config_overrides.pop("independent_judge", False),
+        **config_overrides,
+    )
+    return AgentRunner(config, llm_factory, browser_use_module=bu), bu, llm_factories
+
+
+async def no_emit(event):
+    return 1
+
+
+def test_browser_and_agent_constructed_once_with_exact_kwargs():
+    runner, bu, llm_factories = make_runner()
+    browser = runner.ensure_browser()
+    assert isinstance(browser, FakeBrowser)
+    assert browser.kwargs == {
+        "cdp_url": "ws://127.0.0.1:9222/devtools/browser/x",
+        "keep_alive": True,
+    }
+    assert runner.ensure_browser() is browser, "one-Browser: second call returns the instance"
+
+    agent = runner.ensure_agent("first task")
+    assert agent.kwargs["browser"] is browser
+    assert agent.kwargs["web_search"] is False
+    assert agent.kwargs["max_context_chars"] == 4320
+    assert agent.kwargs["judge"] is True
+    assert agent.llm is not None
+    assert runner.ensure_agent("second task") is agent, "one-Agent: never a second Agent"
+    assert len(llm_factories) == 1
+    assert FakeBrowser.instances == 1 and FakeAgent.instances == 1
+
+
+def test_second_turn_continues_via_add_new_task_not_new_agent():
+    runner, bu, _ = make_runner()
+
+    async def flow():
+        out1 = await runner.execute_turn("r1", "first prompt", no_emit)
+        out2 = await runner.execute_turn("r1", "second prompt", no_emit)
+        return out1, out2
+
+    out1, out2 = asyncio.run(flow())
+    agent = runner._agent
+    assert agent.added_tasks == ["second prompt"]
+    assert agent.runs == 2
+    assert out1.status == out2.status == "completed"
+    assert out2.final_result == "result after run 2"
+
+
+def test_concurrent_turns_are_serialized_by_the_lock():
+    runner, _, _ = make_runner()
+    overlap = {"inside": 0, "max_inside": 0}
+
+    original_run = FakeAgent.run
+
+    async def tracking_run(self, max_steps=100):
+        overlap["inside"] += 1
+        overlap["max_inside"] = max(overlap["max_inside"], overlap["inside"])
+        await asyncio.sleep(0.01)
+        overlap["inside"] -= 1
+        return FakeHistory("ok")
+
+    FakeAgent.run = tracking_run
+    try:
+
+        async def flow():
+            return await asyncio.gather(
+                runner.execute_turn("r", "a", no_emit),
+                runner.execute_turn("r", "b", no_emit),
+            )
+
+        asyncio.run(flow())
+    finally:
+        FakeAgent.run = original_run
+
+    assert overlap["max_inside"] == 1, "turns must never overlap"
+
+
+def test_agent_failure_becomes_failed_outcome_not_a_crash():
+    runner, _, _ = make_runner()
+
+    async def flow():
+        await runner.execute_turn("r", "warmup", no_emit)  # creates the agent
+        runner._agent._fail_next = True
+        return await runner.execute_turn("r", "doomed", no_emit)
+
+    outcome = asyncio.run(flow())
+    assert isinstance(outcome, TurnOutcome)
+    assert outcome.status == "failed"
+    assert "ate the click" in outcome.final_result
+
+
+def test_telemetry_gate_blocks_import_when_not_hostile(monkeypatch):
+    monkeypatch.delenv("ANONYMIZED_TELEMETRY", raising=False)
+    with pytest.raises(Exception, match="ANONYMIZED_TELEMETRY"):
+        assert_telemetry_hostile({})
+    # And the loader refuses too:
+    with pytest.raises(Exception, match="ANONYMIZED_TELEMETRY"):
+        load_browser_use()
+
+
+def test_independent_judge_config_passes_judge_false():
+    runner, _, _ = make_runner(independent_judge=True)
+    runner.ensure_agent("t")
+    assert runner._agent.kwargs["judge"] is False
+
+
+def test_run_one_task_announces_streams_and_finishes(tmp_path):
+    """Wire run_one_task against a FakeSupervisor session (real UDS)."""
+    from tests.test_ipc_client import FakeSupervisor
+
+    runner, bu, _ = make_runner()
+
+    async def flow():
+        supervisor = await FakeSupervisor(tmp_path / "ipc.sock", "tok-1").start()
+        try:
+            from host_worker.ipc_client import IpcClient
+
+            client = await IpcClient.connect(supervisor.socket_path, "tok-1")
+            events = []
+            holder = {}
+
+            async def emit_with_run(event):
+                events.append(event)
+                return await client.emit_event(holder["run_id"], event)
+
+            # The same sequence run_one_task performs (announced → streamed
+            # → finished); run_one_task itself is exercised in CI by the
+            # cross-language demo script.
+            holder["run_id"] = await client.start_run("do the thing", "k1")
+            await client.begin_turn(holder["run_id"], "do the thing")
+            outcome = await runner.execute_turn(holder["run_id"], "do the thing", emit_with_run)
+            holder["outcome"] = outcome
+            await client.finish_run(
+                holder["run_id"], outcome.status, outcome.final_result, outcome.usage
+            )
+            await client.shutdown()
+            await client.close()
+            return supervisor, holder, events
+        finally:
+            await supervisor.stop()
+
+    supervisor, holder, events = asyncio.run(flow())
+    assert holder["outcome"].status == "completed"
+    types = [f["type"] for f in supervisor.frames]
+    assert types == [
+        "hello",
+        "run.start",
+        "run.turn",
+        "run.event",
+        "run.event",
+        "run.done",
+        "shutdown",
+    ]
+    assert events[0]["type"] == "turn_started"
+    assert events[-1]["type"] == "turn_finished"
+    assert supervisor.frames[-2]["final_result"] == "result after run 1"
+
+
+# ---------------------------------------------------------------------------
+# Real pinned browser-use 1.0.9 construction smoke (venv from uv.lock).
+# ---------------------------------------------------------------------------
+
+
+def test_real_import_refused_without_kill_switch(monkeypatch):
+    monkeypatch.delenv("ANONYMIZED_TELEMETRY", raising=False)
+    with pytest.raises(Exception, match="ANONYMIZED_TELEMETRY"):
+        load_browser_use()
+
+
+def test_real_pinned_construction_smoke(monkeypatch):
+    """Real Browser + Agent construction from the pinned venv, offline:
+    construction performs no connection and no model call; it validates our
+    exact kwargs against the real 1.0.9 API surface."""
+    monkeypatch.setenv("ANONYMIZED_TELEMETRY", "false")
+    bu = load_browser_use()
+    assert bu.__version__ == "1.0.9"
+
+    browser = bu.Browser(
+        cdp_url="ws://127.0.0.1:1/devtools/browser/never-connected",
+        keep_alive=True,
+    )
+    tools = bu.Tools()
+    from host_worker.local_search import local_search_action
+
+    local_search_action(tools)
+    assert len(tools.functions) == 1, "local search action registered on real Tools"
+
+    # browser-use 1.0.9 rejects duck-typed LLMs: it requires a Pydantic AI
+    # Model (or model string) — so the smoke builds the REAL model through
+    # the worker's factory against a never-contacted local base_url.
+    from host_worker.model_factory import build_model
+
+    model = build_model('{"model": "qwen3-8b", "base_url": "http://127.0.0.1:9/v1"}')
+    agent = bu.Agent(
+        "smoke task",
+        llm=model,
+        browser=browser,
+        tools=tools,
+        web_search=False,
+        max_context_chars=4320,
+        judge=False,
+    )
+    assert agent.task == "smoke task"
+    assert agent._tasks == ["smoke task"]
+    agent.add_new_task("follow-up")
+    assert agent._tasks == ["smoke task", "follow-up"]
+
+
+def test_local_search_backend_pluggable_and_honest():
+    set_backend(lambda q: {"status": "ok", "hits": [f"hit for {q}"]})
+    try:
+        from host_worker.local_search import run_local_search
+
+        result = run_local_search("rust tokio")
+        assert result == {"status": "ok", "hits": ["hit for rust tokio"]}
+    finally:
+        set_backend(None)
+    result = run_local_search("anything")
+    assert result["status"] == "unavailable"

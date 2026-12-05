@@ -76,3 +76,58 @@
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`
 - `cargo test --workspace` → **114 passed, 0 failed** (browser-runtime 20→42)
 - Python ruff+pytest 21; UI typecheck/lint/2 tests/build; strict PASS.
+
+## M1-05 — Authenticated lbap.ipc.v1 session Unix socket + worker execution layer (2026-12-05)
+
+### Auth model (never argv)
+- Supervisor binds `<session>/ipc.sock` (dir 0700, stale socket removed),
+  writes `<session>/ipc.token` at 0600 (128-bit OS-random).
+- `SO_PEERCRED` verifies the peer's UID == supervisor UID BEFORE any
+  protocol byte; hello carries protocol + one-time token; mismatches get
+  typed error frames then close.
+- Python resolves the token from `LBAP_IPC_TOKEN_FD` (inherited FD) or
+  `LBAP_IPC_TOKEN_FILE` (mode verified 0600, wider refused).
+
+### Durable writes through the legal graph (ADR-012 invariant held)
+- run.start → RunStore::create (idempotent on key; retry returns same id,
+  no re-transition) → created→validating→queued + RunCreated + 2×RunStateChanged.
+- run.turn → queued→provisioning→running (repeat turns add only
+  LlmTurnStarted) ; run.event → RunOutputItem with durable sequence acked
+  to the worker; run.done → running→terminal + final_result/usage via
+  separate setters; is_successful stays None (judge's job).
+
+### browser-use 1.0.9 API pinned by reading installed source
+- Browser(cdp_url=, keep_alive=) direct kwargs; Agent(task, llm, *,
+  browser=, tools=, web_search=, max_context_chars=, judge=);
+  add_new_task() sync, next run() continues; Tools() takes no kwargs,
+  custom actions via @tools.action; run() non-streaming ->
+  AgentHistoryList.final_result(); **Agent rejects duck-typed LLMs —
+  llm must be a Pydantic AI Model** (caught by the real-construction
+  smoke; model_factory builds OpenAIChatModel, verified offline).
+
+### Real tests (no browser, no LLM server)
+- Rust (agent-runtime 15→24): handshake/auth/protocol mismatch, FULL
+  lifecycle persisting rows + 9 event kinds in asserted order,
+  idempotent restart, unknown outcome → internal error frame,
+  unknown type → bad_request + connection survives, oversized frame
+  rejected unallocated, 0700/0600 perms + drop cleanup, sequential
+  worker turnover, byte golden vector.
+- Python (21→44): client flow over real UDS, token FD/0600 paths,
+  byte golden vector (same bytes as Rust), runner invariants
+  (one-Browser/one-Agent kwargs exact, add_new_task continuation,
+  lock-serialization proof via overlap counter, failure→failed),
+  REAL pinned 1.0.9 construction smoke (Browser/Agent/Tools + local
+  search action), local search honesty.
+- Cross-language: `scripts/cross_language_ipc_demo.sh` ran GREEN —
+  Rust ipc_session_demo (0600 token + SO_PEERCRED + in-memory storage)
+  served the Python client through run accepted → turn ack → event ack
+  → done ack → bye; output recorded:
+  `READY /tmp/lbap-ipc-demo.*/session/ipc.sock` …
+  `{"status":"ok","final_result":"demo run completed over a real Rust server"}`
+  `SERVED shutdown`.
+
+### Gate runs (all exit 0)
+- cargo fmt --check; clippy -D warnings; `cargo test --workspace` →
+  **125 passed** (agent-runtime 24, browser-runtime 42, others unchanged)
+- ruff check+format clean; pytest 44; UI typecheck/lint/2 tests/build;
+  agent_status --strict PASS.

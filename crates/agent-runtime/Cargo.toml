@@ -4,8 +4,17 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "LBAP v5.0 agent runtime: Rust<->Python IPC framing, local-LLM provider registry, context clamping."
+description = "LBAP v5.0 agent runtime: Rust<->Python IPC framing, authenticated session Unix socket, local-LLM provider registry, context clamping."
 
 [dependencies]
+chrono = { workspace = true }
+core-domain = { workspace = true }
+getrandom = { workspace = true }
+libc = { workspace = true }
 serde_json = { workspace = true }
+storage = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

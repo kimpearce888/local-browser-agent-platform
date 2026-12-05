@@ -42,9 +42,7 @@ def assert_locked_versions() -> dict[str, str]:
                 f"{dist} is not installed but the lock pins {expected}"
             ) from exc
         if found != expected:
-            raise VersionMismatchError(
-                f"{dist}: locked {expected}, installed {found}"
-            )
+            raise VersionMismatchError(f"{dist}: locked {expected}, installed {found}")
         observed[dist] = found
     return observed
 

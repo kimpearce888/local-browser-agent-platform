@@ -1,0 +1,260 @@
+"""Browser-use execution layer for the host worker (PSD §3.1, M1-05).
+
+Guarantees enforced here (ADR-015):
+- telemetry is hostile before `browser_use` is ever imported;
+- exactly ONE `Browser` per session, constructed with the supervisor's
+  `cdp_url` and `keep_alive` (one-Agent-one-Browser);
+- exactly ONE `Agent` per session: later turns go through the sync
+  `add_new_task()` (browser-use 1.0.9 continues the conversation on the
+  next `run()`), serialized by a lock — never concurrent turns;
+- `web_search=False` and LBAP's local search tool registered in `Tools`;
+- `max_context_chars` is the Rust-agreed clamp (`int(ctx_tokens * 3.0 *
+  0.72)`, see `clamp.py`);
+- `judge` follows the independent-judge configuration (PSD §3.1);
+- NO `timeout=` is passed to `Agent.run()` — the Rust supervisor owns the
+  active execution timer (it suspends while awaiting_human).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from .clamp import max_context_chars as clamp_max_context_chars
+from .local_search import local_search_action
+
+EVENT_TURN_STARTED = "turn_started"
+EVENT_TURN_STEP = "turn_step"
+EVENT_TURN_FINISHED = "turn_finished"
+
+
+class RunnerEnvironmentError(RuntimeError):
+    """The worker environment is not hostile enough to import browser_use."""
+
+
+def assert_telemetry_hostile(env: dict[str, str] | None = None) -> None:
+    """Refuse to import browser_use unless the kill-switch is already set.
+
+    The import happens lazily INSIDE the runner; this gate runs first and
+    reads the same env the real process would use.
+    """
+    import os
+
+    target = os.environ if env is None else env
+    if target.get("ANONYMIZED_TELEMETRY", "").lower() != "false":
+        raise RunnerEnvironmentError(
+            "ANONYMIZED_TELEMETRY must be 'false' before browser_use is imported "
+            "(host_worker.telemetry.disable_telemetry)"
+        )
+
+
+def load_browser_use() -> Any:
+    """Import browser_use lazily, only after the environment gate passes."""
+    assert_telemetry_hostile()
+    import browser_use  # noqa: PLC0415 (deliberate late import)
+
+    return browser_use
+
+
+@dataclass
+class TurnOutcome:
+    status: str  # "completed" | "failed"
+    final_result: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class RunnerConfig:
+    cdp_url: str
+    keep_alive: bool = True
+    max_context_chars: int | None = None
+    independent_judge: bool = False
+    max_steps: int = 100
+
+
+class LlmFactory(Protocol):
+    def __call__(self) -> Any: ...
+
+
+Emit = Callable[[dict[str, Any]], Awaitable[int]]
+
+
+class AgentRunner:
+    """One session's browser-use execution layer.
+
+    `llm_factory` is injectable: the real worker builds a pydantic-ai model
+    from the supervisor's env config; tests inject a duck-typed fake.
+    `browser_use_module` is injectable for the same reason (default: the
+    gated lazy import of the pinned 1.0.9).
+    """
+
+    def __init__(
+        self,
+        config: RunnerConfig,
+        llm_factory: LlmFactory,
+        browser_use_module: Any | None = None,
+    ) -> None:
+        self._config = config
+        self._llm_factory = llm_factory
+        self._bu = browser_use_module
+        self._browser: Any | None = None
+        self._agent: Any | None = None
+        self._tools: Any | None = None
+        self._llm: Any | None = None
+        self._turn_lock = asyncio.Lock()
+        self._turn_in_flight = False
+
+    # ---- session singletons --------------------------------------------------
+
+    def _module(self) -> Any:
+        if self._bu is None:
+            self._bu = load_browser_use()
+        return self._bu
+
+    def ensure_browser(self) -> Any:
+        """Create the session's single Browser (one-Browser invariant)."""
+        if self._browser is not None:
+            return self._browser
+        bu = self._module()
+        self._browser = bu.Browser(
+            cdp_url=self._config.cdp_url,
+            keep_alive=self._config.keep_alive,
+        )
+        return self._browser
+
+    def ensure_tools(self) -> Any:
+        if self._tools is not None:
+            return self._tools
+        bu = self._module()
+        tools = bu.Tools()
+        local_search_action(tools)
+        self._tools = tools
+        return self._tools
+
+    def ensure_agent(self, first_task: str) -> Any:
+        """Create the session's single Agent (one-Agent invariant)."""
+        if self._agent is not None:
+            return self._agent
+        bu = self._module()
+        if self._llm is None:
+            self._llm = self._llm_factory()
+        self._agent = bu.Agent(
+            first_task,
+            llm=self._llm,
+            browser=self.ensure_browser(),
+            tools=self.ensure_tools(),
+            web_search=False,
+            max_context_chars=self._config.max_context_chars,
+            judge=not self._config.independent_judge,
+        )
+        return self._agent
+
+    @property
+    def agent_created(self) -> bool:
+        return self._agent is not None
+
+    @property
+    def browser_created(self) -> bool:
+        return self._browser is not None
+
+    # ---- execution -------------------------------------------------------------
+
+    async def execute_turn(
+        self,
+        run_id: str,
+        prompt: str,
+        emit: Emit,
+    ) -> TurnOutcome:
+        """Run one turn; stream events through `emit` (returns durable seq)."""
+        async with self._turn_lock:
+            if self._turn_in_flight:
+                # The lock already serializes; this guard documents intent.
+                raise RuntimeError("a turn is already in flight")
+            self._turn_in_flight = True
+            try:
+                await emit(
+                    {"type": EVENT_TURN_STARTED, "run_id": run_id, "prompt_chars": len(prompt)}
+                )
+                if self.agent_created:
+                    # Sequential continuation: sync add_new_task, next run()
+                    # continues the same conversation (browser-use 1.0.9).
+                    self._agent.add_new_task(prompt)
+                else:
+                    self.ensure_agent(prompt)
+                try:
+                    history = await self._agent.run(max_steps=self._config.max_steps)
+                    result = history.final_result()
+                    usage = _history_usage(history)
+                    outcome = TurnOutcome(
+                        status="completed",
+                        final_result=result,
+                        usage=usage,
+                    )
+                except Exception as exc:  # noqa: BLE001 — the run must be reported, not crash the session
+                    outcome = TurnOutcome(status="failed", final_result=str(exc))
+                await emit(
+                    {
+                        "type": EVENT_TURN_FINISHED,
+                        "run_id": run_id,
+                        "status": outcome.status,
+                        "final_result": outcome.final_result,
+                    }
+                )
+                return outcome
+            finally:
+                self._turn_in_flight = False
+
+    async def close(self) -> None:
+        if self._browser is not None:
+            await self._browser.stop()
+            self._browser = None
+
+
+def _history_usage(history: Any) -> dict[str, Any]:
+    """Best-effort usage extraction from an AgentHistoryList."""
+    usage: dict[str, Any] = {}
+    steps = getattr(history, "history", None)
+    if steps is not None and hasattr(steps, "__len__"):
+        usage["steps"] = len(steps)
+    usage["has_errors"] = bool(getattr(history, "has_errors", lambda: False)())
+    return usage
+
+
+def clamp_from_model_context(ctx_tokens: int) -> int:
+    """Public seam so callers stay on the Rust-agreed clamp formula."""
+    return clamp_max_context_chars(ctx_tokens)
+
+
+def is_async_callable(fn: Any) -> bool:  # small helper used by tests
+    return inspect.iscoroutinefunction(fn)
+
+
+async def run_one_task(
+    client: Any,
+    runner: AgentRunner,
+    task: str,
+    idempotency_key: str | None = None,
+) -> TurnOutcome:
+    """Drive one full run over an authenticated `IpcClient` session:
+    announce → begin turn → execute with streamed events → report outcome.
+
+    This is the worker's side of the M1-05 protocol (ADR-015): the worker
+    initiates, the supervisor persists through the legal state graph.
+    """
+    run_id = await client.start_run(task, idempotency_key)
+    await client.begin_turn(run_id, task)
+
+    async def emit(event: dict[str, Any]) -> int:
+        return await client.emit_event(run_id, event)
+
+    outcome = await runner.execute_turn(run_id, task, emit)
+    await client.finish_run(
+        run_id,
+        outcome.status,
+        final_result=outcome.final_result,
+        usage=outcome.usage or None,
+    )
+    return outcome

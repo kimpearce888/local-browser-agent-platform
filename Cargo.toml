@@ -19,6 +19,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 # Internal crates (single source of truth for cross-crate wiring)
 core-domain = { path = "crates/core-domain" }
+storage = { path = "crates/storage" }
 
 # Verified upstream baselines (see docs/adr/0010-rust-workspace-baseline.md)
 serde = { version = "1.0", features = ["derive"] }
