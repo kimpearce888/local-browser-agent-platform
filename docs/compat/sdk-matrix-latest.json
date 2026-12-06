@@ -1,6 +1,6 @@
 {
   "summary": {
-    "PASS": 42,
+    "PASS": 43,
     "EXPECTED-FAIL": 4
   },
   "results": [
@@ -53,6 +53,11 @@
       "method": "runs.get",
       "result": "PASS",
       "detail": "returned RunSummary"
+    },
+    {
+      "method": "usage totals present (honest zeros pre-worker)",
+      "result": "PASS",
+      "detail": "input=0 output=0 cost=0.0000"
     },
     {
       "method": "runs.status",

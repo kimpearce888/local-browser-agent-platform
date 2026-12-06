@@ -22,6 +22,7 @@ Guarantees enforced here (ADR-015):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -226,12 +227,39 @@ class AgentRunner:
 
 
 def _history_usage(history: Any) -> dict[str, Any]:
-    """Best-effort usage extraction from an AgentHistoryList."""
-    usage: dict[str, Any] = {}
-    steps = getattr(history, "history", None)
-    if steps is not None and hasattr(steps, "__len__"):
-        usage["steps"] = len(steps)
-    usage["has_errors"] = bool(getattr(history, "has_errors", lambda: False)())
+    """Real token/cost extraction from a browser-use 1.0.9 AgentRunResult.
+
+    M2-04 contract (ADR-025): the canonical usage JSON is
+    ``{inputTokens, outputTokens, steps, hasErrors, costUsd?}`` — the keys
+    the Rust facade's ``usage_totals`` aggregates into RunSummary totals and
+    SessionCostResponse. ``result.usage`` is a dict
+    ``{'input', 'output', 'cache_read', 'cache_write', 'requests'}`` and
+    ``result.cost_usd`` is the price-table cost when genai-prices knows the
+    model (None otherwise — then cost is honestly absent, never guessed).
+    Every read is defensive: an unexpected result shape degrades to zeros,
+    never crashes the run.
+    """
+    usage: dict[str, Any] = {
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "steps": 0,
+        "hasErrors": False,
+    }
+    raw_usage = getattr(history, "usage", None)
+    if isinstance(raw_usage, dict):
+        usage["inputTokens"] = int(raw_usage.get("input") or 0)
+        usage["outputTokens"] = int(raw_usage.get("output") or 0)
+    cost = getattr(history, "cost_usd", None)
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        usage["costUsd"] = round(float(cost), 6)
+    try:
+        usage["steps"] = int(history.number_of_steps())
+    except (AttributeError, TypeError, ValueError):
+        steps = getattr(history, "steps", None)
+        if isinstance(steps, int):
+            usage["steps"] = steps
+    with contextlib.suppress(AttributeError, TypeError, ValueError):
+        usage["hasErrors"] = bool(history.errors())
     return usage
 
 

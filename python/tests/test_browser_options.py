@@ -36,9 +36,7 @@ class TestBrowserOptionsFromEnv:
     def test_keep_alive_has_its_own_channel(self):
         # Two channels for one knob collide at Browser construction.
         with pytest.raises(BrowserOptionsError) as exc:
-            browser_options_from_env(
-                {BROWSER_OPTIONS_ENV: '{"keep_alive": false}'}
-            )
+            browser_options_from_env({BROWSER_OPTIONS_ENV: '{"keep_alive": false}'})
         assert "never worker-visible" in str(exc.value)
 
     def test_profile_paths_are_never_worker_visible(self):

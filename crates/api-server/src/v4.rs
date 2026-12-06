@@ -237,8 +237,11 @@ pub(crate) fn v4_run_status(state: RunState) -> &'static str {
 }
 
 /// V4 money fields are decimal strings.
+/// Cost fields are dollar-amount strings per the vendored document; four
+/// decimals so real sub-cent LLM usage (e.g. 0.0042) survives instead of
+/// collapsing to "0.00".
 pub(crate) fn usd(value: f64) -> String {
-    format!("{value:.2}")
+    format!("{value:.4}")
 }
 
 pub(crate) fn page_window(cursor: Option<&str>, limit: i64, total: usize) -> (usize, usize) {
@@ -401,10 +404,12 @@ pub(crate) fn usage_totals(usage: Option<&Value>) -> (i64, i64, f64) {
         (
             u.get("inputTokens").and_then(Value::as_i64).unwrap_or(0),
             u.get("outputTokens").and_then(Value::as_i64).unwrap_or(0),
-            u.get("costUsd")
-                .and_then(Value::as_f64)
-                .or_else(|| u.get("cost").and_then(Value::as_f64))
-                .unwrap_or(0.0),
+            // ADR-025: cost is ONLY the worker-reported costUsd (computed
+            // by genai-prices inside browser-use when the backend price is
+            // known). The facade never invents a per-token price, so an
+            // unknown price stays honestly 0.0 while token totals still
+            // aggregate.
+            u.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0),
         )
     })
 }

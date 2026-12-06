@@ -141,12 +141,13 @@ fn v4_surface_covers_the_vendored_document_exactly() {
 
 struct TestEnv {
     app: Router,
+    db: Arc<Db>,
     _dir: tempfile::TempDir,
 }
 
 fn env() -> TestEnv {
     let dir = tempfile::tempdir().expect("tempdir");
-    let db = Db::open_in_memory().expect("db");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
     storage::migrations::apply(&db).expect("migrations");
     let config = ControlPlaneConfig {
         data_root: dir.path().to_path_buf(),
@@ -158,12 +159,13 @@ fn env() -> TestEnv {
         ollama_url: "http://127.0.0.1:9".to_string(),
     };
     let state = Arc::new(ControlPlaneState {
-        db: Arc::new(db),
+        db: db.clone(),
         config,
         meta: ServerMeta::current(),
     });
     TestEnv {
-        app: v4::router().with_state(state),
+        app: v4::router().with_state(state.clone()),
+        db,
         _dir: dir,
     }
 }
@@ -474,7 +476,7 @@ async fn runs_and_sessions_are_schema_valid_end_to_end() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(budget["maxCostUsd"], "5.00");
+    assert_eq!(budget["maxCostUsd"], "5.0000");
 
     // 5. Compact: durable acknowledgment.
     assert_v4(
@@ -1201,6 +1203,113 @@ async fn integrations_wallet_and_feedback_report_true_local_state() {
         StatusCode::CONFLICT,
     )
     .await;
+}
+
+#[tokio::test]
+async fn usage_reporting_makes_cost_totals_real() {
+    let env = env();
+    let doc = openapi();
+    let app = &env.app;
+
+    // A run executes on a worker; the worker reports usage over IPC
+    // (run.done), which persists via RunStore::set_usage. Simulate the
+    // persisted end state the same way the supervisor does.
+    let created = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "usage"})),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let run_id = created["id"].as_str().unwrap().to_string();
+    let session_id = created["sessionId"].as_str().unwrap().to_string();
+
+    storage::RunStore::set_usage(
+        &env.db,
+        core_domain::LbapId::parse(&run_id).unwrap(),
+        &serde_json::json!({
+            "inputTokens": 1250,
+            "outputTokens": 340,
+            "costUsd": 0.0042,
+            "steps": 3,
+            "hasErrors": false
+        }),
+    )
+    .unwrap();
+
+    // RunSummary totals are non-zero real numbers now.
+    let run = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/runs/{run_id}"),
+        None,
+        Some("RunSummary"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(run["totalInputTokens"], 1250);
+    assert_eq!(run["totalOutputTokens"], 340);
+    assert_eq!(run["totalCostUsd"], serde_json::json!("0.0042"));
+
+    // Session aggregation sums across runs.
+    let cost = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!("/api/v4/sessions/{session_id}/cost"),
+        None,
+        Some("SessionCostResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cost["numRuns"], 1);
+    assert_eq!(cost["totalInputTokens"], 1250);
+    assert_eq!(cost["llmCostUsd"], serde_json::json!("0.0042"));
+    assert_eq!(cost["totalCostUsd"], serde_json::json!("0.0042"));
+
+    // A worker that cannot price the model reports tokens without
+    // costUsd: tokens still aggregate, cost stays honestly zero — the
+    // facade never invents a per-token price (ADR-025).
+    let created2 = assert_v4(
+        &doc,
+        app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "unpriced"})),
+        Some("RunCreateResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    let run_id2 = created2["id"].as_str().unwrap().to_string();
+    storage::RunStore::set_usage(
+        &env.db,
+        core_domain::LbapId::parse(&run_id2).unwrap(),
+        &serde_json::json!({"inputTokens": 500, "outputTokens": 120, "steps": 1, "hasErrors": false}),
+    )
+    .unwrap();
+    let cost2 = assert_v4(
+        &doc,
+        app,
+        "GET",
+        &format!(
+            "/api/v4/sessions/{}/cost",
+            created2["sessionId"].as_str().unwrap()
+        ),
+        None,
+        Some("SessionCostResponse"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cost2["totalInputTokens"], 500);
+    assert_eq!(
+        cost2["llmCostUsd"],
+        serde_json::json!("0.0000"),
+        "no invented pricing"
+    );
 }
 
 #[tokio::test]

@@ -107,3 +107,23 @@
 6. **Sandbox churn**: cargo/rustup AND the cwd can reset between
    commands; reinstall rustup on `cargo: command not found`, always cd
    with absolute paths.
+
+
+## 2026-12-05 — M2-04 lessons (ADR-025)
+
+1. **Read the pinned library's source, not memory**: browser-use 1.0.9
+   replaced the 0.x history API — usage lives on `result.usage` (dict:
+   input/output/cache_read/cache_write/requests) and cost on
+   `result.cost_usd` (genai-prices, None when unknown). 0.x names raise
+   with `removed` errors.
+2. **Never invent prices**: the facade cannot price arbitrary local
+   models; cost is real only when the worker's engine knows the price.
+   Token totals are the primary real number.
+3. **Dollar strings need 4 decimals**: 2dp collapses real sub-cent LLM
+   costs to "0.00"; the contract says string, not precision.
+4. **TestEnv grew a `db` field** for tests that must simulate supervisor
+   persistence (RunStore::set_usage) — reuse it instead of rebuilding
+   state by hand.
+5. **Sandbox churn resets /home/z/.venv and uv venvs**: re-run
+   `uv sync --frozen` and reinstall browser-use-sdk==3.12.1 before
+   python/harness work; reinstall rustup on `cargo: command not found`.

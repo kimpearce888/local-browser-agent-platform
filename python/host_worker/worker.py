@@ -178,11 +178,7 @@ def serve_once() -> int:
                     task, key = nxt
                     outcome = await run_one_task(client, runner, task, key)
                     outcomes.append(outcome.status)
-                    print(
-                        json.dumps(
-                            {"status": "ok", "outcome": outcome.status, "task": "pushed"}
-                        )
-                    )
+                    print(json.dumps({"status": "ok", "outcome": outcome.status, "task": "pushed"}))
                 await client.shutdown()
             finally:
                 await runner.close()

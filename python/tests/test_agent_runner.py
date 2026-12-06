@@ -314,3 +314,62 @@ def test_local_search_backend_pluggable_and_honest():
         set_backend(None)
     result = run_local_search("anything")
     assert result["status"] == "unavailable"
+
+
+def test_history_usage_extracts_the_109_result_shape() -> None:
+    """M2-04 (ADR-025): usage JSON comes from browser-use 1.0.9's
+    AgentRunResult — usage dict + cost_usd + number_of_steps()/errors()."""
+    from host_worker.agent_runner import _history_usage
+
+    class FakeResult109:
+        usage = {"input": 1250, "output": 340, "cache_read": 10, "cache_write": 5, "requests": 3}
+        cost_usd = 0.004248
+
+        def number_of_steps(self) -> int:
+            return 3
+
+        def errors(self) -> list[str]:
+            return []
+
+    usage = _history_usage(FakeResult109())
+    assert usage == {
+        "inputTokens": 1250,
+        "outputTokens": 340,
+        "steps": 3,
+        "hasErrors": False,
+        "costUsd": 0.004248,
+    }
+
+
+def test_history_usage_degrades_to_honest_zeros_on_unknown_shape() -> None:
+    """An unexpected result object never crashes the run: zeros, no cost."""
+    from host_worker.agent_runner import _history_usage
+
+    class LegacyResult:  # no usage attribute at all
+        pass
+
+    usage = _history_usage(LegacyResult())
+    assert usage == {"inputTokens": 0, "outputTokens": 0, "steps": 0, "hasErrors": False}
+    assert "costUsd" not in usage
+
+
+def test_history_usage_counts_failed_run_tokens_without_cost() -> None:
+    """genai-prices not knowing the model -> cost_usd None -> no costUsd key;
+    tokens still counted (failed runs' usage is real usage, 1.0.9 §634)."""
+    from host_worker.agent_runner import _history_usage
+
+    class UnpricedResult:
+        usage = {"input": 500, "output": 120, "cache_read": 0, "cache_write": 0, "requests": 1}
+        cost_usd = None
+
+        def number_of_steps(self) -> int:
+            return 1
+
+        def errors(self) -> list[str]:
+            return ["backend died"]
+
+    usage = _history_usage(UnpricedResult())
+    assert usage["inputTokens"] == 500
+    assert usage["outputTokens"] == 120
+    assert usage["hasErrors"] is True
+    assert "costUsd" not in usage

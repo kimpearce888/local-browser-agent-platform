@@ -109,7 +109,15 @@ def main() -> int:
         ws2 = client.workspaces.create(name="run-ws")
         run = check("runs.create", lambda: client.runs.create("collect headlines", model="bu-4.0-mini", workspace_id=ws2.id))
         run_id = run.id if run else str(uuid.uuid4())
-        check("runs.get", lambda: client.runs.get(run_id))
+        got_run = check("runs.get", lambda: client.runs.get(run_id))
+        if got_run is not None:
+            # ADR-025: totals are real ints, honestly zero before a worker
+            # reports usage (the harness runs without an LLM backend).
+            record(
+                "usage totals present (honest zeros pre-worker)",
+                isinstance(got_run.total_input_tokens, int) and got_run.total_input_tokens == 0,
+                f"input={got_run.total_input_tokens} output={got_run.total_output_tokens} cost={got_run.total_cost_usd}",
+            )
         check("runs.status", lambda: client.runs.status(run_id))
         check("runs.list", lambda: client.runs.list(session_id=run.session_id, limit=10))
         check("runs.events", lambda: client.runs.events(run_id))
