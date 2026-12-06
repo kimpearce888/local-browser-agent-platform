@@ -94,6 +94,8 @@ pub struct ControlPlaneState {
     pub db: Arc<Db>,
     pub config: ControlPlaneConfig,
     pub meta: crate::ServerMeta,
+    /// M2-05 (ADR-026): real chromium supervision for /api/v4/browsers.
+    pub browser_rt: crate::v4b::BrowserRuntimeState,
 }
 
 /// Build the full read-model router and merge it over the base router,
@@ -586,11 +588,24 @@ mod tests {
         (
             Arc::new(ControlPlaneState {
                 db: Arc::new(db),
+                browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
                 meta: ServerMeta::current(),
             }),
             dir,
         )
+    }
+
+    fn config_for_check() -> ControlPlaneConfig {
+        ControlPlaneConfig {
+            data_root: std::env::temp_dir().join("lbap-diag-check"),
+            browsers_cache_root: std::env::temp_dir().join("lbap-diag-check-cache"),
+            chromium_path: None,
+            worker_dir: None,
+            uv: None,
+            lm_studio_url: "http://127.0.0.1:9".to_string(),
+            ollama_url: "http://127.0.0.1:9".to_string(),
+        }
     }
 
     #[tokio::test]
@@ -615,6 +630,7 @@ mod tests {
         };
         let state = Arc::new(ControlPlaneState {
             db: Arc::new(db),
+            browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
             config,
             meta: ServerMeta::current(),
         });
@@ -645,8 +661,18 @@ mod tests {
         assert_eq!(by_id("data_dir")["status"], "ok");
         assert_eq!(
             by_id("browsers_cache")["status"],
-            "warn",
-            "absent cache root is a warn, not a fail"
+            "ok",
+            "ADR-026: BrowserRuntimeState::from_config creates the cache root at startup"
+        );
+        let uncreatable = ControlPlaneConfig {
+            browsers_cache_root: dir.path().join("not-a-dir/file/browsers-cache"),
+            ..config_for_check()
+        };
+        let check = check_browser_cache(&uncreatable);
+        assert_eq!(check.status, "warn", "uncreatable cache root is a warn");
+        assert!(
+            check.detail.contains("created on first install"),
+            "detail explains remediation"
         );
         assert_eq!(
             by_id("chromium")["status"],
@@ -668,6 +694,7 @@ mod tests {
             config.worker_dir = Some(dir.path().join("host_worker"));
             let doc = diagnostics_payload(&ControlPlaneState {
                 db: Arc::clone(&state.db),
+                browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
                 meta: state.meta.clone(),
             })

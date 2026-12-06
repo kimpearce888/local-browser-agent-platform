@@ -127,3 +127,25 @@
 5. **Sandbox churn resets /home/z/.venv and uv venvs**: re-run
    `uv sync --frozen` and reinstall browser-use-sdk==3.12.1 before
    python/harness work; reinstall rustup on `cargo: command not found`.
+
+
+## 2026-12-05 — M2-05 lessons (ADR-026)
+
+1. **SDK metadata is dict[str, str]**: nested objects (metadata.browser =
+   {...}) fail BrowserSessionView validation — every session fact goes in
+   a flat string key (browserLaunched="true", browserPid="123", ...).
+2. **ChromiumSupervisor needs an existing browsers root**: create_dir_all
+   the cache root in BrowserRuntimeState::from_config, or launch fails
+   with a bare "No such file or directory".
+3. **Idempotent stop must bypass the state machine**: cancelled ->
+   cancelled is an illegal transition (409) — check is_terminal() first
+   and return the durable view.
+4. **Playwright chromium layout matches CfT**: chromium-<ver>/chrome-linux64/
+   chrome under ~/.cache/ms-playwright — resolve newest version dir; the
+   M1-11 launch flags matter (--no-sandbox as root; --disable-gpu kills
+   compositing; software GL is fine).
+5. **spawn_blocking for launch AND stop**: both block (DevToolsActivePort
+   wait; SIGTERM/SIGKILL grace) — never on the async runtime.
+6. **Move lease into the closure**: stop destructures LiveBrowser; a
+   partial move + borrow of the same struct will not compile — take the
+   handle out first, then lock the lease via reference.

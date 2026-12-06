@@ -495,21 +495,23 @@ async fn m1_milestone_acceptance_gate() {
         .await
         .expect("attach screencast pump");
 
+    let cp_config = ControlPlaneConfig {
+        data_root: root.path().to_path_buf(),
+        browsers_cache_root: browsers_root.clone(),
+        chromium_path: Some(executable.clone()),
+        worker_dir: Some(
+            std::env::current_dir()
+                .expect("cwd")
+                .join("python/host_worker"),
+        ),
+        uv: Some(which_uv()),
+        lm_studio_url: "http://127.0.0.1:9".into(),
+        ollama_url: "http://127.0.0.1:9".into(),
+    };
     let cp_state = Arc::new(ControlPlaneState {
         db: Arc::clone(&db),
-        config: ControlPlaneConfig {
-            data_root: root.path().to_path_buf(),
-            browsers_cache_root: browsers_root.clone(),
-            chromium_path: Some(executable.clone()),
-            worker_dir: Some(
-                std::env::current_dir()
-                    .expect("cwd")
-                    .join("python/host_worker"),
-            ),
-            uv: Some(which_uv()),
-            lm_studio_url: "http://127.0.0.1:9".into(),
-            ollama_url: "http://127.0.0.1:9".into(),
-        },
+        config: cp_config.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&cp_config),
         meta: ServerMeta::current(),
     });
     let app = build_router(Arc::clone(&cp_state), Arc::clone(&viewer));

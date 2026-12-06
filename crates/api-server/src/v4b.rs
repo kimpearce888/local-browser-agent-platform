@@ -7,7 +7,8 @@
 //! single mount point.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::multipart::Multipart;
 use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
@@ -16,7 +17,9 @@ use axum::response::IntoResponse;
 use axum::response::Json;
 use serde_json::{json, Value};
 
-use core_domain::{FileProvenance, LbapId, SessionState};
+use browser_runtime::chromium::ChromiumInstaller;
+use browser_runtime::supervisor::{BrowserHandle, ChromiumSupervisor, LaunchOptions};
+use core_domain::{FileProvenance, LbapId, ProfileLease, SessionState};
 use storage::{
     ExtensionStore, FeedbackStore, NetworkPolicyStore, ProfileStore, SessionStore, WorkspaceStore,
 };
@@ -24,6 +27,170 @@ use storage::{
 use crate::queries::ControlPlaneState;
 use crate::v4::{err, not_found, ok, parse_id, project_id, ApiResult};
 use storage::ChromeKind;
+
+// ------------------------------------------------- browser runtime (M2-05)
+
+/// ADR-026: how long a created browser session may run before the facade
+/// reports `timeoutAt`. Local declared default (the vendored document
+/// mentions a 4-hour cloud cap; a local single-tenant deployment uses one
+/// hour). Enforcement (a reaper task) lands with M2-06.
+pub const BROWSER_SESSION_TIMEOUT_SECS: u64 = 3_600;
+
+/// One live chromium process tree launched for a browser session.
+pub struct LiveBrowser {
+    pub handle: BrowserHandle,
+    pub lease: Arc<Mutex<ProfileLease>>,
+    pub profile_id: LbapId,
+    /// Browser-wide DevTools WS URL (`ws://127.0.0.1:{port}{ws_path}`) —
+    /// exactly what `ChromiumSupervisor` read from DevToolsActivePort.
+    pub cdp_url: String,
+}
+
+/// Facade-owned browser runtime: the process supervisor plus the registry
+/// of live browser sessions. Constructed once per server from
+/// `ControlPlaneConfig`; `executable == None` means honest no-launch mode
+/// (sessions are created with `cdpUrl: null`).
+pub struct BrowserRuntimeState {
+    pub supervisor: Arc<ChromiumSupervisor>,
+    pub executable: Option<PathBuf>,
+    pub live: Mutex<HashMap<LbapId, LiveBrowser>>,
+}
+
+impl BrowserRuntimeState {
+    #[must_use]
+    pub fn from_config(config: &crate::queries::ControlPlaneConfig) -> Self {
+        // The supervisor writes profile user_data under this root; a fresh
+        // deployment starts with it missing, so create it up front.
+        let _ = std::fs::create_dir_all(&config.browsers_cache_root);
+        Self {
+            supervisor: Arc::new(ChromiumSupervisor::new(&config.browsers_cache_root)),
+            executable: resolve_chromium(config),
+            live: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+/// Chromium executable resolution order (ADR-026): explicit
+/// `config.chromium_path` first, then the pinned CfT layout under
+/// `browsers_cache_root`, then any `chromium-*` version directory there
+/// (playwright-compatible layout), highest version wins.
+#[must_use]
+fn resolve_chromium(config: &crate::queries::ControlPlaneConfig) -> Option<PathBuf> {
+    if let Some(exe) = &config.chromium_path {
+        if exe.is_file() {
+            return Some(exe.clone());
+        }
+    }
+    let root = &config.browsers_cache_root;
+    let pinned = ChromiumInstaller::new(root, |_| {
+        Err(browser_runtime::BrowserError::ExecutableNotFound(
+            "resolution only: no network fetch at resolve time".into(),
+        ))
+    })
+    .chrome_executable();
+    if pinned.is_file() {
+        return Some(pinned);
+    }
+    let mut best: Option<(u64, PathBuf)> = None;
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(_) => return None,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(version) = name
+            .strip_prefix("chromium-")
+            .and_then(|v| v.split('-').next())
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        for rel in ["chrome-linux64/chrome", "chrome-linux/chrome"] {
+            let exe = entry.path().join(rel);
+            if exe.is_file() && best.as_ref().is_none_or(|(v, _)| version > *v) {
+                best = Some((version, exe));
+            }
+        }
+    }
+    best.map(|(_, exe)| exe)
+}
+
+/// Boot reconciliation (ADR-026): browser sessions marked `launched` in
+/// their metadata whose process tree died with the previous server are
+/// transitioned to the terminal state and annotated — `active` would be a
+/// lie after a restart. Returns the number reconciled. Agent sessions
+/// without the launch marker are untouched (their queue survives).
+pub fn reconcile_orphaned_browsers(db: &storage::Db) -> usize {
+    let mut count = 0;
+    let sessions = match SessionStore::list(db, Some(project_id()), 10_000) {
+        Ok(sessions) => sessions,
+        Err(_) => return 0,
+    };
+    for s in sessions {
+        if s.status.is_terminal() {
+            continue;
+        }
+        let Some(metadata) = s.metadata.clone() else {
+            continue;
+        };
+        // SDK contract: metadata is a flat string map (dict[str, str]) —
+        // all browser facts live in flat string keys (ADR-026).
+        let launched = metadata
+            .get("browserLaunched")
+            .and_then(Value::as_str)
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        if !launched {
+            continue;
+        }
+        let mut note = metadata;
+        note["browserReconciled"] = json!("true");
+        note["browserReconcileReason"] =
+            json!("browser process tree died with the previous server");
+        let patch = storage::SessionPatch {
+            title: None,
+            task: None,
+            metadata: Some(note),
+            cost_cap_usd: None,
+            clear_cost_cap: false,
+        };
+        if SessionStore::update(db, s.id, &patch).is_ok()
+            && SessionStore::transition(db, s.id, SessionState::Cancelled).is_ok()
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn launch_options() -> LaunchOptions {
+    // M1-11 probe lessons: `--no-sandbox` is required when running as
+    // root, and `--disable-gpu` kills compositing in this sandbox
+    // (software GL paints fine).
+    LaunchOptions {
+        headless: true,
+        extra_args: vec!["--no-sandbox".into(), "--window-size=1280,720".into()],
+        devtools_timeout_ms: 20_000,
+        ..LaunchOptions::default()
+    }
+}
+
+/// Lock the lease Arc in place (inside the owning closure) for stop().
+fn lock_lease(lease: &Arc<Mutex<ProfileLease>>) -> MutexGuard<'_, ProfileLease> {
+    lease
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn launch_failure(id: LbapId, what: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({
+            "detail": format!("browser launch failed for session {id}: {what}"),
+            "sessionId": id.to_string(),
+        })),
+    )
+}
 
 // ------------------------------------------------------------- workspaces
 
@@ -586,15 +753,21 @@ fn browser_status(s: &storage::SessionRow) -> &'static str {
     }
 }
 
-fn browser_session_view(s: &storage::SessionRow) -> Value {
+fn browser_session_view(s: &storage::SessionRow, cdp_url: Option<&str>) -> Value {
     let metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
     let started_at = s.created_at.clone();
+    // timeoutAt is a real deadline: started + BROWSER_SESSION_TIMEOUT_SECS
+    // (ADR-026). Parsing the durable timestamp is defensive — an
+    // unexpected clock format falls back to startedAt rather than lying.
+    let timeout_at = chrono::DateTime::parse_from_rfc3339(&started_at)
+        .map(|t| (t + chrono::Duration::seconds(BROWSER_SESSION_TIMEOUT_SECS as i64)).to_rfc3339())
+        .unwrap_or_else(|_| started_at.clone());
     json!({
         "id": s.id.to_string(),
         "status": browser_status(s),
         "liveUrl": Value::Null,
-        "cdpUrl": Value::Null,
-        "timeoutAt": started_at,
+        "cdpUrl": cdp_url.map(Value::from).unwrap_or(Value::Null),
+        "timeoutAt": timeout_at,
         "startedAt": started_at,
         "finishedAt": if s.status.is_terminal() { Some(s.updated_at.clone()) } else { None },
         "proxyUsedMb": "0.00",
@@ -613,10 +786,123 @@ pub async fn create_browser_session(
     body: Option<Json<Value>>,
 ) -> ApiResult {
     let Json(body) = body.unwrap_or(Json(json!({})));
-    let metadata = browser_metadata(&body);
+    let mut metadata = browser_metadata(&body);
     let s = SessionStore::create_with_context(&state.db, project_id(), None, None, Some(&metadata))
         .map_err(err)?;
-    ok(browser_session_view(&s))
+
+    // M2-05 (ADR-026): when a chromium executable resolves, the created
+    // session owns a REAL process tree — launched under an exclusive
+    // profile lease, reported through a real browser-wide DevTools WS
+    // URL. Without an executable the session is still created, with
+    // cdpUrl honestly null (the SDK gate's environment).
+    let mut browser_meta = json!({"browserLaunched": "false"});
+    let cdp_url: Option<String> = match state.browser_rt.executable.clone() {
+        None => None,
+        Some(executable) => {
+            let session_id = s.id;
+            let profile_id = LbapId::generate();
+            let lease = Arc::new(Mutex::new(ProfileLease::new(profile_id)));
+            lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .acquire(session_id)
+                .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
+            let supervisor = Arc::clone(&state.browser_rt.supervisor);
+            let opts = launch_options();
+            let lease_for_launch = Arc::clone(&lease);
+            let launched = tokio::task::spawn_blocking(move || {
+                let guard = lease_for_launch
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                supervisor.launch(&guard, session_id, &executable, &opts)
+            })
+            .await;
+            match launched {
+                Ok(Ok(handle)) => {
+                    let cdp = match (&handle.cdp_port, &handle.ws_path) {
+                        (Some(port), Some(ws_path)) => {
+                            format!("ws://127.0.0.1:{port}{ws_path}")
+                        }
+                        _ => {
+                            let what = "DevToolsActivePort missing after launch";
+                            mark_launch_failed(&state.db, s.id, what);
+                            return Err(launch_failure(s.id, what));
+                        }
+                    };
+                    browser_meta = json!({
+                        "browserLaunched": "true",
+                        "browserPid": handle.pid.to_string(),
+                        "browserProfileId": profile_id.to_string(),
+                        "browserHeadless": "true",
+                        "browserCdpPort": handle
+                            .cdp_port
+                            .map(|p| p.to_string())
+                            .unwrap_or_default(),
+                    });
+                    let live_url = cdp.clone();
+                    state
+                        .browser_rt
+                        .live
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            s.id,
+                            LiveBrowser {
+                                handle,
+                                lease,
+                                profile_id,
+                                cdp_url: live_url,
+                            },
+                        );
+                    Some(cdp)
+                }
+                Ok(Err(e)) => {
+                    mark_launch_failed(&state.db, s.id, &e.to_string());
+                    return Err(launch_failure(s.id, &e.to_string()));
+                }
+                Err(e) => {
+                    let what = format!("launch task panicked: {e}");
+                    mark_launch_failed(&state.db, s.id, &what);
+                    return Err(launch_failure(s.id, &what));
+                }
+            }
+        }
+    };
+    for (key, value) in browser_meta.as_object().expect("flat browser meta") {
+        metadata[key.clone()] = value.clone();
+    }
+    let patch = storage::SessionPatch {
+        title: None,
+        task: None,
+        metadata: Some(metadata),
+        cost_cap_usd: None,
+        clear_cost_cap: false,
+    };
+    SessionStore::update(&state.db, s.id, &patch).map_err(err)?;
+    let s = SessionStore::get(&state.db, s.id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("browser session"))?;
+    ok(browser_session_view(&s, cdp_url.as_deref()))
+}
+
+/// Record an honest launch failure on the durable session row, then
+/// transition it to the terminal state (the process never came up).
+fn mark_launch_failed(db: &storage::Db, id: LbapId, what: &str) {
+    if let Ok(Some(s)) = SessionStore::get(db, id) {
+        let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
+        metadata["browserLaunched"] = json!("false");
+        metadata["browserLaunchFailed"] = json!("true");
+        metadata["browserLaunchReason"] = json!(what);
+        let patch = storage::SessionPatch {
+            title: None,
+            task: None,
+            metadata: Some(metadata),
+            cost_cap_usd: None,
+            clear_cost_cap: false,
+        };
+        let _ = SessionStore::update(db, id, &patch);
+        let _ = SessionStore::transition(db, id, SessionState::Cancelled);
+    }
 }
 
 pub async fn list_browser_sessions(
@@ -636,9 +922,11 @@ pub async fn list_browser_sessions(
     let total = sessions.len();
     let start = (((page - 1) as usize) * limit.max(1) as usize).min(total);
     let end = (start + limit.max(1) as usize).min(total);
+    // List views report cdpUrl honestly null: URLs of live trees are a
+    // per-session lookup, not a list concern (ADR-026).
     let items: Vec<Value> = sessions[start..end]
         .iter()
-        .map(browser_session_view)
+        .map(|s| browser_session_view(s, None))
         .collect();
     ok(json!({
         "items": items,
@@ -654,7 +942,16 @@ pub async fn get_browser_session(
 ) -> ApiResult {
     let id = parse_id(&session_id)?;
     match SessionStore::get(&state.db, id).map_err(err)? {
-        Some(s) => ok(browser_session_view(&s)),
+        Some(s) => {
+            let cdp_url = state
+                .browser_rt
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&id)
+                .map(|lb| lb.cdp_url.clone());
+            ok(browser_session_view(&s, cdp_url.as_deref()))
+        }
         None => Err(not_found("browser session")),
     }
 }
@@ -672,8 +969,76 @@ pub async fn update_browser_session(
         "pause" => SessionState::Dispatching,
         _ => SessionState::Cancelled,
     };
+    // Stop semantics (ADR-026): a live tree is reaped WHOLE (process
+    // group SIGTERM -> SIGKILL escalation), its lease released, and the
+    // durable session carries the exit status. Stop is idempotent: a
+    // session without a live tree just transitions.
+    let mut exit_note: Option<Value> = None;
+    if action == "stop" {
+        // Idempotent stop: an already-terminal session has nothing left to
+        // reap — report its durable view instead of a 409 on the no-op
+        // cancelled -> cancelled transition.
+        if let Some(current) = SessionStore::get(&state.db, id).map_err(err)? {
+            if current.status.is_terminal() {
+                return ok(browser_session_view(&current, None));
+            }
+        }
+        let live = state
+            .browser_rt
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+        if let Some(lb) = live {
+            let supervisor = Arc::clone(&state.browser_rt.supervisor);
+            let opts = launch_options();
+            let stopped = tokio::task::spawn_blocking(move || {
+                let LiveBrowser {
+                    handle: mut lb_handle,
+                    lease: ref lb_lease_ref,
+                    ..
+                } = lb;
+                let mut lease = lock_lease(lb_lease_ref);
+                supervisor.stop(&mut lb_handle, &mut lease, id, &opts)
+            })
+            .await;
+            match stopped {
+                Ok(Ok(status)) => {
+                    exit_note = Some(json!({
+                        "browserStoppedCleanly": if status.success() { "true" } else { "false" },
+                        "browserStopExitCode": status
+                            .code()
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".into()),
+                    }));
+                }
+                Ok(Err(e)) => {
+                    exit_note = Some(json!({"browserStopError": e.to_string()}));
+                }
+                Err(e) => {
+                    exit_note =
+                        Some(json!({"browserStopError": format!("stop task panicked: {e}")}));
+                }
+            }
+        }
+    }
     let s = SessionStore::transition(&state.db, id, next).map_err(err)?;
-    ok(browser_session_view(&s))
+    if let Some(note) = exit_note {
+        let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
+        for (key, value) in note.as_object().expect("flat stop note") {
+            metadata[key.clone()] = value.clone();
+        }
+        let patch = storage::SessionPatch {
+            title: None,
+            task: None,
+            metadata: Some(metadata),
+            cost_cap_usd: None,
+            clear_cost_cap: false,
+        };
+        let s = SessionStore::update(&state.db, id, &patch).map_err(err)?;
+        return ok(browser_session_view(&s, None));
+    }
+    ok(browser_session_view(&s, None))
 }
 
 // DELETE /api/v4/browsers/{id} intentionally absent: the vendored v4

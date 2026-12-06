@@ -111,10 +111,21 @@ fn control_plane_router() -> Result<Router, String> {
     let db =
         storage::Db::open(&data_root.join("control_plane.sqlite")).map_err(|e| e.to_string())?;
     storage::migrations::apply(&db).map_err(|e| e.to_string())?;
+    let config = queries::ControlPlaneConfig::from_env();
+    let db = Arc::new(db);
+    // ADR-026: browser sessions marked `launched` whose process tree died
+    // with the previous server are reconciled to the terminal state before
+    // the API serves — `active` after a restart would be a lie.
+    let reconciled = crate::v4b::reconcile_orphaned_browsers(&db);
+    if reconciled > 0 {
+        eprintln!("lbap: reconciled {reconciled} orphaned browser session(s) at boot");
+    }
+    let browser_rt = crate::v4b::BrowserRuntimeState::from_config(&config);
     let state = Arc::new(queries::ControlPlaneState {
-        db: Arc::new(db),
-        config: queries::ControlPlaneConfig::from_env(),
+        db,
+        config,
         meta: ServerMeta::current(),
+        browser_rt,
     });
     // Detached viewer: honest errors until a browser attaches (M1-11
     // attach wiring runs when a session launches).

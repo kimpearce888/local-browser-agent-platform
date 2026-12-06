@@ -160,6 +160,7 @@ fn env() -> TestEnv {
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
         meta: ServerMeta::current(),
     });
@@ -1203,6 +1204,208 @@ async fn integrations_wallet_and_feedback_report_true_local_state() {
         StatusCode::CONFLICT,
     )
     .await;
+}
+
+/// Locate a real chromium for the M2-05 launch test: LBAP_TEST_CHROMIUM
+/// env var, then the well-known playwright cache. `None` skips the test
+/// honestly (CI machines without a browser binary still pass).
+fn find_test_chromium() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("LBAP_TEST_CHROMIUM") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    let cache = std::path::PathBuf::from(home).join(".cache/ms-playwright");
+    let mut best: Option<(u64, std::path::PathBuf)> = None;
+    let entries = std::fs::read_dir(&cache).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(version) = name
+            .strip_prefix("chromium-")
+            .and_then(|v| v.split('-').next())
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        for rel in ["chrome-linux64/chrome", "chrome-linux/chrome"] {
+            let exe = entry.path().join(rel);
+            if exe.is_file() && best.as_ref().is_none_or(|(v, _)| version > *v) {
+                best = Some((version, exe));
+            }
+        }
+    }
+    best.map(|(_, exe)| exe)
+}
+
+#[tokio::test]
+async fn browser_sessions_launch_real_chromium_and_stop_durably() {
+    let Some(executable) = find_test_chromium() else {
+        eprintln!("skipping M2-05 launch test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = ControlPlaneConfig {
+        data_root: dir.path().to_path_buf(),
+        browsers_cache_root: dir.path().join("browsers-cache"),
+        chromium_path: Some(executable),
+        worker_dir: None,
+        uv: None,
+        lm_studio_url: "http://127.0.0.1:9".to_string(),
+        ollama_url: "http://127.0.0.1:9".to_string(),
+    };
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: ServerMeta::current(),
+    });
+    let app = v4::router().with_state(state);
+
+    // Create → REAL chromium process tree with a real DevTools WS URL.
+    let created = assert_v4(
+        &openapi(),
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({"browserScreenWidth": 1280})),
+        Some("BrowserSessionView"),
+        StatusCode::OK,
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let cdp = created["cdpUrl"].as_str().expect("real cdpUrl").to_string();
+    assert!(
+        cdp.starts_with("ws://127.0.0.1:") && cdp.contains("/devtools/browser/"),
+        "cdpUrl must be a real browser-wide DevTools WS URL, got {cdp}"
+    );
+    assert_eq!(created["status"], "active");
+    // timeoutAt is a real deadline (started + 1h), not a copy of startedAt.
+    assert_ne!(created["timeoutAt"], created["startedAt"]);
+
+    // GET reports the same live URL while the tree lives.
+    let got = assert_v4(
+        &openapi(),
+        &app,
+        "GET",
+        &format!("/api/v4/browsers/{id}"),
+        None,
+        Some("BrowserSessionView"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(got["cdpUrl"], created["cdpUrl"]);
+
+    // Extract the PID from durable metadata: the process must die on stop.
+    let pid = created["metadata"]["browserPid"]
+        .as_str()
+        .expect("flat string pid per SDK metadata contract")
+        .parse::<u64>()
+        .expect("pid is numeric");
+
+    // Stop: process group reaped, lease released, durable terminal state.
+    let stopped = assert_v4(
+        &openapi(),
+        &app,
+        "PATCH",
+        &format!("/api/v4/browsers/{id}"),
+        Some(serde_json::json!({"action": "stop"})),
+        Some("BrowserSessionView"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(stopped["status"], "stopped");
+    assert!(stopped["finishedAt"].is_string());
+    assert_eq!(stopped["cdpUrl"], Value::Null);
+    assert_eq!(
+        stopped["metadata"]["browserStoppedCleanly"], "true",
+        "clean process-group reap"
+    );
+
+    // The chromium process tree is really gone.
+    let alive = std::path::Path::new("/proc").join(pid.to_string()).exists();
+    assert!(!alive, "chromium pid {pid} must not survive stop");
+
+    // Stop is idempotent.
+    let again = assert_v4(
+        &openapi(),
+        &app,
+        "PATCH",
+        &format!("/api/v4/browsers/{id}"),
+        Some(serde_json::json!({"action": "stop"})),
+        Some("BrowserSessionView"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(again["status"], "stopped");
+}
+
+#[tokio::test]
+async fn boot_reconciliation_marks_orphaned_browser_sessions_stopped() {
+    // A session whose metadata says `launched` but whose process tree died
+    // with the previous server must not come back as `active`.
+    let env = env();
+    let created = assert_v4(
+        &openapi(),
+        &env.app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+        Some("BrowserSessionView"),
+        StatusCode::OK,
+    )
+    .await;
+    let id = core_domain::LbapId::parse(created["id"].as_str().unwrap()).unwrap();
+    let mut metadata = serde_json::json!({"browserLaunched": "true", "browserPid": "424242"});
+    metadata["browserReconciled"] = serde_json::json!("false");
+    storage::SessionStore::update(
+        &env.db,
+        id,
+        &storage::SessionPatch {
+            title: None,
+            task: None,
+            metadata: Some(metadata),
+            cost_cap_usd: None,
+            clear_cost_cap: false,
+        },
+    )
+    .unwrap();
+    let n = api_server::v4b::reconcile_orphaned_browsers(&env.db);
+    assert_eq!(n, 1, "the orphaned session is reconciled");
+    let row = storage::SessionStore::get(&env.db, id).unwrap().unwrap();
+    assert!(row.status.is_terminal(), "reconciled session is terminal");
+    assert_eq!(
+        row.metadata.unwrap()["browserReconciled"],
+        serde_json::json!("true")
+    );
+    // Plain agent sessions (no launch marker) are untouched: run the
+    // reconcile again and the count stays at zero.
+    assert_eq!(api_server::v4b::reconcile_orphaned_browsers(&env.db), 0);
+}
+
+#[tokio::test]
+async fn browser_sessions_without_chromium_report_honest_nulls() {
+    let env = env(); // no chromium_path, empty cache root
+    let created = assert_v4(
+        &openapi(),
+        &env.app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+        Some("BrowserSessionView"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(created["status"], "active");
+    assert_eq!(
+        created["cdpUrl"],
+        Value::Null,
+        "honest null without a runtime"
+    );
+    assert_eq!(created["metadata"]["browserLaunched"], "false");
 }
 
 #[tokio::test]
