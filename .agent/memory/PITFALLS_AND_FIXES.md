@@ -297,3 +297,13 @@
    probe (binary presence is not enough); python `-c` takes ONE argument
    (probe scripts must be a single string); Workspace deps must be added
    to `[workspace.dependencies]` before crates can inherit them.
+
+10. **M3-01 CI lessons** (fixed in 63f77e7/6982c8f): (a) crash-dump files
+   named `core` from chromium/unshare test runs get staged by `git add -A`
+   and exceed GitHub's 100MB limit — `core`/`core.*` are now gitignored;
+   check `git status` for stray dumps before any push. (b) CI runners are
+   **ubuntu-24.04** where `apparmor_restrict_unprivileged_userns=1` is
+   REAL: sandbox tests must branch on host facts (root / restricted-userns
+   / unrestricted) instead of assuming this sandbox's profile. (c) Shared
+   MCP router + parallel tests = MRTR returns another test's run — assert
+   membership, not equality.

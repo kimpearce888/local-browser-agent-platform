@@ -3,7 +3,7 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-06 (Session 26 — M3-01 Split Sandbox DONE (ADR-033): policy-security/sandbox.rs — Restricted(default)/TrustedHost(explicit, strict parse), chromium native-sandbox intact under Restricted with honest root 502 refusal + userns detection (procfs + REAL unshare probe), REPL plan audited (HOME pinned to workspace, denylist double-removed, ForbiddenSet refuses profile-dir/$HOME/keyring refs) with Bubblewrap/UsernsMount(live-verified: host /tmp invisible)/EnvHardened tiers; wired ControlPlaneConfig.sandbox_mode + v4b::launch_options; 18 policy tests + v4_compat refusal e2e; next M3-02
+- **Last Updated (UTC):** 2026-12-06 (Session 27 — M3-01 DONE + CI GREEN on 6982c8f: Split Sandbox (ADR-033) — Restricted/TrustedHost, chromium native-sandbox policy w/ honest root+apparmor refusals (CI ubuntu-24.04 proved the restricted path live), audited REPL plan (3 tiers, UsernsMount live-verified), ControlPlaneConfig.sandbox_mode + v4b wiring; 3 CI lessons fixed (428MB core dump staged by add -A -> gitignored; host-facts branching in e2e; MRTR membership not equality); battery fmt/clippy0/RUST 280/pytest 96/strict PASS; next M3-02
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 3 — Split-Sandbox Security, Vaults, Workflows & Multi-Agent Teams
 - **Next Atomic Task:** read `.agent/state/TODO.md` M3 list — **M3-02+** per TODO order (vaults / split-plane egress proxy engine in policy-security, LBAP netd, workflow DAG per M3-06 layout).
