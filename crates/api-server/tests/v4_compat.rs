@@ -157,6 +157,7 @@ fn env() -> TestEnv {
         uv: None,
         lm_studio_url: "http://127.0.0.1:9".to_string(),
         ollama_url: "http://127.0.0.1:9".to_string(),
+        browser_session_timeout_secs: 3_600,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1239,6 +1240,288 @@ fn find_test_chromium() -> Option<std::path::PathBuf> {
     best.map(|(_, exe)| exe)
 }
 
+/// Locate a real chromium (env override, then the playwright cache).
+/// `None` skips the M2-06 live tests honestly.
+fn find_test_chromium_m2_06() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("LBAP_TEST_CHROMIUM") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    let cache = std::path::PathBuf::from(home).join(".cache/ms-playwright");
+    let mut best: Option<(u64, std::path::PathBuf)> = None;
+    let entries = std::fs::read_dir(&cache).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(version) = name
+            .strip_prefix("chromium-")
+            .and_then(|v| v.split('-').next())
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        for rel in ["chrome-linux64/chrome", "chrome-linux/chrome"] {
+            let exe = entry.path().join(rel);
+            if exe.is_file() && best.as_ref().is_none_or(|(v, _)| version > *v) {
+                best = Some((version, exe));
+            }
+        }
+    }
+    best.map(|(_, exe)| exe)
+}
+
+fn m2_06_config(
+    dir: &tempfile::TempDir,
+    executable: Option<std::path::PathBuf>,
+    timeout_secs: u64,
+) -> api_server::queries::ControlPlaneConfig {
+    api_server::queries::ControlPlaneConfig {
+        data_root: dir.path().to_path_buf(),
+        browsers_cache_root: dir.path().join("browsers-cache"),
+        chromium_path: executable,
+        worker_dir: None,
+        uv: None,
+        lm_studio_url: "http://127.0.0.1:9".to_string(),
+        ollama_url: "http://127.0.0.1:9".to_string(),
+        browser_session_timeout_secs: timeout_secs,
+    }
+}
+
+/// Serve the FULL control-plane router on an ephemeral port and return
+/// its base URL (the per-session viewer needs real HTTP + WS).
+async fn serve_full_router(state: Arc<api_server::queries::ControlPlaneState>) -> String {
+    let viewer =
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        });
+    let router = api_server::queries::build_router(state, viewer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("serve");
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn live_url_serves_the_real_screencast_for_the_session() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping M2-06 live viewer test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = m2_06_config(&dir, Some(executable), 3_600);
+    let state = Arc::new(api_server::queries::ControlPlaneState {
+        db: Arc::new(Db::open_in_memory().expect("db")),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    storage::migrations::apply(&state.db).expect("migrations");
+    let base = serve_full_router(Arc::clone(&state)).await;
+    let client = reqwest::Client::new();
+
+    // Create a REAL browser session.
+    let created: serde_json::Value = client
+        .post(format!("{base}/api/v4/browsers"))
+        .header("content-type", "application/json")
+        .body(serde_json::json!({}).to_string())
+        .send()
+        .await
+        .expect("create")
+        .text()
+        .await
+        .map(|t| serde_json::from_str(&t).expect("create json"))
+        .expect("create body");
+    let id = created["id"].as_str().expect("id").to_string();
+    assert!(
+        created["cdpUrl"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("ws://127.0.0.1:"),
+        "real browser-wide DevTools WS URL, got {created}"
+    );
+    let live_url = created["liveUrl"]
+        .as_str()
+        .expect("real liveUrl")
+        .to_string();
+    assert!(
+        live_url.ends_with(&format!("/api/v1/viewer/{id}/live")),
+        "liveUrl must point at the per-session page, got {live_url}"
+    );
+
+    // The page exists, is HTML, references its session and the stream.
+    let page = client
+        .get(&live_url)
+        .send()
+        .await
+        .expect("page")
+        .text()
+        .await
+        .expect("page text");
+    assert!(page.contains("<canvas"), "viewer page draws frames");
+    assert!(page.contains("/stream"), "viewer page consumes the WS");
+
+    // The WS streams a lease snapshot and REAL screencast frames.
+    let ws_url = live_url
+        .replacen("http://", "ws://", 1)
+        .trim_end_matches("/live")
+        .to_string()
+        + "/stream";
+    let (ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("ws connect");
+    use futures_util::StreamExt;
+    let (mut sink, mut stream) = ws.split();
+    let mut saw_lease = false;
+    let mut saw_frame = false;
+    for _ in 0..40 {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(15), stream.next())
+            .await
+            .expect("ws message within 15s")
+            .expect("stream open")
+            .expect("message ok");
+        let text = msg.to_text().expect("text message").to_string();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            match v["kind"].as_str() {
+                Some("lease") => saw_lease = true,
+                Some("frame") => {
+                    assert!(
+                        v["data_base64"].as_str().expect("frame payload").len() > 100,
+                        "frame carries real JPEG payload"
+                    );
+                    saw_frame = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if saw_frame {
+            break;
+        }
+    }
+    assert!(saw_lease, "stream opens with a lease snapshot");
+    assert!(saw_frame, "screencast frames flow for THIS session");
+    use futures_util::SinkExt;
+    let _ = sink
+        .send(tokio_tungstenite::tungstenite::Message::Close(None))
+        .await;
+
+    // Stop: the tree is reaped and the viewer is gone honestly (404).
+    let stopped: serde_json::Value = client
+        .patch(format!("{base}/api/v4/browsers/{id}"))
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"action": "stop"}).to_string())
+        .send()
+        .await
+        .expect("stop")
+        .text()
+        .await
+        .map(|t| serde_json::from_str(&t).expect("stop json"))
+        .expect("stop body");
+    assert_eq!(stopped["status"], "stopped");
+    let gone = client.get(&live_url).send().await.expect("page after stop");
+    assert_eq!(gone.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn timeout_reaper_reaps_expired_trees_and_marks_them_durably() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping M2-06 reaper test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    // timeout 0 => every live tree is already past its deadline.
+    let config = m2_06_config(&dir, Some(executable.clone()), 0);
+    let state = Arc::new(api_server::queries::ControlPlaneState {
+        db: Arc::new(Db::open_in_memory().expect("db")),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    storage::migrations::apply(&state.db).expect("migrations");
+    // Create a REAL tree through the handler path (oneshot is enough).
+    let app = api_server::v4::router().with_state(Arc::clone(&state));
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let id = core_domain::LbapId::parse(body["id"].as_str().unwrap()).unwrap();
+    let pid: u64 = body["metadata"]["browserPid"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // One reaper pass: the tree (timeout 0 -> already expired) is reaped,
+    // marked durably, and the process is really gone.
+    assert_eq!(api_server::v4b::reap_expired_browsers(&state).await, 1);
+    let row = storage::SessionStore::get(&state.db, id).unwrap().unwrap();
+    assert!(row.status.is_terminal(), "expired tree is terminal");
+    let meta = row.metadata.unwrap();
+    assert_eq!(meta["browserTimedOut"], "true", "reaper marks the reason");
+    assert_eq!(meta["browserStoppedCleanly"], "true", "clean reap");
+    assert!(
+        !std::path::Path::new("/proc").join(pid.to_string()).exists(),
+        "chromium pid {pid} must not survive the reaper"
+    );
+    // Idempotent: a second pass reaps nothing (registry is empty).
+    assert_eq!(api_server::v4b::reap_expired_browsers(&state).await, 0);
+}
+
+#[tokio::test]
+async fn reaper_leaves_young_trees_and_plain_sessions_alone() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping M2-06 reaper-skip test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = m2_06_config(&dir, Some(executable), 3_600);
+    let state = Arc::new(api_server::queries::ControlPlaneState {
+        db: Arc::new(Db::open_in_memory().expect("db")),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    storage::migrations::apply(&state.db).expect("migrations");
+    // Create a REAL tree through the handler path (oneshot is enough).
+    let app = api_server::v4::router().with_state(Arc::clone(&state));
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let id = core_domain::LbapId::parse(body["id"].as_str().unwrap()).unwrap();
+    // A just-created tree is far inside its timeout: nothing reaped.
+    assert_eq!(api_server::v4b::reap_expired_browsers(&state).await, 0);
+    let row = storage::SessionStore::get(&state.db, id).unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "young tree survives");
+    // The process is still alive — the reaper did not touch it.
+    let pid: u64 = row.metadata.unwrap()["browserPid"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        std::path::Path::new("/proc").join(pid.to_string()).exists(),
+        "chromium pid {pid} must survive a no-op reap pass"
+    );
+    // Clean up the tree for the sandbox.
+    api_server::v4b::reap_expired_browsers(&state).await;
+}
+
 #[tokio::test]
 async fn browser_sessions_launch_real_chromium_and_stop_durably() {
     let Some(executable) = find_test_chromium() else {
@@ -1256,6 +1539,7 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         uv: None,
         lm_studio_url: "http://127.0.0.1:9".to_string(),
         ollama_url: "http://127.0.0.1:9".to_string(),
+        browser_session_timeout_secs: 3_600,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1283,6 +1567,10 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         "cdpUrl must be a real browser-wide DevTools WS URL, got {cdp}"
     );
     assert_eq!(created["status"], "active");
+    assert!(
+        created["liveUrl"].as_str().unwrap_or("").ends_with("/live"),
+        "M2-06: liveUrl points at the per-session viewer page, got {created}"
+    );
     // timeoutAt is a real deadline (started + 1h), not a copy of startedAt.
     assert_ne!(created["timeoutAt"], created["startedAt"]);
 
@@ -1402,6 +1690,11 @@ async fn browser_sessions_without_chromium_report_honest_nulls() {
     assert_eq!(created["status"], "active");
     assert_eq!(
         created["cdpUrl"],
+        Value::Null,
+        "honest null without a runtime"
+    );
+    assert_eq!(
+        created["liveUrl"],
         Value::Null,
         "honest null without a runtime"
     );

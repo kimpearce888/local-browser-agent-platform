@@ -31,6 +31,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
 
 [features]
 attach_debug = []

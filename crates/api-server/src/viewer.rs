@@ -76,7 +76,7 @@ async fn viewer_ws(
     ws.on_upgrade(move |socket| run_viewer(socket, state, session))
 }
 
-async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session: String) {
+pub async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session: String) {
     let mut frames = state.frames.subscribe();
     // Initial lease snapshot so late joiners know who controls.
     let (controller, viewport_locked) = {

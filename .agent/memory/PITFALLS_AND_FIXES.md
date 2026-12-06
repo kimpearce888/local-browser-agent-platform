@@ -149,3 +149,27 @@
 6. **Move lease into the closure**: stop destructures LiveBrowser; a
    partial move + borrow of the same struct will not compile — take the
    handle out first, then lock the lease via reference.
+
+
+## 2026-12-06 — M2-06 lessons (ADR-027)
+
+1. **serde_json::Value has no contains_key** — use get(key).is_none() or
+   as_object_mut() + insert when merging flat metadata maps.
+2. **Destructure-then-move, never ref-while-moving**: stop_live_tree
+   needed `let lb = live?; let LiveBrowser { handle: mut h, lease, viewer, .. } = lb;`
+   — a `ref` borrow alongside a moved field fails E0382, and
+   destructuring `live?` directly borrows a dropped temporary (E0716).
+3. **Workspace reqwest has NO json feature** (blocking+rustls only):
+   tests use .header("content-type", ...) + .body(to_string()) and
+   .text().await + serde_json::from_str.
+4. **Route conflicts panic at startup**: axum Router::merge rejects
+   duplicate paths — per-session viewer lives at {session}/live and
+   {session}/stream so the M1-11 detached trunk keeps /api/v1/viewer/{session}.
+5. **Reaper testability**: config.browser_session_timeout_secs=0 makes
+   every live tree instantly expired — tests call reap_expired_browsers
+   directly instead of sleeping; the real loop only exists inside the
+   serve runtime (Handle::try_current guard).
+6. **Real WS tests**: spawn axum::serve on 127.0.0.1:0 with
+   queries::build_router, connect via tokio-tungstenite, assert the lease
+   snapshot AND a frame with payload > 100 bytes — schema-shaped stubs
+   would not catch a dead multiplexer.

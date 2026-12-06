@@ -11,21 +11,26 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::multipart::Multipart;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::Json;
 use serde_json::{json, Value};
 
+use browser_runtime::cdp::multiplexer::ScreencastConfig;
 use browser_runtime::chromium::ChromiumInstaller;
+use browser_runtime::input_dispatch::Viewport;
 use browser_runtime::supervisor::{BrowserHandle, ChromiumSupervisor, LaunchOptions};
 use core_domain::{FileProvenance, LbapId, ProfileLease, SessionState};
 use storage::{
     ExtensionStore, FeedbackStore, NetworkPolicyStore, ProfileStore, SessionStore, WorkspaceStore,
 };
 
+use crate::attach::{self, AttachedSession};
 use crate::queries::ControlPlaneState;
 use crate::v4::{err, not_found, ok, parse_id, project_id, ApiResult};
+use crate::viewer::ViewerState;
 use storage::ChromeKind;
 
 // ------------------------------------------------- browser runtime (M2-05)
@@ -44,6 +49,13 @@ pub struct LiveBrowser {
     /// Browser-wide DevTools WS URL (`ws://127.0.0.1:{port}{ws_path}`) —
     /// exactly what `ChromiumSupervisor` read from DevToolsActivePort.
     pub cdp_url: String,
+    /// M2-06 (ADR-027): this session's own screencast pump, when the
+    /// viewer attach succeeded. Detached gracefully before the tree is
+    /// reaped; dropped with it otherwise.
+    pub viewer: Option<AttachedSession>,
+    pub viewer_state: Option<Arc<ViewerState>>,
+    /// HTML page URL for the live viewer (what `liveUrl` reports).
+    pub live_url: Option<String>,
 }
 
 /// Facade-owned browser runtime: the process supervisor plus the registry
@@ -161,6 +173,99 @@ pub fn reconcile_orphaned_browsers(db: &storage::Db) -> usize {
         }
     }
     count
+}
+
+/// Shared stop primitive (ADR-027): remove the tree from the registry,
+/// detach the live viewer gracefully, reap the whole process group and
+/// release the profile lease. Returns the flat exit-status note for the
+/// durable metadata, or `None` when no live tree exists (idempotent).
+async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Value> {
+    let live = state
+        .browser_rt
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&id);
+    let lb = live?;
+    let LiveBrowser {
+        handle: mut lb_handle,
+        lease: lb_lease,
+        viewer,
+        ..
+    } = lb;
+    if let Some(viewer) = viewer {
+        // A screencast cannot outlive its browser; detach first so the
+        // multiplexer stops cleanly instead of erroring on a dead socket.
+        let _ = viewer.detach().await;
+    }
+    let supervisor = Arc::clone(&state.browser_rt.supervisor);
+    let opts = launch_options();
+    let stopped = tokio::task::spawn_blocking(move || {
+        let mut lease = lock_lease(&lb_lease);
+        supervisor.stop(&mut lb_handle, &mut lease, id, &opts)
+    })
+    .await;
+    Some(match stopped {
+        Ok(Ok(status)) => json!({
+            "browserStoppedCleanly": if status.success() { "true" } else { "false" },
+            "browserStopExitCode": status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".into()),
+        }),
+        Ok(Err(e)) => json!({"browserStopError": e.to_string()}),
+        Err(e) => json!({"browserStopError": format!("stop task panicked: {e}")}),
+    })
+}
+
+/// ADR-027 timeout reaper: reap every live tree whose durable session is
+/// older than `config.browser_session_timeout_secs`, transition it to the
+/// terminal state and record `browserTimedOut=true`. Returns the number
+/// of trees reaped. The background loop in the server bootstrap calls
+/// this; tests call it directly.
+pub async fn reap_expired_browsers(state: &Arc<ControlPlaneState>) -> usize {
+    let ids: Vec<LbapId> = state
+        .browser_rt
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect();
+    let timeout_secs = state.config.browser_session_timeout_secs;
+    let mut reaped = 0;
+    for id in ids {
+        let Some(s) = SessionStore::get(&state.db, id).ok().flatten() else {
+            continue;
+        };
+        let expired = chrono::DateTime::parse_from_rfc3339(&s.created_at)
+            .map(|t| {
+                (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds()
+                    >= timeout_secs as i64
+            })
+            .unwrap_or(false);
+        if !expired {
+            continue;
+        }
+        if let Some(mut note) = stop_live_tree(state, id).await {
+            note["browserTimedOut"] = json!("true");
+            let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
+            for (key, value) in note.as_object().expect("flat reaper note") {
+                metadata[key.clone()] = value.clone();
+            }
+            let patch = storage::SessionPatch {
+                title: None,
+                task: None,
+                metadata: Some(metadata),
+                cost_cap_usd: None,
+                clear_cost_cap: false,
+            };
+            let _ = SessionStore::update(&state.db, id, &patch);
+            let _ = SessionStore::transition(&state.db, id, SessionState::Cancelled);
+            reaped += 1;
+        }
+    }
+    reaped
 }
 
 fn launch_options() -> LaunchOptions {
@@ -753,19 +858,25 @@ fn browser_status(s: &storage::SessionRow) -> &'static str {
     }
 }
 
-fn browser_session_view(s: &storage::SessionRow, cdp_url: Option<&str>) -> Value {
+fn browser_session_view(
+    s: &storage::SessionRow,
+    cdp_url: Option<&str>,
+    live_url: Option<&str>,
+    timeout_secs: u64,
+) -> Value {
     let metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
     let started_at = s.created_at.clone();
-    // timeoutAt is a real deadline: started + BROWSER_SESSION_TIMEOUT_SECS
-    // (ADR-026). Parsing the durable timestamp is defensive — an
-    // unexpected clock format falls back to startedAt rather than lying.
+    // timeoutAt is a real deadline: started + the configured session
+    // timeout (ADR-026/027; reaper enforces it). Parsing the durable
+    // timestamp is defensive — an unexpected clock format falls back to
+    // startedAt rather than lying.
     let timeout_at = chrono::DateTime::parse_from_rfc3339(&started_at)
-        .map(|t| (t + chrono::Duration::seconds(BROWSER_SESSION_TIMEOUT_SECS as i64)).to_rfc3339())
+        .map(|t| (t + chrono::Duration::seconds(timeout_secs as i64)).to_rfc3339())
         .unwrap_or_else(|_| started_at.clone());
     json!({
         "id": s.id.to_string(),
         "status": browser_status(s),
-        "liveUrl": Value::Null,
+        "liveUrl": live_url.map(Value::from).unwrap_or(Value::Null),
         "cdpUrl": cdp_url.map(Value::from).unwrap_or(Value::Null),
         "timeoutAt": timeout_at,
         "startedAt": started_at,
@@ -783,6 +894,7 @@ fn browser_session_view(s: &storage::SessionRow, cdp_url: Option<&str>) -> Value
 
 pub async fn create_browser_session(
     State(state): State<Arc<ControlPlaneState>>,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> ApiResult {
     let Json(body) = body.unwrap_or(Json(json!({})));
@@ -796,78 +908,144 @@ pub async fn create_browser_session(
     // URL. Without an executable the session is still created, with
     // cdpUrl honestly null (the SDK gate's environment).
     let mut browser_meta = json!({"browserLaunched": "false"});
-    let cdp_url: Option<String> = match state.browser_rt.executable.clone() {
-        None => None,
-        Some(executable) => {
-            let session_id = s.id;
-            let profile_id = LbapId::generate();
-            let lease = Arc::new(Mutex::new(ProfileLease::new(profile_id)));
-            lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .acquire(session_id)
-                .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
-            let supervisor = Arc::clone(&state.browser_rt.supervisor);
-            let opts = launch_options();
-            let lease_for_launch = Arc::clone(&lease);
-            let launched = tokio::task::spawn_blocking(move || {
-                let guard = lease_for_launch
+    let (cdp_url, live_url): (Option<String>, Option<String>) =
+        match state.browser_rt.executable.clone() {
+            None => (None, None),
+            Some(executable) => {
+                let session_id = s.id;
+                let profile_id = LbapId::generate();
+                let lease = Arc::new(Mutex::new(ProfileLease::new(profile_id)));
+                lease
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                supervisor.launch(&guard, session_id, &executable, &opts)
-            })
-            .await;
-            match launched {
-                Ok(Ok(handle)) => {
-                    let cdp = match (&handle.cdp_port, &handle.ws_path) {
-                        (Some(port), Some(ws_path)) => {
-                            format!("ws://127.0.0.1:{port}{ws_path}")
-                        }
-                        _ => {
-                            let what = "DevToolsActivePort missing after launch";
-                            mark_launch_failed(&state.db, s.id, what);
-                            return Err(launch_failure(s.id, what));
-                        }
-                    };
-                    browser_meta = json!({
-                        "browserLaunched": "true",
-                        "browserPid": handle.pid.to_string(),
-                        "browserProfileId": profile_id.to_string(),
-                        "browserHeadless": "true",
-                        "browserCdpPort": handle
-                            .cdp_port
-                            .map(|p| p.to_string())
-                            .unwrap_or_default(),
-                    });
-                    let live_url = cdp.clone();
-                    state
-                        .browser_rt
-                        .live
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .acquire(session_id)
+                    .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
+                let supervisor = Arc::clone(&state.browser_rt.supervisor);
+                let opts = launch_options();
+                let lease_for_launch = Arc::clone(&lease);
+                let launched = tokio::task::spawn_blocking(move || {
+                    let guard = lease_for_launch
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(
-                            s.id,
-                            LiveBrowser {
-                                handle,
-                                lease,
-                                profile_id,
-                                cdp_url: live_url,
-                            },
-                        );
-                    Some(cdp)
-                }
-                Ok(Err(e)) => {
-                    mark_launch_failed(&state.db, s.id, &e.to_string());
-                    return Err(launch_failure(s.id, &e.to_string()));
-                }
-                Err(e) => {
-                    let what = format!("launch task panicked: {e}");
-                    mark_launch_failed(&state.db, s.id, &what);
-                    return Err(launch_failure(s.id, &what));
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    supervisor.launch(&guard, session_id, &executable, &opts)
+                })
+                .await;
+                match launched {
+                    Ok(Ok(handle)) => {
+                        let cdp = match (&handle.cdp_port, &handle.ws_path) {
+                            (Some(port), Some(ws_path)) => {
+                                format!("ws://127.0.0.1:{port}{ws_path}")
+                            }
+                            _ => {
+                                let what = "DevToolsActivePort missing after launch";
+                                mark_launch_failed(&state.db, s.id, what);
+                                return Err(launch_failure(s.id, what));
+                            }
+                        };
+                        // M2-06 (ADR-027): attach THIS session's live viewer —
+                        // page-level socket (CfT 140+ lesson, ADR-021), own
+                        // screencast multiplexer, frames pumped into a
+                        // per-session ViewerState. Failure is honest: the
+                        // browser still runs, liveUrl stays null.
+                        let viewer_attach: Result<(AttachedSession, Arc<ViewerState>), String> =
+                            match handle.cdp_port {
+                                Some(port) => {
+                                    let discovered = tokio::task::spawn_blocking(move || {
+                                        browser_runtime::chromium::discover_page_ws_url(port)
+                                    })
+                                    .await;
+                                    match discovered {
+                                        Ok(Ok(page_ws)) => {
+                                            let vs = attach::detached_viewer_state(Viewport {
+                                                width: 1280,
+                                                height: 720,
+                                            });
+                                            match attach::attach(
+                                                &vs,
+                                                &page_ws,
+                                                ScreencastConfig::default(),
+                                            )
+                                            .await
+                                            {
+                                                Ok(attached) => Ok((attached, vs)),
+                                                Err(e) => Err(e.to_string()),
+                                            }
+                                        }
+                                        Ok(Err(e)) => Err(e.to_string()),
+                                        Err(e) => Err(format!("page discovery task panicked: {e}")),
+                                    }
+                                }
+                                None => Err("no cdp port for viewer attach".into()),
+                            };
+                        let (viewer, viewer_state, live_url, viewer_meta) = match viewer_attach {
+                            Ok((attached, vs)) => {
+                                let host = headers
+                                    .get(axum::http::header::HOST)
+                                    .and_then(|h| h.to_str().ok())
+                                    .unwrap_or("127.0.0.1")
+                                    .to_string();
+                                (
+                                    Some(attached),
+                                    Some(vs),
+                                    Some(format!("http://{host}/api/v1/viewer/{}/live", s.id)),
+                                    json!({"browserLiveViewer": "true"}),
+                                )
+                            }
+                            Err(what) => (
+                                None,
+                                None,
+                                None,
+                                json!({"browserLiveViewer": "false", "browserViewerError": what}),
+                            ),
+                        };
+                        browser_meta = json!({
+                            "browserLaunched": "true",
+                            "browserPid": handle.pid.to_string(),
+                            "browserProfileId": profile_id.to_string(),
+                            "browserHeadless": "true",
+                            "browserCdpPort": handle
+                                .cdp_port
+                                .map(|p| p.to_string())
+                                .unwrap_or_default(),
+                        });
+                        if let (Some(base), Some(extra)) =
+                            (browser_meta.as_object_mut(), viewer_meta.as_object())
+                        {
+                            for (k, v) in extra {
+                                base.insert(k.clone(), v.clone());
+                            }
+                        }
+                        state
+                            .browser_rt
+                            .live
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(
+                                s.id,
+                                LiveBrowser {
+                                    handle,
+                                    lease,
+                                    profile_id,
+                                    cdp_url: cdp.clone(),
+                                    viewer,
+                                    viewer_state,
+                                    live_url: live_url.clone(),
+                                },
+                            );
+                        (Some(cdp), live_url)
+                    }
+                    Ok(Err(e)) => {
+                        mark_launch_failed(&state.db, s.id, &e.to_string());
+                        return Err(launch_failure(s.id, &e.to_string()));
+                    }
+                    Err(e) => {
+                        let what = format!("launch task panicked: {e}");
+                        mark_launch_failed(&state.db, s.id, &what);
+                        return Err(launch_failure(s.id, &what));
+                    }
                 }
             }
-        }
-    };
+        };
     for (key, value) in browser_meta.as_object().expect("flat browser meta") {
         metadata[key.clone()] = value.clone();
     }
@@ -882,7 +1060,12 @@ pub async fn create_browser_session(
     let s = SessionStore::get(&state.db, s.id)
         .map_err(err)?
         .ok_or_else(|| not_found("browser session"))?;
-    ok(browser_session_view(&s, cdp_url.as_deref()))
+    ok(browser_session_view(
+        &s,
+        cdp_url.as_deref(),
+        live_url.as_deref(),
+        state.config.browser_session_timeout_secs,
+    ))
 }
 
 /// Record an honest launch failure on the durable session row, then
@@ -922,11 +1105,11 @@ pub async fn list_browser_sessions(
     let total = sessions.len();
     let start = (((page - 1) as usize) * limit.max(1) as usize).min(total);
     let end = (start + limit.max(1) as usize).min(total);
-    // List views report cdpUrl honestly null: URLs of live trees are a
-    // per-session lookup, not a list concern (ADR-026).
+    // List views report cdpUrl/liveUrl honestly null: URLs of live
+    // trees are a per-session lookup, not a list concern (ADR-026/027).
     let items: Vec<Value> = sessions[start..end]
         .iter()
-        .map(|s| browser_session_view(s, None))
+        .map(|s| browser_session_view(s, None, None, state.config.browser_session_timeout_secs))
         .collect();
     ok(json!({
         "items": items,
@@ -943,14 +1126,20 @@ pub async fn get_browser_session(
     let id = parse_id(&session_id)?;
     match SessionStore::get(&state.db, id).map_err(err)? {
         Some(s) => {
-            let cdp_url = state
+            let live = state
                 .browser_rt
                 .live
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&id)
-                .map(|lb| lb.cdp_url.clone());
-            ok(browser_session_view(&s, cdp_url.as_deref()))
+                .map(|lb| (lb.cdp_url.clone(), lb.live_url.clone()));
+            let (cdp_url, live_url) = live.map_or((None, None), |(c, l)| (Some(c), l));
+            ok(browser_session_view(
+                &s,
+                cdp_url.as_deref(),
+                live_url.as_deref(),
+                state.config.browser_session_timeout_secs,
+            ))
         }
         None => Err(not_found("browser session")),
     }
@@ -980,47 +1169,15 @@ pub async fn update_browser_session(
         // cancelled -> cancelled transition.
         if let Some(current) = SessionStore::get(&state.db, id).map_err(err)? {
             if current.status.is_terminal() {
-                return ok(browser_session_view(&current, None));
+                return ok(browser_session_view(
+                    &current,
+                    None,
+                    None,
+                    state.config.browser_session_timeout_secs,
+                ));
             }
         }
-        let live = state
-            .browser_rt
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
-        if let Some(lb) = live {
-            let supervisor = Arc::clone(&state.browser_rt.supervisor);
-            let opts = launch_options();
-            let stopped = tokio::task::spawn_blocking(move || {
-                let LiveBrowser {
-                    handle: mut lb_handle,
-                    lease: ref lb_lease_ref,
-                    ..
-                } = lb;
-                let mut lease = lock_lease(lb_lease_ref);
-                supervisor.stop(&mut lb_handle, &mut lease, id, &opts)
-            })
-            .await;
-            match stopped {
-                Ok(Ok(status)) => {
-                    exit_note = Some(json!({
-                        "browserStoppedCleanly": if status.success() { "true" } else { "false" },
-                        "browserStopExitCode": status
-                            .code()
-                            .map(|c| c.to_string())
-                            .unwrap_or_else(|| "signal".into()),
-                    }));
-                }
-                Ok(Err(e)) => {
-                    exit_note = Some(json!({"browserStopError": e.to_string()}));
-                }
-                Err(e) => {
-                    exit_note =
-                        Some(json!({"browserStopError": format!("stop task panicked: {e}")}));
-                }
-            }
-        }
+        exit_note = stop_live_tree(&state, id).await;
     }
     let s = SessionStore::transition(&state.db, id, next).map_err(err)?;
     if let Some(note) = exit_note {
@@ -1036,9 +1193,19 @@ pub async fn update_browser_session(
             clear_cost_cap: false,
         };
         let s = SessionStore::update(&state.db, id, &patch).map_err(err)?;
-        return ok(browser_session_view(&s, None));
+        return ok(browser_session_view(
+            &s,
+            None,
+            None,
+            state.config.browser_session_timeout_secs,
+        ));
     }
-    ok(browser_session_view(&s, None))
+    ok(browser_session_view(
+        &s,
+        None,
+        None,
+        state.config.browser_session_timeout_secs,
+    ))
 }
 
 // DELETE /api/v4/browsers/{id} intentionally absent: the vendored v4
@@ -1689,4 +1856,129 @@ pub async fn submit_feedback(
         "createdAt": f.created_at,
         "received": true,
     }))
+}
+
+// ------------------------------------------------- per-session live viewer (M2-06)
+
+/// `GET /api/v1/viewer/{session}/live` — an HTML page that plays THIS
+/// session's screencast over `./stream`. 404 honestly when no viewer is
+/// attached (no runtime, attach failure, or stopped tree).
+pub async fn viewer_live_page(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(session): AxumPath<String>,
+) -> impl IntoResponse {
+    let attached = LbapId::parse(&session)
+        .ok()
+        .and_then(|id| {
+            state
+                .browser_rt
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&id)
+                .map(|lb| lb.viewer_state.is_some())
+        })
+        .unwrap_or(false);
+    if attached {
+        axum::response::Html(viewer_page_html(&session)).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": format!("no live viewer attached for session {session}")})),
+        )
+            .into_response()
+    }
+}
+
+/// `GET /api/v1/viewer/{session}/stream` — the WebSocket a live page
+/// consumes: lease snapshot + screencast frames for THIS session's
+/// multiplexer (reuses the M1-11 `run_viewer` loop).
+pub async fn viewer_session_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(session): AxumPath<String>,
+) -> impl IntoResponse {
+    let viewer_state = LbapId::parse(&session).ok().and_then(|id| {
+        state
+            .browser_rt
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .and_then(|lb| lb.viewer_state.clone())
+    });
+    match viewer_state {
+        Some(vs) => ws.on_upgrade(move |socket| crate::viewer::run_viewer(socket, vs, session)),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": format!("no live viewer attached for session {session}")})),
+        )
+            .into_response(),
+    }
+}
+
+/// Self-contained live viewer page (ADR-027): no external assets, draws
+/// the base64 JPEG screencast frames on a canvas, shows the controller
+/// lease, reconnects honestly after the stream ends.
+fn viewer_page_html(session: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LBAP live viewer — {session}</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  body {{ margin: 0; background: #101014; color: #e8e8ee;
+         font: 16px/1.5 system-ui, sans-serif; display: flex;
+         flex-direction: column; align-items: center; min-height: 100vh; }}
+  header {{ width: 100%%; max-width: 1280px; padding: 12px 16px;
+            display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }}
+  h1 {{ font-size: clamp(1rem, 2.5vw, 1.4rem); margin: 0; }}
+  #status {{ font-size: clamp(0.75rem, 2vw, 0.9rem); color: #9a9aa8; }}
+  canvas {{ background: #000; border: 1px solid #2a2a34; border-radius: 8px;
+            width: min(96vw, 1280px); height: auto; }}
+</style>
+</head>
+<body>
+<header><h1>LBAP live viewer</h1><span id="status">connecting…</span></header>
+<canvas id="screen" width="1280" height="720"></canvas>
+<script>
+const sessionId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
+const status = document.getElementById('status');
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+let ws;
+function connect() {{
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/api/v1/viewer/' + encodeURIComponent(sessionId) + '/stream');
+  ws.onopen = () => {{ status.textContent = 'streaming'; }};
+  ws.onmessage = (ev) => {{
+    const msg = JSON.parse(ev.data);
+    if (msg.kind === 'frame') {{
+      const img = new Image();
+      img.onload = () => {{
+        canvas.width = img.width || canvas.width;
+        canvas.height = img.height || canvas.height;
+        ctx.drawImage(img, 0, 0);
+      }};
+      img.src = 'data:image/jpeg;base64,' + msg.data_base64;
+    }} else if (msg.kind === 'lease') {{
+      status.textContent = 'streaming — controller: ' + (msg.controller || 'n/a');
+    }}
+  }};
+  ws.onclose = () => {{
+    status.textContent = 'disconnected — retrying in 3s';
+    setTimeout(connect, 3000);
+  }};
+  ws.onerror = () => ws.close();
+}}
+connect();
+</script>
+</body>
+</html>
+"#,
+        session = session
+    )
 }

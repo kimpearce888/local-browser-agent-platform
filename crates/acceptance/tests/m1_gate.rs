@@ -507,6 +507,7 @@ async fn m1_milestone_acceptance_gate() {
         uv: Some(which_uv()),
         lm_studio_url: "http://127.0.0.1:9".into(),
         ollama_url: "http://127.0.0.1:9".into(),
+        browser_session_timeout_secs: 3_600,
     };
     let cp_state = Arc::new(ControlPlaneState {
         db: Arc::clone(&db),

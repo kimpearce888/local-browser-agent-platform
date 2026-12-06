@@ -54,6 +54,9 @@ pub struct ControlPlaneConfig {
     pub uv: Option<PathBuf>,
     pub lm_studio_url: String,
     pub ollama_url: String,
+    /// ADR-027: a browser session tree older than this is reaped by the
+    /// background loop (timeoutAt is reported as started + this value).
+    pub browser_session_timeout_secs: u64,
 }
 
 impl ControlPlaneConfig {
@@ -85,6 +88,10 @@ impl ControlPlaneConfig {
                 .unwrap_or_else(|_| "http://127.0.0.1:1234".to_string()),
             ollama_url: std::env::var("LBAP_OLLAMA_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string()),
+            browser_session_timeout_secs: std::env::var("LBAP_BROWSER_SESSION_TIMEOUT_SECS")
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(3_600),
         }
     }
 }
@@ -113,7 +120,19 @@ pub fn build_router(
         .route("/api/v1/runs/{id}", get(run_detail))
         .route("/api/v1/runs/{id}/events", get(run_events))
         .route("/api/v1/models", get(models))
-        .route("/api/v1/agents", get(agents));
+        .route("/api/v1/agents", get(agents))
+        // M2-06 (ADR-027): per-session live viewer — an HTML page that
+        // plays the session's screencast, and the WS it consumes. Paths
+        // are distinct from the M1-11 detached trunk route
+        // (/api/v1/viewer/{session}) so both coexist.
+        .route(
+            "/api/v1/viewer/{session}/live",
+            get(crate::v4b::viewer_live_page),
+        )
+        .route(
+            "/api/v1/viewer/{session}/stream",
+            get(crate::v4b::viewer_session_ws),
+        );
     // viewer::build_router already carries the base routes (/healthz,
     // /api/v1/meta), so IT is the trunk; queries merge onto it.
     crate::viewer::build_router(viewer, state.meta.clone())
@@ -584,6 +603,7 @@ mod tests {
             uv: Some(dir.path().join("uv-stub")),
             lm_studio_url: "http://127.0.0.1:9".to_string(), // unreachable port
             ollama_url: "http://127.0.0.1:9".to_string(),
+            browser_session_timeout_secs: 3_600,
         };
         (
             Arc::new(ControlPlaneState {
@@ -605,6 +625,7 @@ mod tests {
             uv: None,
             lm_studio_url: "http://127.0.0.1:9".to_string(),
             ollama_url: "http://127.0.0.1:9".to_string(),
+            browser_session_timeout_secs: 3_600,
         }
     }
 
@@ -627,6 +648,7 @@ mod tests {
             uv: Some(dir.path().join("uv-stub")),
             lm_studio_url: format!("http://127.0.0.1:{port}"),
             ollama_url: "http://127.0.0.1:9".to_string(),
+            browser_session_timeout_secs: 3_600,
         };
         let state = Arc::new(ControlPlaneState {
             db: Arc::new(db),

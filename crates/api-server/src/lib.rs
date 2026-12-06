@@ -127,6 +127,19 @@ fn control_plane_router() -> Result<Router, String> {
         meta: ServerMeta::current(),
         browser_rt,
     });
+    // ADR-027: browser session timeout reaper — the background loop reaps
+    // every live tree past config.browser_session_timeout_secs. Spawned
+    // only when a runtime already exists (serve context); tests drive
+    // reap_expired_browsers directly.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let reaper_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let _ = crate::v4b::reap_expired_browsers(&reaper_state).await;
+            }
+        });
+    }
     // Detached viewer: honest errors until a browser attaches (M1-11
     // attach wiring runs when a session launches).
     let viewer = attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
