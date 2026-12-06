@@ -285,3 +285,8 @@
 7. **Disk: target/debug/incremental can eat GBs** — rmcp+aws-lc-sys
    pushed the sandbox to 100%; `rm -rf target/debug/incremental`
    recovered 1.5G without a full rebuild.
+
+8. **Browser-create response layout** (M2-10): no top-level boolean flags —
+   `metadata.browserLaunched` is the STRING "true", `metadata.browserCdpPort`
+   a string, and `cdpUrl` the REAL DevTools WS endpoint; DevToolsActivePort
+   lives under the browsers-cache/profile root, not the data dir.
