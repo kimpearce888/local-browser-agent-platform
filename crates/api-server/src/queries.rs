@@ -66,6 +66,12 @@ pub struct ControlPlaneConfig {
     /// Chromium keeps its native sandbox (root launch refused honestly);
     /// `trusted-host` is an explicit operator opt-in.
     pub sandbox_mode: policy_security::SandboxMode,
+    /// ADR-034: Split-Plane Egress Gateway. When true, every browser
+    /// create spawns a per-session loopback proxy (telemetry deny +
+    /// private/metadata block + narrow inference bridge) and launches
+    /// Chromium with `--proxy-server` pointing at it. Default OFF until
+    /// per-session policies surface in the API (M3-05/M3-08).
+    pub egress_proxy_enabled: bool,
 }
 
 impl ControlPlaneConfig {
@@ -117,6 +123,12 @@ impl ControlPlaneConfig {
                 }),
                 Err(_) => policy_security::SandboxMode::default(),
             },
+            egress_proxy_enabled: std::env::var("LBAP_EGRESS_PROXY")
+                .map(|v| {
+                    let v = v.trim().to_ascii_lowercase();
+                    v == "1" || v == "true" || v == "on" || v == "yes"
+                })
+                .unwrap_or(false),
         }
     }
 }
@@ -634,6 +646,7 @@ mod tests {
             share_ttl_secs: 86_400,
             captcha_solver_url: None,
             sandbox_mode: policy_security::SandboxMode::TrustedHost,
+            egress_proxy_enabled: false,
         };
         (
             Arc::new(ControlPlaneState {
@@ -659,6 +672,7 @@ mod tests {
             share_ttl_secs: 86_400,
             captcha_solver_url: None,
             sandbox_mode: policy_security::SandboxMode::TrustedHost,
+            egress_proxy_enabled: false,
         }
     }
 
@@ -685,6 +699,7 @@ mod tests {
             share_ttl_secs: 86_400,
             captcha_solver_url: None,
             sandbox_mode: policy_security::SandboxMode::TrustedHost,
+            egress_proxy_enabled: false,
         };
         let state = Arc::new(ControlPlaneState {
             db: Arc::new(db),

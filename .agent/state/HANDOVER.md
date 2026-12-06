@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-06 (Session 27 — M3-01 DONE + CI GREEN on 6982c8f: Split Sandbox (ADR-033) — Restricted/TrustedHost, chromium native-sandbox policy w/ honest root+apparmor refusals (CI ubuntu-24.04 proved the restricted path live), audited REPL plan (3 tiers, UsernsMount live-verified), ControlPlaneConfig.sandbox_mode + v4b wiring; 3 CI lessons fixed (428MB core dump staged by add -A -> gitignored; host-facts branching in e2e; MRTR membership not equality); battery fmt/clippy0/RUST 280/pytest 96/strict PASS; next M3-02
+- **Last Updated (UTC):** 2026-12-06 (Session 28 — M3-02 Split-Plane Egress Gateway DONE (ADR-034): policy-security/gateway.rs — per-session ephemeral loopback proxy, gate order telemetry-first/inference-path-prefix/plain-HTTP-only/classify+whitelist/allowlist-or-public, resolve-once validate-ALL rebinding defense (dual-family ::1 case tested), narrow LLM bridge (LM Studio /v1/* only, Ollama w/o /api/pull), honest 403 reasons; wired Chromium (--proxy-server + bypass <-loopback) and Python REPL (HTTP(S)_PROXY via audited plan, loopback-only audit, NO_PROXY deliberately unset); v4b per-session lifecycle (spawn before launch, honest 502, drop_egress on stop + failure arms, !Send guard pitfall fixed); 21 unit + 4 real-socket e2e; raw-socket residual risk documented for M3-08/lbap-netd; battery fmt/clippy0/RUST 293/pytest 96/strict PASS; next M3-03
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 3 — Split-Sandbox Security, Vaults, Workflows & Multi-Agent Teams
-- **Next Atomic Task:** read `.agent/state/TODO.md` M3 list — **M3-02+** per TODO order (vaults / split-plane egress proxy engine in policy-security, LBAP netd, workflow DAG per M3-06 layout).
+- **Next Atomic Task:** **M3-03** Secrets Vault (OS keyring + Argon2id/XChaCha20-Poly1305 fallback), domain-bound credential fill broker, TOTP, 1Password adapter, canary redaction across DB/logs/events/HAR/support bundles — then M3-04 Approval Engine + ZDR, M3-05 Workflows+Scheduler, M3-06 Teams, M3-07 OAuth/Webhooks, M3-08 acceptance gate.
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false

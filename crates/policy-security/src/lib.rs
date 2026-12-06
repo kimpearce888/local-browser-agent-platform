@@ -4,9 +4,14 @@
 //! HTTP proxy engine, split-sandbox controller, and vault grow here in M3.
 
 pub mod egress;
+pub mod gateway;
 pub mod sandbox;
 
 pub use egress::{AddrClass, HostDenyList, TelemetryDenyList};
+pub use gateway::{
+    default_inference_routes, gate_ip, gate_request, loopback_host_port, resolve_validated,
+    spawn_egress_proxy, EgressProxyHandle, GateDecision, LlmRoute, SessionNetPolicy,
+};
 pub use sandbox::{
     build_repl_plan, chromium_launch_decision, detect_userns_status, effective_uid,
     ChromiumDecision, ForbiddenSet, Helpers, ReplSandboxPlan, ReplSpec, ReplTier, SandboxMode,

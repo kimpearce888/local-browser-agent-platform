@@ -328,6 +328,12 @@ pub struct ReplSpec {
     pub workspace: PathBuf,
     /// One-time IPC token file path; MUST live inside `workspace` when set.
     pub ipc_token_file: Option<PathBuf>,
+    /// M3-02 (ADR-034): per-session egress proxy URL. MUST be a loopback
+    /// URL — the plan refuses to point the untrusted plane at a non-
+    /// loopback proxy (that would be an exfiltration channel). Injected
+    /// as derived env; loopback LLM traffic intentionally does NOT bypass
+    /// it (NO_PROXY is not set) so the inference-path gate stays effective.
+    pub egress_proxy: Option<String>,
     /// Extra worker args (task json path etc.). Paths must be in-workspace.
     pub extra_args: Vec<String>,
 }
@@ -393,6 +399,23 @@ pub fn build_repl_plan(
             ));
         }
     }
+    // The egress proxy must be loopback (PSD §3.4); anything else would
+    // route the untrusted plane's traffic to a third-party host.
+    if let Some(proxy) = &spec.egress_proxy {
+        let authority = proxy.strip_prefix("http://").unwrap_or(proxy.as_str());
+        let host = authority
+            .split('/')
+            .next()
+            .and_then(|a| a.rsplit_once(':').map(|(h, _)| h))
+            .unwrap_or(authority);
+        let is_loopback = host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+        if !is_loopback {
+            errors.push(format!("egress proxy must be loopback, got '{host}'"));
+        }
+    }
 
     // Scrubbed environment: allowlist + workspace-derived vars only.
     let mut env = BTreeMap::new();
@@ -412,6 +435,14 @@ pub fn build_repl_plan(
         if *denied != "HOME" {
             env.remove(*denied);
         }
+    }
+    // M3-02: the per-session egress proxy is a derived key (scrubbed env
+    // still passes it through the plan audit). NO_PROXY is deliberately
+    // NOT set: loopback inference traffic must cross the path gate.
+    if let Some(proxy) = &spec.egress_proxy {
+        env.insert("HTTP_PROXY".into(), proxy.clone());
+        env.insert("HTTPS_PROXY".into(), proxy.clone());
+        env.insert("LBAP_EGRESS_PROXY_URL".into(), proxy.clone());
     }
 
     // Audit BEFORE constructing argv: no forbidden path may leak through
@@ -695,6 +726,7 @@ mod tests {
             worker_script: PathBuf::from("/opt/lbap/host_worker/serve.py"),
             workspace: workspace.clone(),
             ipc_token_file: None,
+            egress_proxy: None,
             extra_args: vec![],
         };
         // A plan referencing the (synthetic) profile dir must be refused.
@@ -718,6 +750,7 @@ mod tests {
             worker_script: PathBuf::from("/opt/lbap/host_worker/serve.py"),
             workspace: workspace.clone(),
             ipc_token_file: None,
+            egress_proxy: None,
             extra_args: vec![],
         };
         let plan = build_repl_plan(&spec, &ForbiddenSet::default()).expect("plan");
@@ -748,6 +781,7 @@ mod tests {
             worker_script: PathBuf::from("/opt/lbap/host_worker/serve.py"),
             workspace,
             ipc_token_file: None,
+            egress_proxy: None,
             extra_args: vec![],
         };
         let plan = build_repl_plan(&spec, &ForbiddenSet::default()).expect("plan");

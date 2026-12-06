@@ -20,6 +20,7 @@ fn spec_for(workspace: &Path) -> ReplSpec {
         worker_script: PathBuf::from("-c"),
         workspace: workspace.to_path_buf(),
         ipc_token_file: None,
+        egress_proxy: None,
         // The "worker" is an inline probe script asserting its own sandbox.
         extra_args: vec![concat!(
             "import json,os,sys; print(json.dumps({'home': os.environ.get('HOME'), ",
@@ -167,6 +168,50 @@ fn chromium_decision_refuses_this_process_when_restricted_root() {
 }
 
 #[test]
+fn egress_proxy_env_injected_and_non_loopback_refused() {
+    let workspace = temp_workspace("egress");
+    let spec_ok = ReplSpec {
+        python: PathBuf::from("python3"),
+        worker_script: PathBuf::from("-c"),
+        workspace: workspace.clone(),
+        ipc_token_file: None,
+        egress_proxy: Some("http://127.0.0.1:9100".to_string()),
+        extra_args: vec![],
+    };
+    let plan = build_repl_plan(&spec_ok, &ForbiddenSet::default()).expect("loopback proxy ok");
+    assert_eq!(
+        plan.env.get("HTTP_PROXY").map(String::as_str),
+        Some("http://127.0.0.1:9100")
+    );
+    assert_eq!(
+        plan.env.get("HTTPS_PROXY").map(String::as_str),
+        Some("http://127.0.0.1:9100")
+    );
+    assert_eq!(
+        plan.env.get("LBAP_EGRESS_PROXY_URL").map(String::as_str),
+        Some("http://127.0.0.1:9100")
+    );
+    // NO_PROXY is deliberately absent: loopback inference must traverse
+    // the proxy for the path gate to be effective.
+    assert!(!plan.env.contains_key("NO_PROXY"));
+
+    let spec_bad = ReplSpec {
+        python: PathBuf::from("python3"),
+        worker_script: PathBuf::from("-c"),
+        workspace: workspace.clone(),
+        ipc_token_file: None,
+        egress_proxy: Some("http://10.1.2.3:8080".to_string()),
+        extra_args: vec![],
+    };
+    let err = build_repl_plan(&spec_bad, &ForbiddenSet::default()).expect_err("non-loopback proxy");
+    assert!(
+        err.iter().any(|e| e.contains("must be loopback")),
+        "{err:?}"
+    );
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
 fn forbidden_audit_blocks_profile_dir_reference() {
     let workspace = temp_workspace("audit");
     let spec = ReplSpec {
@@ -174,6 +219,7 @@ fn forbidden_audit_blocks_profile_dir_reference() {
         worker_script: PathBuf::from("-c"),
         workspace: workspace.clone(),
         ipc_token_file: None,
+        egress_proxy: None,
         extra_args: vec!["print(open('/tmp/lbap-profile-X/Cookies').read())".to_string()],
     };
     let forbidden = ForbiddenSet::from_env(Some(PathBuf::from("/tmp/lbap-profile-X")));

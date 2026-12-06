@@ -69,6 +69,10 @@ pub struct BrowserRuntimeState {
     pub supervisor: Arc<ChromiumSupervisor>,
     pub executable: Option<PathBuf>,
     pub live: Mutex<HashMap<LbapId, LiveBrowser>>,
+    /// ADR-034: per-session egress proxies (spawned when
+    /// `ControlPlaneConfig.egress_proxy_enabled`); stopped + removed on
+    /// browser stop so no listener outlives its session.
+    pub egress: Mutex<HashMap<LbapId, policy_security::EgressProxyHandle>>,
 }
 
 impl BrowserRuntimeState {
@@ -81,6 +85,7 @@ impl BrowserRuntimeState {
             supervisor: Arc::new(ChromiumSupervisor::new(&config.browsers_cache_root)),
             executable: resolve_chromium(config),
             live: Mutex::new(HashMap::new()),
+            egress: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -178,6 +183,21 @@ pub fn reconcile_orphaned_browsers(db: &storage::Db) -> usize {
     count
 }
 
+/// ADR-034: stop and forget the session's egress proxy (launch-failure
+/// cleanup and stop path share this). The lock guard is dropped BEFORE
+/// the await: a std guard across an await makes the future !Send.
+async fn drop_egress(state: &Arc<ControlPlaneState>, id: &LbapId) {
+    let proxy = state
+        .browser_rt
+        .egress
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(id);
+    if let Some(proxy) = proxy {
+        proxy.stop().await;
+    }
+}
+
 /// Shared stop primitive (ADR-027): remove the tree from the registry,
 /// detach the live viewer gracefully, reap the whole process group and
 /// release the profile lease. Returns the flat exit-status note for the
@@ -190,6 +210,8 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&id);
     let lb = live?;
+    // ADR-034: no egress proxy outlives its session.
+    drop_egress(state, &id).await;
     let LiveBrowser {
         handle: mut lb_handle,
         lease: lb_lease,
@@ -938,10 +960,37 @@ pub async fn create_browser_session(
                     .acquire(session_id)
                     .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
                 let supervisor = Arc::clone(&state.browser_rt.supervisor);
-                let opts = launch_options(state.config.sandbox_mode)
+                let mut opts = launch_options(state.config.sandbox_mode)
                     .map_err(|reason| launch_failure(s.id, &reason))?;
-                let mode = state.config.sandbox_mode;
-                let _ = mode;
+                // ADR-034: per-session egress gateway. Spawned BEFORE the
+                // browser so Chromium is born with --proxy-server already
+                // set; a spawn failure is an honest 502 (no unsandboxed
+                // browsing fallback).
+                if state.config.egress_proxy_enabled {
+                    let policy = policy_security::SessionNetPolicy::default();
+                    let routes = policy_security::default_inference_routes(
+                        &state.config.lm_studio_url,
+                        &state.config.ollama_url,
+                        "http://127.0.0.1:8000",
+                    );
+                    match policy_security::spawn_egress_proxy(policy, routes).await {
+                        Ok(handle) => {
+                            opts.proxy_url = Some(format!("http://{}", handle.addr));
+                            state
+                                .browser_rt
+                                .egress
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(s.id, handle);
+                        }
+                        Err(e) => {
+                            let what =
+                                format!("egress gateway spawn failed (egress_proxy_enabled): {e}");
+                            mark_launch_failed(&state.db, s.id, &what);
+                            return Err(launch_failure(s.id, &what));
+                        }
+                    }
+                }
                 let lease_for_launch = Arc::clone(&lease);
                 let launched = tokio::task::spawn_blocking(move || {
                     let guard = lease_for_launch
@@ -959,6 +1008,7 @@ pub async fn create_browser_session(
                             _ => {
                                 let what = "DevToolsActivePort missing after launch";
                                 mark_launch_failed(&state.db, s.id, what);
+                                drop_egress(&state, &s.id).await;
                                 return Err(launch_failure(s.id, what));
                             }
                         };
@@ -1057,6 +1107,7 @@ pub async fn create_browser_session(
                     }
                     Ok(Err(e)) => {
                         mark_launch_failed(&state.db, s.id, &e.to_string());
+                        drop_egress(&state, &s.id).await;
                         return Err(launch_failure(s.id, &e.to_string()));
                     }
                     Err(e) => {

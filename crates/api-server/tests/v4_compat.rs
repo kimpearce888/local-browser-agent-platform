@@ -161,6 +161,7 @@ fn env() -> TestEnv {
         share_ttl_secs: 86_400,
         captcha_solver_url: None,
         sandbox_mode: policy_security::SandboxMode::TrustedHost,
+        egress_proxy_enabled: false,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1346,6 +1347,7 @@ fn m2_06_config(
         // ADR-033: the harness runs as root in CI — TrustedHost is the
         // EXPLICIT opt-in (production default Restricted refuses root).
         sandbox_mode: policy_security::SandboxMode::TrustedHost,
+        egress_proxy_enabled: false,
     }
 }
 
@@ -1527,6 +1529,7 @@ async fn share_ttl_expiry_is_enforced_at_read_time() {
         share_ttl_secs: 1,
         captcha_solver_url: None,
         sandbox_mode: policy_security::SandboxMode::Restricted,
+        egress_proxy_enabled: false,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1579,6 +1582,7 @@ async fn share_of_a_live_browser_session_exposes_the_real_viewer() {
         share_ttl_secs: 3_600,
         captcha_solver_url: None,
         sandbox_mode: policy_security::SandboxMode::TrustedHost,
+        egress_proxy_enabled: false,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -2511,6 +2515,7 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         share_ttl_secs: 86_400,
         captcha_solver_url: None,
         sandbox_mode: policy_security::SandboxMode::TrustedHost,
+        egress_proxy_enabled: false,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -2672,6 +2677,7 @@ async fn restricted_mode_refuses_root_chromium_launch_honestly() {
         share_ttl_secs: 86_400,
         captcha_solver_url: None,
         sandbox_mode: policy_security::SandboxMode::Restricted,
+        egress_proxy_enabled: false,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),

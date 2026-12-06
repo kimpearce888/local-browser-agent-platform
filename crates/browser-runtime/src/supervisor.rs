@@ -55,6 +55,11 @@ pub struct LaunchOptions {
     pub user_data_dir_override: Option<PathBuf>,
     /// 0 lets Chromium pick an ephemeral port (the normal LBAP path).
     pub remote_debugging_port: u16,
+    /// M3-02 (ADR-034): per-session egress proxy URL. When set, Chromium
+    /// routes external traffic through it and keeps loopback direct
+    /// (`--proxy-bypass-list=<-loopback>`), so local inference stays
+    /// off-proxy while every public request crosses the policy gate.
+    pub proxy_url: Option<String>,
     /// How long to wait for `<user_data_dir>/DevToolsActivePort`.
     pub devtools_timeout_ms: u64,
     /// SIGTERM grace before SIGKILL escalation.
@@ -70,6 +75,7 @@ impl Default for LaunchOptions {
             extra_args: Vec::new(),
             user_data_dir_override: None,
             remote_debugging_port: 0,
+            proxy_url: None,
             devtools_timeout_ms: 10_000,
             term_grace_ms: 3_000,
             kill_grace_ms: 2_000,
@@ -236,17 +242,7 @@ impl ChromiumSupervisor {
         };
 
         let mut cmd = Command::new(executable);
-        cmd.arg(format!("--user-data-dir={}", user_data_dir.display()));
-        cmd.arg(format!(
-            "--remote-debugging-port={}",
-            opts.remote_debugging_port
-        ));
-        cmd.arg("--no-first-run");
-        cmd.arg("--no-default-browser-check");
-        if opts.headless {
-            cmd.arg("--headless=new");
-        }
-        for arg in &opts.extra_args {
+        for arg in chromium_command_args(opts, &user_data_dir) {
             cmd.arg(arg);
         }
         cmd.process_group(0); // child leads its own process group
@@ -306,6 +302,27 @@ impl ChromiumSupervisor {
             .map_err(|e| SupervisorError::Lease(format!("lease release after reap failed: {e}")))?;
         Ok(status)
     }
+}
+
+/// The Chromium command-line argument list for `opts` (M3-02: extracted
+/// from `launch` so the proxy wiring is unit-testable without spawning).
+#[must_use]
+pub fn chromium_command_args(opts: &LaunchOptions, user_data_dir: &Path) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={}", user_data_dir.display()),
+        format!("--remote-debugging-port={}", opts.remote_debugging_port),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+    ];
+    if opts.headless {
+        args.push("--headless=new".to_string());
+    }
+    if let Some(proxy) = &opts.proxy_url {
+        args.push(format!("--proxy-server={proxy}"));
+        args.push("--proxy-bypass-list=<-loopback>".to_string());
+    }
+    args.extend(opts.extra_args.iter().cloned());
+    args
 }
 
 /// Read `<user_data_dir>/DevToolsActivePort` (line 1: port, line 2: browser
@@ -428,6 +445,26 @@ mod tests {
             kill_grace_ms: 600,
             ..LaunchOptions::default()
         }
+    }
+
+    #[test]
+    fn proxy_url_appends_proxy_server_and_loopback_bypass() {
+        let mut opts = options();
+        opts.proxy_url = Some("http://127.0.0.1:39111".to_string());
+        let args = chromium_command_args(&opts, std::path::Path::new("/tmp/udd"));
+        let pos = args
+            .iter()
+            .position(|a| a == "--proxy-server=http://127.0.0.1:39111")
+            .expect("--proxy-server must be present");
+        assert_eq!(
+            args.get(pos + 1).map(String::as_str),
+            Some("--proxy-bypass-list=<-loopback>"),
+            "loopback stays direct so local inference bypasses the proxy"
+        );
+        // Without a proxy, neither flag appears.
+        let plain = chromium_command_args(&options(), std::path::Path::new("/tmp/udd"));
+        assert!(!plain.iter().any(|a| a.starts_with("--proxy-server")));
+        assert!(!plain.iter().any(|a| a.starts_with("--proxy-bypass-list")));
     }
 
     #[test]

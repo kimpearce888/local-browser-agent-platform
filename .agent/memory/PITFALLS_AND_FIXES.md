@@ -307,3 +307,14 @@
    / unrestricted) instead of assuming this sandbox's profile. (c) Shared
    MCP router + parallel tests = MRTR returns another test's run — assert
    membership, not equality.
+
+11. **M3-02 pitfalls**: (a) a std `MutexGuard` used as an `if let` scrutinee
+   lives to the END of the if-let block — holding it across `.await` makes
+   the whole handler future `!Send` (axum router trait bound catches it);
+   bind the guarded value to a `let` FIRST, drop the guard, then await.
+   (b) when inserting a helper fn between a doc-comment+`#[must_use]` and
+   the fn it documents, the anchor eats the doc — check attribute placement
+   after scripted patches (clippy `duplicated attribute`/`unused attribute`).
+   (e2e note: e2e test policies must whitelist BOTH loopback families for
+   localhost targets; test setup bugs (whitelisting the metadata IP) mas-
+   querade as engine bugs — read the 403 reason body first.)
