@@ -83,7 +83,7 @@ fn meta_response(meta: &ServerMeta) -> (StatusCode, Json<serde_json::Value>) {
 /// plane mounted: read-model queries (M1-10) over a storage Db at
 /// `<default_store_root>/control_plane.sqlite` plus the Live Viewer WS
 /// bridge (M1-09; gateway attach lands with M1-11's setup flow).
-pub async fn serve(addr: SocketAddr) -> Result<(), std::io::Error> {
+pub async fn serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -100,8 +100,30 @@ pub async fn serve(addr: SocketAddr) -> Result<(), std::io::Error> {
         }
     };
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("LBAP API server listening on {addr} (loopback-only)");
-    axum::serve(listener, app).await
+    let bound = listener.local_addr()?;
+    tracing::info!("LBAP API server listening on {bound} (loopback-only)");
+    axum::serve(listener, app).await?;
+    Ok(bound)
+}
+
+/// Bind and serve in the BACKGROUND, returning the bound address
+/// immediately (integration-test seam: the caller keeps its runtime
+/// alive while exercising the real HTTP surface). Same control-plane
+/// router as `serve`, minus the tracing init.
+pub async fn spawn_serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
+    let app = match control_plane_router() {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("control plane unavailable: {e}");
+            build_router(ServerMeta::current())
+        }
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let bound = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(bound)
 }
 
 /// Open the control-plane Db, apply migrations, resolve config from env,

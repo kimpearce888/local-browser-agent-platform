@@ -10,8 +10,13 @@ async fn main() {
         .and_then(|p| p.parse().ok())
         .unwrap_or(8_674);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    if let Err(e) = api_server::serve(addr).await {
-        eprintln!("api-server failed: {e}");
-        std::process::exit(1);
+    match api_server::serve(addr).await {
+        Ok(bound) => {
+            println!("lbap api-server ready on {bound}");
+        }
+        Err(e) => {
+            eprintln!("api-server failed: {e}");
+            std::process::exit(1);
+        }
     }
 }

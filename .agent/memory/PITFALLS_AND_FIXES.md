@@ -239,3 +239,21 @@
    the Tools registry at construction time.
 7. **uv run --with browser-use-sdk==3.12.1** is required for the SDK
    gate after a sandbox reset (the plain venv lacks the SDK).
+
+
+## 2026-12-06 — M2-08a lessons (ADR-031)
+
+1. **clap bool args are flags** — `--active false` fails to parse; value
+   flags that must accept `true|false` take a String and parse it.
+2. **`#[must_use]` on `-> Result<_, E>` collides** with Result's own
+   must_use (clippy already_must_use) — drop the attribute.
+3. **Map CLI commands only to routes you READ in the router source** —
+   the inventory grep missed multiline `.route(` chains twice; use
+   `grep -A2` before trusting a path exists.
+4. **challenge GET returns honest null WITHOUT a session lookup** —
+   exit 0 on an unknown session; the other challenge verbs 404.
+5. **serve() returning the bound addr is not enough for tests** — tests
+   need serve-in-background: `spawn_serve` binds, spawns axum::serve,
+   returns the addr immediately; caller keeps the runtime alive.
+6. **One JSON doc on stdout even for clap usage errors** — use
+   `try_parse_from` and print the failure doc yourself.

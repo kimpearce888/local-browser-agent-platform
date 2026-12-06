@@ -6,13 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 description = "LBAP v5.0 `lbap` CLI and dual-era MCP server entrypoints."
 
+[lib]
+name = "mcp_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lbap"
 path = "src/main.rs"
 
 [dependencies]
-clap = { workspace = true }
+clap = { workspace = true, features = ["env"] }
 serde_json = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+api-server = { path = "../api-server" }
+tokio = { workspace = true }
