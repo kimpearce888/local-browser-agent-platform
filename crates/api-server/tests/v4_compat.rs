@@ -159,6 +159,7 @@ fn env() -> TestEnv {
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 86_400,
+        captcha_solver_url: None,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1273,6 +1274,33 @@ fn find_test_chromium_m2_06() -> Option<std::path::PathBuf> {
     best.map(|(_, exe)| exe)
 }
 
+/// M2-08 test seam: the API honestly does not expose the DevTools port
+/// (no cdpPort in the browser view), so tests read DevToolsActivePort
+/// from the profile working dir — the same file ChromiumSupervisor reads.
+fn discover_cdp_port_from_disk(root: &std::path::Path) -> Option<u16> {
+    fn walk(d: &std::path::Path, out: &mut Vec<u16>) {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.file_name().is_some_and(|f| f == "DevToolsActivePort") {
+                    if let Ok(s) = std::fs::read_to_string(&p) {
+                        if let Some(port) =
+                            s.lines().next().and_then(|l| l.trim().parse::<u16>().ok())
+                        {
+                            out.push(port);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut ports = Vec::new();
+    walk(root, &mut ports);
+    ports.into_iter().next()
+}
+
 fn m2_06_config(
     dir: &tempfile::TempDir,
     executable: Option<std::path::PathBuf>,
@@ -1288,6 +1316,7 @@ fn m2_06_config(
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: timeout_secs,
         share_ttl_secs: 3_600,
+        captcha_solver_url: None,
     }
 }
 
@@ -1467,6 +1496,7 @@ async fn share_ttl_expiry_is_enforced_at_read_time() {
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 1,
+        captcha_solver_url: None,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1517,6 +1547,7 @@ async fn share_of_a_live_browser_session_exposes_the_real_viewer() {
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 3_600,
+        captcha_solver_url: None,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1597,6 +1628,473 @@ async fn share_schema_round_trip_matches_the_vendored_contract() {
     )
     .await;
     assert!(created["shareToken"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn challenge_detection_classifies_widget_bot_wall_and_none_with_real_chromium() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping challenge detection test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = m2_06_config(&dir, Some(executable), 3_600);
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app = api_server::queries::build_router(
+        Arc::clone(&state),
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        }),
+    );
+    let (status, br) = call(
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{br}");
+    let sid = br["id"].as_str().unwrap().to_string();
+    let cache = dir.path().join("browsers-cache");
+    let port =
+        discover_cdp_port_from_disk(&cache).expect("DevToolsActivePort under browsers-cache");
+
+    // The blank start page: honest `none`.
+    let (status, rep) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rep}");
+    assert_eq!(rep["kind"], "none", "about:blank has no challenge signals");
+    assert_eq!(rep["pagesInspected"], 1);
+
+    // Serve widget / bot-wall pages from a local HTTP server.
+    let web = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let web_port = web.local_addr().unwrap().port();
+    let widget_html = "<html><head><title>Sign up</title></head><body><div class=\"g-recaptcha\" data-sitekey=\"k\"></div></body></html>";
+    let wall_html = "<html><head><title>Just a moment...</title><script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate\"></script></head><body>Checking your browser</body></html>";
+    let web_app = axum::Router::new()
+        .route(
+            "/widget",
+            axum::routing::get(
+                move || async move { axum::response::Html(widget_html.to_string()) },
+            ),
+        )
+        .route(
+            "/wall",
+            axum::routing::get(move || async move { axum::response::Html(wall_html.to_string()) }),
+        )
+        .with_state(());
+    tokio::spawn(async move {
+        let _ = axum::serve(web, web_app).await;
+    });
+
+    // Drive the page with the same system-scope seam detection uses.
+    let page_ws =
+        tokio::task::spawn_blocking(move || browser_runtime::chromium::discover_page_ws_url(port))
+            .await
+            .expect("join")
+            .expect("page ws");
+    let navigate = |url: String| {
+        let ws = page_ws.clone();
+        async move {
+            let gateway = browser_runtime::cdp::gateway::CdpGateway::connect_page(&ws)
+                .await
+                .expect("connect");
+            gateway
+                .system_sender()
+                .send("Page.navigate", Some(serde_json::json!({ "url": url })))
+                .await
+                .expect("navigate");
+        }
+    };
+    navigate(format!("http://127.0.0.1:{web_port}/widget")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (status, rep) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rep}");
+    assert_eq!(
+        rep["kind"], "widget",
+        "g-recaptcha div is a widget, got {rep}"
+    );
+    assert_eq!(rep["signals"], serde_json::json!(["grecaptcha-widget"]));
+    assert_eq!(rep["pageTitle"], "Sign up");
+
+    navigate(format!("http://127.0.0.1:{web_port}/wall")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (status, rep) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rep}");
+    assert_eq!(
+        rep["kind"], "bot_wall",
+        "CF interstitial is a wall, got {rep}"
+    );
+    assert!(rep["signals"]
+        .as_array()
+        .expect("signals")
+        .iter()
+        .any(|s| s.as_str().unwrap_or("").contains("cf-interstitial")));
+
+    // GET returns the LATEST report (the wall).
+    let (_, cur) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/sessions/{sid}/challenge"),
+        None,
+    )
+    .await;
+    assert_eq!(cur["kind"], "bot_wall");
+
+    // ZDR purge removes the reports with the session.
+    let (status, _) = call(&app, "DELETE", &format!("/api/v4/sessions/{sid}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, cur) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/sessions/{sid}/challenge"),
+        None,
+    )
+    .await;
+    assert_eq!(cur, Value::Null, "purged session has no reports");
+}
+
+#[tokio::test]
+async fn challenge_handoff_flow_and_solver_without_adapter_are_honest() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping handoff test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = m2_06_config(&dir, Some(executable), 3_600);
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app = api_server::queries::build_router(
+        Arc::clone(&state),
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        }),
+    );
+    let (status, br) = call(
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{br}");
+    let sid = br["id"].as_str().unwrap().to_string();
+
+    // Handoff/solve before any detection: honest 404.
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/handoff"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/solve"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Detection creates the report; handoff flags it durably.
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, flagged) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/handoff"),
+        None,
+    )
+    .await;
+    assert_eq!(flagged["handoffRequested"], true, "{flagged}");
+    let (_, cur) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/sessions/{sid}/challenge"),
+        None,
+    )
+    .await;
+    assert_eq!(cur["handoffRequested"], true);
+
+    // No solver adapter configured: honest 409, no fake dispatch.
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/solve"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("LBAP_CAPTCHA_SOLVER_URL"));
+
+    // The human handled it: resolve stamps resolvedAt, flags survive.
+    let (_, resolved) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/sessions/{sid}/challenge"),
+        None,
+    )
+    .await;
+    assert!(resolved["resolvedAt"].is_string(), "{resolved}");
+    assert_eq!(resolved["handoffRequested"], true);
+    let _ = call(
+        &app,
+        "PATCH",
+        &format!("/api/v4/browsers/{sid}"),
+        Some(serde_json::json!({"action": "stop"})),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn challenge_solver_adapter_dispatch_and_honest_502() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping solver test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let solver = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let solver_port = solver.local_addr().unwrap().port();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let tx_ok = tx.clone();
+    // A healthy adapter: records the payload, answers 200.
+    let good = axum::Router::new().route(
+        "/solve",
+        axum::routing::post(move |body: axum::Json<Value>| {
+            let tx = tx_ok.clone();
+            async move {
+                let _ = tx.send(body.0).await;
+                axum::Json(serde_json::json!({"ok": true}))
+            }
+        }),
+    );
+    // A failing adapter: answers 500 (the facade must say 502 honestly).
+    let bad = axum::Router::new().route(
+        "/solve",
+        axum::routing::post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(solver, good).await;
+    });
+    let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let bad_port = bad_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(bad_listener, bad).await;
+    });
+
+    // Happy path.
+    let mut config = m2_06_config(&dir, Some(executable.clone()), 3_600);
+    config.captcha_solver_url = Some(format!("http://127.0.0.1:{solver_port}/solve"));
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app = api_server::queries::build_router(
+        Arc::clone(&state),
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        }),
+    );
+    let (status, br) = call(
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{br}");
+    let sid = br["id"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/solve"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["dispatched"], true);
+    assert_eq!(body["report"]["solverDispatched"], true);
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("adapter received a payload")
+        .expect("payload");
+    assert_eq!(sent["sessionId"], sid.as_str());
+    assert_eq!(sent["kind"], "none");
+
+    // Adapter failure: honest 502, nothing marked dispatched. A FRESH
+    // detect first — the assertion must be about this report, not the
+    // earlier successfully dispatched one.
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut config_bad = m2_06_config(&dir, Some(executable), 3_600);
+    config_bad.captcha_solver_url = Some(format!("http://127.0.0.1:{bad_port}/solve"));
+    let state_bad = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config_bad),
+        config: config_bad,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app_bad = api_server::queries::build_router(
+        Arc::clone(&state_bad),
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        }),
+    );
+    let (status, body) = call(
+        &app_bad,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/solve"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let (_, cur) = call(
+        &app_bad,
+        "GET",
+        &format!("/api/v1/sessions/{sid}/challenge"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        cur["solverDispatched"], false,
+        "failed dispatch is not reported as done"
+    );
+    let _ = call(
+        &app,
+        "PATCH",
+        &format!("/api/v4/browsers/{sid}"),
+        Some(serde_json::json!({"action": "stop"})),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn challenge_no_live_tree_and_unknown_session_are_honest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = m2_06_config(&dir, None, 3_600);
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app = api_server::queries::build_router(
+        Arc::clone(&state),
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        }),
+    );
+    // Unknown session: 404.
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/00000000-0000-7000-8000-000000000000/challenge/detect",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A plain agent session (no browser tree): 409, detection is real.
+    let (_, run) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "no browser here", "model": "bu-4.0-mini"})),
+    )
+    .await;
+    let sid = run["sessionId"].as_str().unwrap().to_string();
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/challenge/detect"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("no live browser tree"));
+    // Never detected: GET is honest null.
+    let (status, body) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/sessions/{sid}/challenge"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Value::Null);
 }
 
 #[tokio::test]
@@ -1832,6 +2330,7 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 86_400,
+        captcha_solver_url: None,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),

@@ -19,6 +19,7 @@ use axum::Router;
 use serde_json::json;
 
 pub mod attach;
+pub mod challenge;
 pub mod queries;
 pub mod v4;
 pub mod v4b;

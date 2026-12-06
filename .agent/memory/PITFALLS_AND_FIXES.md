@@ -197,3 +197,25 @@
    expired-but-active row (effectively_active(now)) instead of mutating
    on read; capability routes re-check the same predicate so the URL
    and the view can never disagree.
+
+
+## 2026-12-06 — M2-08 lessons (ADR-029)
+
+1. **env() builds the BARE v4 router**: routes merged only in
+   `build_router` (challenge, viewer trunk extras) are invisible to
+   `v4_compat` tests using `e.app` — build the full router explicitly.
+2. **Struct-literal fields evaluate in written order**: read a Copy
+   field (`cdp_port: handle.cdp_port`) BEFORE the field that moves the
+   owner (`handle`).
+3. **Regex for numeric literals must allow underscores**: `86_400`
+   breaks `\d+`; use `[\d_]+`.
+4. **Write-tool heredoc contamination**: a trailing shell line pasted
+   into a generated .py — trim generated scripts to code only.
+5. **reqwest was dev-dependency-only in api-server** and the workspace
+   version lacked `json`; solver dispatch needed both moves.
+6. **No cdpPort in the browser view (by design)**: tests discover the
+   DevTools port from `browsers-cache/working/**/DevToolsActivePort` —
+   the same file ChromiumSupervisor reads.
+7. **Assert the report you just created**: solver-dispatch tests need a
+   FRESH detect before the failing dispatch, or the flag from the
+   earlier successful dispatch leaks into the assertion.

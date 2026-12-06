@@ -509,6 +509,7 @@ async fn m1_milestone_acceptance_gate() {
         ollama_url: "http://127.0.0.1:9".into(),
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 86_400,
+        captcha_solver_url: None,
     };
     let cp_state = Arc::new(ControlPlaneState {
         db: Arc::clone(&db),

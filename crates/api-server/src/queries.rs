@@ -59,6 +59,9 @@ pub struct ControlPlaneConfig {
     pub browser_session_timeout_secs: u64,
     /// ADR-028: share-link TTL window in seconds (0 = never expires).
     pub share_ttl_secs: u64,
+    /// ADR-029: external CAPTCHA solver adapter URL (None = solve is an
+    /// honest 409 — no adapter configured).
+    pub captcha_solver_url: Option<String>,
 }
 
 impl ControlPlaneConfig {
@@ -98,6 +101,10 @@ impl ControlPlaneConfig {
                 .ok()
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(86_400),
+            captcha_solver_url: std::env::var("LBAP_CAPTCHA_SOLVER_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         }
     }
 }
@@ -143,7 +150,8 @@ pub fn build_router(
     // /api/v1/meta), so IT is the trunk; queries merge onto it.
     crate::viewer::build_router(viewer, state.meta.clone())
         .merge(queries.with_state(state.clone()))
-        .merge(crate::v4::router().with_state(state))
+        .merge(crate::v4::router().with_state(state.clone()))
+        .merge(crate::challenge::router().with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics
@@ -611,6 +619,7 @@ mod tests {
             ollama_url: "http://127.0.0.1:9".to_string(),
             browser_session_timeout_secs: 3_600,
             share_ttl_secs: 86_400,
+            captcha_solver_url: None,
         };
         (
             Arc::new(ControlPlaneState {
@@ -634,6 +643,7 @@ mod tests {
             ollama_url: "http://127.0.0.1:9".to_string(),
             browser_session_timeout_secs: 3_600,
             share_ttl_secs: 86_400,
+            captcha_solver_url: None,
         }
     }
 
@@ -658,6 +668,7 @@ mod tests {
             ollama_url: "http://127.0.0.1:9".to_string(),
             browser_session_timeout_secs: 3_600,
             share_ttl_secs: 86_400,
+            captcha_solver_url: None,
         };
         let state = Arc::new(ControlPlaneState {
             db: Arc::new(db),

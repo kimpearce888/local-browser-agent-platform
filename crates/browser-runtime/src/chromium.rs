@@ -226,6 +226,30 @@ pub fn http_fetch(url: &str) -> Result<Vec<u8>, BrowserError> {
     Ok(bytes.to_vec())
 }
 
+/// Resolve EVERY page target's DevTools WebSocket URL from the HTTP
+/// DevTools endpoint (`/json/list`) — M2-08 (ADR-029) walks all pages
+/// for challenge detection. Empty vec = honest "no page targets".
+pub fn discover_page_ws_urls(cdp_port: u16) -> Result<Vec<String>, BrowserError> {
+    let body = http_fetch(&format!("http://127.0.0.1:{cdp_port}/json/list"))?;
+    let targets: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| BrowserError::LockParse(format!("/json/list parse: {e}")))?;
+    let mut urls = Vec::new();
+    for target in targets
+        .as_array()
+        .ok_or_else(|| BrowserError::LockParse("/json/list missing array".into()))?
+    {
+        if target.get("type").and_then(serde_json::Value::as_str) == Some("page") {
+            if let Some(url) = target
+                .get("webSocketDebuggerUrl")
+                .and_then(serde_json::Value::as_str)
+            {
+                urls.push(url.to_string());
+            }
+        }
+    }
+    Ok(urls)
+}
+
 /// Resolve the first page target's DevTools WebSocket URL from the
 /// HTTP DevTools endpoint (`/json/list`) — required for CfT 140+
 /// headless builds whose browser-wide socket refuses page-domain

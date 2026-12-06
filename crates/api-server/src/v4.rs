@@ -675,6 +675,8 @@ fn cascade_delete_session(
     QueueStore::delete_all_for_session(&state.db, id).map_err(err)?;
     // M2-07: a purged session's capability URL must stop resolving.
     storage::ShareStore::delete_for_session(&state.db, id).map_err(err)?;
+    // M2-08: challenge reports go with the session (ZDR cascade).
+    crate::challenge::cascade_purge(state, id);
     for run in storage::RunStore::list(&state.db, Some(&project_id()), 500).map_err(err)? {
         if run.session_id == id {
             storage::RunStore::zdr_purge(&state.db, run.id).map_err(err)?;

@@ -221,6 +221,28 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         CREATE INDEX IF NOT EXISTS idx_share_links_token ON share_links(share_token);
         "#,
     ),
+    // M2-08 (ADR-029): durable challenge/CAPTCHA reports — the latest
+    // row per session is the current state; handoff + solver routing
+    // flags live on the row so operators see what was decided.
+    (
+        7,
+        r#"
+        CREATE TABLE IF NOT EXISTS challenge_reports (
+            id               TEXT PRIMARY KEY,
+            session_id       TEXT NOT NULL,
+            kind             TEXT NOT NULL,
+            signals_json     TEXT NOT NULL,
+            page_url         TEXT,
+            page_title       TEXT,
+            handoff_requested INTEGER NOT NULL DEFAULT 0,
+            solver_dispatched INTEGER NOT NULL DEFAULT 0,
+            detected_at      TEXT NOT NULL,
+            resolved_at      TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_challenge_reports_session
+            ON challenge_reports(session_id, detected_at);
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

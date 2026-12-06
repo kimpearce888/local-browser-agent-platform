@@ -10,6 +10,7 @@ pub mod migrations;
 pub mod profiles;
 pub mod queue;
 pub mod registries;
+pub use challenge::{ChallengeRow, ChallengeStore};
 pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
 pub use registries::{
     ExtensionRow, ExtensionStore, FeedbackRow, FeedbackStore, NetworkPolicyRow, NetworkPolicyStore,
@@ -17,6 +18,7 @@ pub use registries::{
 pub use sessions::{SessionPatch, SessionRow, SessionStore};
 pub use share::{ShareRow, ShareStore};
 pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
+pub mod challenge;
 pub mod runs;
 pub mod sessions;
 pub mod share;

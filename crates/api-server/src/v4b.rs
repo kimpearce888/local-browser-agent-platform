@@ -49,6 +49,9 @@ pub struct LiveBrowser {
     /// Browser-wide DevTools WS URL (`ws://127.0.0.1:{port}{ws_path}`) —
     /// exactly what `ChromiumSupervisor` read from DevToolsActivePort.
     pub cdp_url: String,
+    /// The DevTools HTTP port (M2-08 challenge detection walks pages via
+    /// `/json/list`), when the launch reported one.
+    pub cdp_port: Option<u16>,
     /// M2-06 (ADR-027): this session's own screencast pump, when the
     /// viewer attach succeeded. Detached gracefully before the tree is
     /// reaped; dropped with it otherwise.
@@ -1023,6 +1026,7 @@ pub async fn create_browser_session(
                             .insert(
                                 s.id,
                                 LiveBrowser {
+                                    cdp_port: handle.cdp_port,
                                     handle,
                                     lease,
                                     profile_id,
