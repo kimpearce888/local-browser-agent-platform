@@ -48,6 +48,19 @@ fn api_base() -> String {
 
 static MCP_HTTP: OnceLock<String> = OnceLock::new();
 static MCP_HTTP_TOKEN: &str = "test-mcp-token";
+/// Every run id created through the MCP surface in this binary — the
+/// MRTR membership set (tests create runs in parallel).
+static MCP_RUNS: OnceLock<std::sync::Mutex<Vec<String>>> = OnceLock::new();
+
+fn record_mcp_run(id: &str) {
+    if !id.is_empty() {
+        MCP_RUNS
+            .get_or_init(std::sync::Mutex::default)
+            .lock()
+            .expect("runs mutex")
+            .push(id.to_string());
+    }
+}
 
 /// One shared MCP HTTP server (bearer-protected) for the whole binary.
 fn mcp_http_url() -> String {
@@ -168,6 +181,7 @@ fn stateless_tools_call_drives_the_real_control_plane() {
     let result = &doc["result"];
     // Structured content carries the raw control-plane JSON.
     assert_eq!(result["structuredContent"]["status"], "queued", "{doc}");
+    record_mcp_run(result["structuredContent"]["id"].as_str().unwrap_or(""));
     // The text block mirrors it for text-only clients.
     let text = result["content"][0]["text"].as_str().expect("text");
     assert!(text.contains("sessionId"), "{text}");
@@ -262,6 +276,7 @@ async fn rmcp_client_discover_mode_drives_tools_with_mrtr_resume() {
     assert!(!result.is_error.unwrap_or(false), "{result:?}");
     let structured = result.structured_content.expect("structured");
     let run_id = structured["id"].as_str().expect("run id").to_string();
+    record_mcp_run(&run_id);
     assert_eq!(structured["status"], "queued");
 
     // MRTR: the server recorded the run; a stateless client can re-attach.
@@ -272,7 +287,22 @@ async fn rmcp_client_discover_mode_drives_tools_with_mrtr_resume() {
         .expect("resume");
     let resume_doc = resume.structured_content.expect("resume doc");
     assert_eq!(resume_doc["resumed"], true);
-    assert_eq!(resume_doc["runId"], run_id.as_str());
+    // MRTR is "most recently used" across the WHOLE shared router, and
+    // tests in this binary create runs in parallel — so the honest
+    // assertion is membership in the set of runs this binary created via
+    // MCP, not equality with this test's own run.
+    let resumed_id = resume_doc["runId"].as_str().unwrap_or("").to_string();
+    let recorded = {
+        let guard = MCP_RUNS
+            .get_or_init(std::sync::Mutex::default)
+            .lock()
+            .expect("runs mutex");
+        guard.contains(&resumed_id)
+    };
+    assert!(
+        recorded,
+        "resume must return a run this binary created: {resumed_id}"
+    );
 
     // A plain read-model tool round-trips too.
     let events = client
@@ -384,6 +414,13 @@ fn stdio_binary_answers_legacy_initialize_and_tools_list() {
         text.contains("stdio era task") || text.contains("sessionId"),
         "{text}"
     );
+    // The stdio era writes the raw control-plane JSON in the text block;
+    // record the run for the MRTR membership set.
+    if let Ok(created) = serde_json::from_str::<serde_json::Value>(text) {
+        if let Some(id) = created["id"].as_str() {
+            record_mcp_run(id);
+        }
+    }
 
     let _ = child.kill();
     let _ = child.wait();
