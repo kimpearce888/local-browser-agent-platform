@@ -462,6 +462,12 @@ pub enum SkillsCmd {
         #[arg(long)]
         helpers: Option<String>,
     },
+    /// Store a skill from inline content (MCP tool path; same PUT route).
+    PutInline {
+        name: String,
+        skill_md: String,
+        helpers: Option<String>,
+    },
     /// Delete a skill (`DELETE /api/v1/skills/{name}`).
     Delete { name: String },
 }
@@ -806,6 +812,17 @@ pub fn execute(client: &ApiClient, command: &Command) -> Result<Value, CliError>
                 }
                 client.request("PUT", &format!("/api/v1/skills/{name}"), Some(&body))
             }
+            SkillsCmd::PutInline {
+                name,
+                skill_md,
+                helpers,
+            } => {
+                let mut body = json!({"skillMd": skill_md});
+                if let Some(py) = helpers {
+                    body["helpersPy"] = json!(py);
+                }
+                client.request("PUT", &format!("/api/v1/skills/{name}"), Some(&body))
+            }
             SkillsCmd::Delete { name } => {
                 client.request("DELETE", &format!("/api/v1/skills/{name}"), None)
             }
@@ -884,6 +901,8 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
 pub fn main_entry() -> i32 {
     run(std::env::args().skip(1))
 }
+
+pub mod mcp;
 
 #[cfg(test)]
 mod tests {

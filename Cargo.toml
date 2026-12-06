@@ -37,6 +37,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 axum = { version = "0.8", features = ["ws", "multipart"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 clap = { version = "4.6", features = ["derive"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "base64", "transport-io", "transport-streamable-http-server"] }
 
 # M1-03 browser-runtime baselines (versions verified live on crates.io 2026-12-04)
 age = { version = "0.11", default-features = false, features = ["armor", "async"] }

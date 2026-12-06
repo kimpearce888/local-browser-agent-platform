@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-06 (Session 23 — M2-08 part 1 done (ADR-031): full `lbap` CLI — mcp-cli [lib] target, one JSON doc on stdout always, exit codes 0/1/2/3/4, ALL verified route groups + api passthrough, 18 tests incl. REAL spawn_serve HTTP e2e + binary-process e2e; battery RUST 257/0, SDK gate 49/2; next M2-08b: rmcp dual-era MCP server (2026-07-28 stateless server/discover + Mcp-Method/Mcp-Name routing headers + MRTR, 2025-11-25 legacy, stdio + Streamable HTTP) in the same crate — era constants already fixed there; then M2-10 acceptance gate (docs/release/M2_EVIDENCE.md + tag m2-verified)
+- **Last Updated (UTC):** 2026-12-06 (Session 24 — M2-08 DONE (ADR-031+032): full lbap CLI + dual-era MCP server on rmcp 3.12.1 (one handler serves 2026-07-28 stateless discover + SEP-2243 routing headers + SEP-2575 per-request _meta + MRTR shared ring, and 2025-11-25 legacy handshake+SSE; 23 tools = CLI dispatch reuse; stdio + bearer-protected Streamable HTTP; REAL Discover-mode rmcp client test + stdio process e2e; battery RUST 266/0); next M2-10 Milestone 2 Acceptance Gate
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
-- **Next Atomic Task:** **M2-08b** — `mcp-cli` Dual-Era MCP Server via `rmcp`: 2026-07-28 stateless core (`server/discover`, `Mcp-Method`/`Mcp-Name` routing headers, MRTR) + 2025-11-25 legacy compatibility, stdio & Streamable HTTP transports, wired to the same control-plane stores (tools = read-model queries + run/session/skills ops). Then M2-10 Milestone 2 Acceptance Gate.
+- **Next Atomic Task:** **M2-10** — Milestone 2 Acceptance Gate: assemble `docs/release/M2_EVIDENCE.md` from EXISTING verified evidence (OpenAPI route-coverage parity: M2-02 58-op surface equality + SDK gate 49 PASS/2 EXPECTED-FAIL/0 FAIL via scripts/sdk_compat_harness.py; MP4/HAR: M2-04; CLI: ADR-031 18 tests; MCP: ADR-032 9 e2e; challenge/share/viewer: ADR-029/028/027), add the one missing external leg (external Playwright-over-CDP client against a real browser session), push, and tag `m2-verified`.
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false

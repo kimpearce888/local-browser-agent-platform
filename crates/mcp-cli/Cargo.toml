@@ -14,12 +14,20 @@ path = "src/lib.rs"
 name = "lbap"
 path = "src/main.rs"
 
+[[bin]]
+name = "mcp-cli"
+path = "src/mcp_main.rs"
+
 [dependencies]
 clap = { workspace = true, features = ["env"] }
 serde_json = { workspace = true }
+rmcp = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
 reqwest = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 api-server = { path = "../api-server" }
 tokio = { workspace = true }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }

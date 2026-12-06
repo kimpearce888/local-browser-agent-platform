@@ -257,3 +257,31 @@
    returns the addr immediately; caller keeps the runtime alive.
 6. **One JSON doc on stdout even for clap usage errors** — use
    `try_parse_from` and print the failure doc yourself.
+
+
+## 2026-12-06 — M2-08b lessons (ADR-032)
+
+1. **2026-07-28 removed initialize** — `LATEST_WITH_INITIALIZE` is
+   `2025-11-25`. An initialize client negotiating against our dual-era
+   server lands on 2025-11-25 (correct); the stateless era uses
+   `server/discover` + per-request `_meta` (SEP-2575 requires
+   protocolVersion + clientCapabilities on EVERY stateless POST).
+2. **Streamable HTTP POSTs need `Accept: application/json,
+   text/event-stream`** or rmcp answers 406 (text body, not JSON).
+3. **Client auth**: `auth_header` takes the RAW token (transport adds
+   `Bearer `); `allow_stateless = true` needed to accept a sessionless
+   2026-07-28 server; client Discover mode =
+   `serve_client_with_lifecycle((), transport, ClientLifecycleMode::Discover{preferred_versions})`
+   with `StreamableHttpClientWorker::new(client, config)` +
+   `StreamableHttpClientTransport::spawn(worker)`.
+4. **Non_exhaustive rmcp types** (`Tool`, `InitializeResult`,
+   `StreamableHttpServerConfig`): construct via `new()`/`Default` then
+   assign pub fields — literal init fails with E0639.
+5. **Per-request server instances need shared state injected** — the
+   Streamable HTTP factory builds a server per request; MRTR must live
+   in an Arc owned by the router closure.
+6. **rmcp maps McpError to 4xx HTTP** — assert the JSON-RPC body's error
+   code, not the HTTP status, for protocol-level failures.
+7. **Disk: target/debug/incremental can eat GBs** — rmcp+aws-lc-sys
+   pushed the sandbox to 100%; `rm -rf target/debug/incremental`
+   recovered 1.5G without a full rebuild.
