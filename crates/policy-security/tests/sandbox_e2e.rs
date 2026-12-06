@@ -135,19 +135,28 @@ fn userns_tier_gives_private_tmpfs() {
 #[test]
 fn chromium_decision_refuses_this_process_when_restricted_root() {
     let euid = effective_uid();
-    let decision = chromium_launch_decision(
-        SandboxMode::Restricted,
-        euid,
-        &[],
-        detect_userns_status(),
-        &Helpers::probe(),
-    );
+    let userns = detect_userns_status();
+    let helpers = Helpers::probe();
+    let decision = chromium_launch_decision(SandboxMode::Restricted, euid, &[], userns, &helpers);
     if euid == 0 {
         match decision {
             policy_security::ChromiumDecision::Refused(reason) => {
                 assert!(reason.contains("native sandbox"), "{reason}");
             }
             other => panic!("root + Restricted must refuse, got {other:?}"),
+        }
+    } else if userns == policy_security::UsernsStatus::Restricted && !helpers.any_repl_helper() {
+        // Ubuntu 24.04 (e.g. the CI runner): the kernel blocks rootless
+        // userns and no helper exists — the honest refusal is CORRECT, so
+        // assert the reason instead of a launch.
+        match decision {
+            policy_security::ChromiumDecision::Refused(reason) => {
+                assert!(
+                    reason.contains("apparmor_restrict_unprivileged_userns"),
+                    "{reason}"
+                );
+            }
+            other => panic!("restricted userns + no helper must refuse, got {other:?}"),
         }
     } else {
         assert!(matches!(
