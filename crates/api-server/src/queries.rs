@@ -151,7 +151,8 @@ pub fn build_router(
     crate::viewer::build_router(viewer, state.meta.clone())
         .merge(queries.with_state(state.clone()))
         .merge(crate::v4::router().with_state(state.clone()))
-        .merge(crate::challenge::router().with_state(state))
+        .merge(crate::challenge::router().with_state(state.clone()))
+        .merge(crate::skills::router().with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics

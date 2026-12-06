@@ -84,6 +84,11 @@ class RunnerConfig:
     # Supervisor-provided, allowlisted Browser kwargs (M1-08) — never
     # contains profile paths (PSD §4; enforced by browser_options).
     browser_options: dict[str, Any] = field(default_factory=dict)
+    # M2-09 (ADR-030): Browser Use skills (SKILL.md + agent_helpers.py)
+    # — a directory root plus the skill names selected for this run.
+    # Both must be set together; a name without a root is a config error.
+    skills_dir: str | None = None
+    skills: list[str] = field(default_factory=list)
 
 
 class LlmFactory(Protocol):
@@ -153,6 +158,26 @@ class AgentRunner:
         bu = self._module()
         if self._llm is None:
             self._llm = self._llm_factory()
+        # M2-09 (ADR-030): load skills BEFORE construction so helper
+        # tools exist in the registry the Agent snapshots, and the
+        # SKILL.md bodies ride `extend_system_message` (1.0.9's
+        # extension point). A broken skill refuses the run honestly.
+        extend_system_message = None
+        if self._config.skills:
+            if not self._config.skills_dir:
+                raise RuntimeError("skills requested but no skills_dir configured")
+            from .skills import SkillError, load_skills, register_skill_tools
+
+            try:
+                bundle = load_skills(self._config.skills_dir, self._config.skills)
+            except SkillError as exc:
+                raise RuntimeError(f"skill load failed: {exc}") from exc
+            tools = self.ensure_tools()
+            registered: list[str] = []
+            for skill_name, module in bundle.helpers:
+                registered.extend(register_skill_tools(tools, module, skill_name))
+            if bundle.system_text:
+                extend_system_message = bundle.system_text
         self._agent = bu.Agent(
             first_task,
             llm=self._llm,
@@ -162,6 +187,7 @@ class AgentRunner:
             max_context_chars=self._config.max_context_chars,
             judge=not self._config.independent_judge,
             use_vision=self._config.use_vision,
+            extend_system_message=extend_system_message,
         )
         return self._agent
 

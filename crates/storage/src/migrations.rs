@@ -243,6 +243,14 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
             ON challenge_reports(session_id, detected_at);
         "#,
     ),
+    // M2-09 (ADR-030): the skill names selected for a run (JSON array
+    // of registry names). Durable so the run record is self-describing.
+    (
+        8,
+        r#"
+        ALTER TABLE runs ADD COLUMN skills TEXT;
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

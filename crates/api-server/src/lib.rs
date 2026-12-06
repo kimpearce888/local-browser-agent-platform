@@ -21,6 +21,7 @@ use serde_json::json;
 pub mod attach;
 pub mod challenge;
 pub mod queries;
+pub mod skills;
 pub mod v4;
 pub mod v4b;
 pub mod viewer;

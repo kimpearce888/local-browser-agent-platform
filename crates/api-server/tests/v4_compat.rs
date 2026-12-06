@@ -1301,6 +1301,31 @@ fn discover_cdp_port_from_disk(root: &std::path::Path) -> Option<u16> {
     ports.into_iter().next()
 }
 
+/// M2-09 (ADR-030) test seam: a full router bound to a state whose
+/// skills root is a fresh temp dir (data_root/skills).
+fn skills_env(dir: &tempfile::TempDir) -> axum::Router {
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = m2_06_config(dir, None, 3_600);
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    api_server::queries::build_router(
+        Arc::clone(&state),
+        api_server::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+            width: 1280,
+            height: 720,
+        }),
+    )
+}
+
+const SKILL_MD: &str = "---\nname: checkout-monitor\ndescription: \"Watch a checkout flow.\"\n---\n\nUse stock_probe(url) on the product page.\n";
+
+const HELPERS_PY: &str = "def stock_probe(url: str) -> str:\n    \"\"\"Probe a product URL.\"\"\"\n    return f\"stock@{url}\"\n";
+
 fn m2_06_config(
     dir: &tempfile::TempDir,
     executable: Option<std::path::PathBuf>,
@@ -1628,6 +1653,154 @@ async fn share_schema_round_trip_matches_the_vendored_contract() {
     )
     .await;
     assert!(created["shareToken"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn skills_registry_round_trips_and_validates_honestly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = skills_env(&dir);
+
+    // Empty registry: honest empty list.
+    let (status, body) = call(&app, "GET", "/api/v1/skills", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skills"], serde_json::json!([]));
+
+    // Create with a helper: files land under data_root/skills/<name>/
+    let (status, created) = call(
+        &app,
+        "PUT",
+        "/api/v1/skills/checkout-monitor",
+        Some(serde_json::json!({ "skillMd": SKILL_MD, "helpersPy": HELPERS_PY })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["name"], "checkout-monitor");
+    assert_eq!(created["hasHelpers"], true);
+    let on_disk = dir.path().join("skills/checkout-monitor");
+    assert!(on_disk.join("SKILL.md").is_file(), "SKILL.md on disk");
+    assert!(
+        on_disk.join("agent_helpers.py").is_file(),
+        "helpers on disk"
+    );
+
+    // List + detail serve the stored content.
+    let (_, list) = call(&app, "GET", "/api/v1/skills", None).await;
+    assert_eq!(list["skills"][0]["name"], "checkout-monitor");
+    let (_, detail) = call(&app, "GET", "/api/v1/skills/checkout-monitor", None).await;
+    assert_eq!(detail["description"], "Watch a checkout flow.");
+    assert!(detail["helpersPy"]
+        .as_str()
+        .unwrap_or("")
+        .contains("stock_probe"));
+
+    // Validation: name mismatch, missing description, bad python.
+    let (status, body) = call(
+        &app,
+        "PUT",
+        "/api/v1/skills/other-name",
+        Some(serde_json::json!({ "skillMd": SKILL_MD })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("does not match"));
+    let bad_md = "---\nname: no-desc\n---\nbody";
+    let (status, body) = call(
+        &app,
+        "PUT",
+        "/api/v1/skills/no-desc",
+        Some(serde_json::json!({ "skillMd": bad_md })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let bad_py = "def oops(:\n    pass\n";
+    let (status, body) = call(
+        &app,
+        "PUT",
+        "/api/v1/skills/checkout-monitor",
+        Some(serde_json::json!({ "skillMd": SKILL_MD, "helpersPy": bad_py })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["detail"].as_str().unwrap_or("").contains("line"),
+        "real python line info: {body}"
+    );
+    // The failed helper write did not clobber the stored good one.
+    let (_, detail) = call(&app, "GET", "/api/v1/skills/checkout-monitor", None).await;
+    assert!(detail["helpersPy"]
+        .as_str()
+        .unwrap_or("")
+        .contains("stock_probe"));
+
+    // Delete removes the directory; detail is then 404.
+    let (status, body) = call(&app, "DELETE", "/api/v1/skills/checkout-monitor", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(&app, "GET", "/api/v1/skills/checkout-monitor", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&app, "DELETE", "/api/v1/skills/ghost", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn run_create_with_skills_validates_and_persists_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = skills_env(&dir);
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/skills/checkout-monitor",
+        Some(serde_json::json!({ "skillMd": SKILL_MD, "helpersPy": HELPERS_PY })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Unknown skill: honest 400 naming it.
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({
+            "task": "watch stock",
+            "model": "bu-4.0-mini",
+            "skills": ["ghost"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap_or("").contains("ghost"));
+
+    // Known skills persist on the run and echo back on detail.
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({
+            "task": "watch stock",
+            "model": "bu-4.0-mini",
+            "skills": ["checkout-monitor"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["skills"], serde_json::json!(["checkout-monitor"]));
+    let rid = created["id"].as_str().unwrap().to_string();
+    let (_, detail) = call(&app, "GET", &format!("/api/v4/runs/{rid}"), None).await;
+    assert_eq!(detail["skills"], serde_json::json!(["checkout-monitor"]));
+
+    // A run without skills is honest null, never []-pretending.
+    let (_, plain) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "no skills", "model": "bu-4.0-mini"})),
+    )
+    .await;
+    let rid2 = plain["id"].as_str().unwrap().to_string();
+    let (_, detail2) = call(&app, "GET", &format!("/api/v4/runs/{rid2}"), None).await;
+    assert_eq!(detail2["skills"], Value::Null);
 }
 
 #[tokio::test]

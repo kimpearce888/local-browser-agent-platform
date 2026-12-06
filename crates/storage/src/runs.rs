@@ -178,6 +178,34 @@ impl RunStore {
         Self::set_column(db, run_id, "task", Some(task.to_string()))
     }
 
+    /// Record the skill names selected for this run (M2-09, ADR-030)
+    /// as a JSON array string.
+    pub fn set_skills(db: &Db, run_id: LbapId, names: &[String]) -> Result<(), StorageError> {
+        let json =
+            serde_json::to_string(names).map_err(|e| StorageError::Invariant(e.to_string()))?;
+        Self::set_column(db, run_id, "skills", Some(json))
+    }
+
+    /// The run's selected skill names (honest None when never set).
+    pub fn skills(db: &Db, run_id: LbapId) -> Result<Option<Vec<String>>, StorageError> {
+        let id = run_id.to_string();
+        let raw: Option<Option<String>> = db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT skills FROM runs WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(StorageError::from)
+        })?;
+        match raw {
+            None | Some(None) => Ok(None),
+            Some(Some(text)) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| StorageError::Invariant(format!("skills json: {e}"))),
+        }
+    }
+
     /// Record the agent's final result text (does NOT touch `run_status`).
     pub fn set_final_result(
         db: &Db,
@@ -276,6 +304,7 @@ impl RunStore {
             "usage",
             "model",
             "task",
+            "skills",
         ];
         if !ALLOWED.contains(&column) {
             return Err(StorageError::Invariant(format!("unknown column {column}")));

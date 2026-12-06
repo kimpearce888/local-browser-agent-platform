@@ -297,6 +297,34 @@ async fn create_run(
         .and_then(|m| m.as_str())
         .unwrap_or("bu-4.0-mini")
         .to_string();
+    // M2-09 (ADR-030): local extension — `skills` names every registry
+    // skill this run must load. Unknown names are a 400 listing them;
+    // the facade never pretends a skill exists.
+    let mut skill_names: Vec<String> = Vec::new();
+    if let Some(raw) = body.get("skills").and_then(Value::as_array) {
+        for entry in raw {
+            let Some(name) = entry.as_str() else {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "skills entries must be strings"})),
+                ));
+            };
+            if !crate::skills::valid_name(name) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("invalid skill name '{name}'")})),
+                ));
+            }
+            let dir = state.config.data_root.join("skills").join(name);
+            if !dir.join("SKILL.md").is_file() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("unknown skill '{name}'")})),
+                ));
+            }
+            skill_names.push(name.to_string());
+        }
+    }
     let db = &state.db;
 
     // Session: explicit, or created on the fly (v4 allows headless runs).
@@ -360,6 +388,9 @@ async fn create_run(
     let run = &created.record;
     storage::RunStore::set_model(db, run.id, &model).map_err(err)?;
     storage::RunStore::set_task(db, run.id, &task).map_err(err)?;
+    if !skill_names.is_empty() {
+        storage::RunStore::set_skills(db, run.id, &skill_names).map_err(err)?;
+    }
     SessionStore::set_latest_run(db, session.id, run.id).map_err(err)?;
     // The API layer records the event it just caused (workers append their
     // own later): run.created is the SDK's poll anchor.
@@ -380,13 +411,18 @@ async fn create_run(
         "eventsUrl": format!("/api/v4/runs/{}/events", run.id),
         "missingFileIds": missing_file_ids,
         "skippedVaultItems": [],
+        "skills": skill_names,
     }))
 }
 
-fn run_summary(run: &storage::RunRow) -> Value {
+fn run_summary(run: &storage::RunRow, skills: Option<&[String]>) -> Value {
     // Token totals come from the durable usage JSON when a worker has
     // reported them; before that they are honestly zero.
     let (input, output, cost) = usage_totals(run.usage.as_ref());
+    let skills_json = match skills {
+        None | Some(&[]) => Value::Null,
+        Some(names) => json!(names),
+    };
     json!({
         "id": run.id.to_string(),
         "task": run.task.clone().unwrap_or_default(),
@@ -406,6 +442,7 @@ fn run_summary(run: &storage::RunRow) -> Value {
         "totalInputTokens": input,
         "totalOutputTokens": output,
         "totalCostUsd": usd(cost),
+        "skills": skills_json,
         "createdAt": run.created_at,
         "updatedAt": run.updated_at,
     })
@@ -439,7 +476,10 @@ async fn get_run(
 ) -> ApiResult {
     let id = parse_id(&run_id)?;
     match storage::RunStore::get(&state.db, id).map_err(err)? {
-        Some(run) => ok(run_summary(&run)),
+        Some(run) => {
+            let skills = storage::RunStore::skills(&state.db, run.id).map_err(err)?;
+            ok(run_summary(&run, skills.as_deref()))
+        }
         None => Err(not_found("run")),
     }
 }
@@ -469,7 +509,8 @@ async fn cancel_run(
     )
     .map_err(err)?;
     // v4 contract: cancel returns the full RunSummary (the SDK validates it).
-    ok(run_summary(&run))
+    let skills = storage::RunStore::skills(&state.db, run.id).map_err(err)?;
+    ok(run_summary(&run, skills.as_deref()))
 }
 
 async fn list_runs(
@@ -486,7 +527,15 @@ async fn list_runs(
     }
     let limit = extract_limit(&query);
     let (start, end) = page_window(query.get("cursor").map(String::as_str), limit, runs.len());
-    let items: Vec<Value> = runs[start..end].iter().map(run_summary).collect();
+    let items: Vec<Value> = runs[start..end]
+        .iter()
+        .map(|r| {
+            // List view: skills per run cost a lookup each; the durable
+            // column read is one indexed query, honest over pretending.
+            let skills = storage::RunStore::skills(&state.db, r.id).ok().flatten();
+            run_summary(r, skills.as_deref())
+        })
+        .collect();
     let has_more = end < runs.len();
     ok(json!({
         "runs": items,

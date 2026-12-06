@@ -102,7 +102,11 @@ def _serve_env_problem() -> str | None:
     if not target.get(RUN_TASK_ENV):
         return f"{RUN_TASK_ENV} is required for --serve"
     _, problem = resolve_ctx_tokens(target[MODEL_SPEC_ENV], target.get(MODEL_CTX_ENV))
-    return problem
+    if problem:
+        return problem
+    if target.get("LBAP_SKILLS", "").strip() and not target.get("LBAP_SKILLS_DIR"):
+        return "LBAP_SKILLS requires LBAP_SKILLS_DIR"
+    return None
 
 
 def serve_once() -> int:
@@ -155,6 +159,9 @@ def serve_once() -> int:
         independent_judge=os.environ.get("LBAP_INDEPENDENT_JUDGE", "0") == "1",
         use_vision=_env_wants_vision(os.environ.get(MODEL_SPEC_ENV, "")),
         browser_options=browser_options,
+        # M2-09 (ADR-030): skills the supervisor selected for this run.
+        skills_dir=os.environ.get("LBAP_SKILLS_DIR") or None,
+        skills=[s.strip() for s in os.environ.get("LBAP_SKILLS", "").split(",") if s.strip()],
     )
 
     async def _run() -> int:

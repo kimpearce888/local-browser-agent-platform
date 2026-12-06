@@ -219,3 +219,23 @@
 7. **Assert the report you just created**: solver-dispatch tests need a
    FRESH detect before the failing dispatch, or the flag from the
    earlier successful dispatch leaks into the assertion.
+
+
+## 2026-12-06 — M2-09 lessons (ADR-030)
+
+1. **browser-use 1.0.9 has NO Agent(instructions=)** — the extension
+   points are `extend_system_message: str` and `Tools.action(docstring)`
+   (registry.functions: Tool .name/.function/.description).
+2. **The worker venv has no yaml**: parse the SKILL.md frontmatter
+   subset (top-level scalars) rather than adding a dependency.
+3. **RunStore::set_column allowlists columns** — a new runs column needs
+   the allowlist entry, not just the migration.
+4. **Python error summaries: prefer the `File "…", line N` traceback
+   line** over the bare SyntaxError line — it carries the number.
+5. **Worker config is supervisor ENV** (no per-run dispatch): durable
+   per-run selection (runs.skills, migration 8) + env delivery
+   (LBAP_SKILLS_DIR/LBAP_SKILLS) are separate layers; document both.
+6. **Register helpers BEFORE Agent construction** — the Agent snapshots
+   the Tools registry at construction time.
+7. **uv run --with browser-use-sdk==3.12.1** is required for the SDK
+   gate after a sandbox reset (the plain venv lacks the SDK).
