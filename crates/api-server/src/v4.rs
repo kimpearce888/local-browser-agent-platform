@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::response::Json;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
@@ -74,6 +75,17 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         .route(
             "/api/v4/sessions/{session_id}/share",
             get(get_share).post(create_share).put(update_share),
+        )
+        .route(
+            // M2-07 (ADR-028): the capability URL itself — an HTML page
+            // the token grants, plus the JSON it consumes. Local-only,
+            // not part of the vendored surface.
+            "/api/v4/share/{share_token}",
+            get(share_capability_page),
+        )
+        .route(
+            "/api/v4/share/{share_token}/session",
+            get(share_capability_session),
         )
         // workspaces (physical file IO under the data root)
         .route("/api/v4/workspaces", post(create_workspace))
@@ -661,6 +673,8 @@ fn cascade_delete_session(
     id: LbapId,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     QueueStore::delete_all_for_session(&state.db, id).map_err(err)?;
+    // M2-07: a purged session's capability URL must stop resolving.
+    storage::ShareStore::delete_for_session(&state.db, id).map_err(err)?;
     for run in storage::RunStore::list(&state.db, Some(&project_id()), 500).map_err(err)? {
         if run.session_id == id {
             storage::RunStore::zdr_purge(&state.db, run.id).map_err(err)?;
@@ -895,43 +909,211 @@ async fn cancel_message(
     ok(message_json(&cancelled))
 }
 
-// ------------------------------------------------------------- share (M2-07)
+// ------------------------------------------------------------- share (M2-07, ADR-028)
 
-fn share_unavailable() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "session sharing arrives with M2-07 (expiring revocable capability URLs)",
-            "plannedMilestone": "M2-07",
-        })),
-    )
+/// The v4 `SessionShareInfo` view: exactly the 7 schema fields (camelCase),
+/// `isActive` reported as READ-TIME truth (an expired link is not active).
+fn share_view(row: &storage::ShareRow, host: &str) -> Value {
+    json!({
+        "id": row.id.to_string(),
+        "shareToken": row.share_token,
+        "sessionId": row.session_id.to_string(),
+        "isActive": row.effectively_active(chrono::Utc::now()),
+        "viewCount": row.view_count,
+        "createdAt": row.created_at,
+        "shareUrl": format!("http://{host}/api/v4/share/{}", row.share_token),
+    })
+}
+
+fn host_from_headers(headers: &axum::http::HeaderMap) -> String {
+    headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("127.0.0.1")
+        .to_string()
 }
 
 async fn get_share(
     State(state): State<Arc<ControlPlaneState>>,
+    headers: axum::http::HeaderMap,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    // Real local state: nothing is shared until M2-07 exists.
     let id = parse_id(&session_id)?;
     SessionStore::get(&state.db, id)
         .map_err(err)?
         .ok_or_else(|| not_found("session"))?;
-    // v4 contract (SessionShareInfo | null): nothing shared locally = null,
-    // which the SDK maps to `None` ("never shared"). Honest local state.
-    let _ = id;
-    Ok(Json(Value::Null))
+    // v4 contract (SessionShareInfo | null): never shared = null, which
+    // the SDK maps to `None` ("never shared"). Honest local state.
+    match storage::ShareStore::get_by_session(&state.db, id).map_err(err)? {
+        None => Ok(Json(Value::Null)),
+        Some(row) => Ok(Json(share_view(&row, &host_from_headers(&headers)))),
+    }
 }
 
+/// POST = enable/re-enable. The SDK contract says the token is REUSED
+/// when one exists, so this is a durable upsert (fresh TTL window).
 async fn create_share(
-    AxumPath(_session_id): AxumPath<String>,
+    State(state): State<Arc<ControlPlaneState>>,
+    headers: axum::http::HeaderMap,
+    AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    Err(share_unavailable())
+    let id = parse_id(&session_id)?;
+    SessionStore::get(&state.db, id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("session"))?;
+    let row = storage::ShareStore::create_or_enable(&state.db, id, state.config.share_ttl_secs)
+        .map_err(err)?;
+    Ok(Json(share_view(&row, &host_from_headers(&headers))))
 }
 
+/// PUT = flip the capability on/off. Off is a durable revoke; on is a
+/// re-grant (fresh TTL). Sharing must exist first — the cloud contract
+/// answers 404 for a never-created share.
 async fn update_share(
-    AxumPath(_session_id): AxumPath<String>,
+    State(state): State<Arc<ControlPlaneState>>,
+    headers: axum::http::HeaderMap,
+    AxumPath(session_id): AxumPath<String>,
+    body: Option<Json<Value>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    Err(share_unavailable())
+    let id = parse_id(&session_id)?;
+    SessionStore::get(&state.db, id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("session"))?;
+    let Json(body) = body.unwrap_or(Json(json!({})));
+    let is_active = body
+        .get("isActive")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"detail": "isActive (bool) is required"})),
+            )
+        })?;
+    // 404 honestly when the session was never shared.
+    if storage::ShareStore::get_by_session(&state.db, id)
+        .map_err(err)?
+        .is_none()
+    {
+        return Err(not_found("session share"));
+    }
+    let row =
+        storage::ShareStore::set_active(&state.db, id, is_active, state.config.share_ttl_secs)
+            .map_err(err)?;
+    Ok(Json(share_view(&row, &host_from_headers(&headers))))
+}
+
+/// The capability URL: token-only access to a session page. 404 when the
+/// token is unknown, revoked or past its expiry — the read-time truth.
+async fn share_capability_page(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(share_token): AxumPath<String>,
+) -> impl IntoResponse {
+    let row = storage::ShareStore::get_by_token(&state.db, &share_token)
+        .ok()
+        .flatten();
+    let now = chrono::Utc::now();
+    match row {
+        Some(row) if row.effectively_active(now) => {
+            let _ = storage::ShareStore::increment_views(&state.db, &row.share_token);
+            axum::response::Html(share_page_html(&share_token)).into_response()
+        }
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "share link is not available (unknown, revoked or expired)"})),
+        )
+            .into_response(),
+    }
+}
+
+/// The page's data source: session summary + the live viewer URL when a
+/// real tree is running (M2-06 seam). No page render -> no view_count bump.
+async fn share_capability_session(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(share_token): AxumPath<String>,
+) -> ApiResult {
+    let row = storage::ShareStore::get_by_token(&state.db, &share_token)
+        .map_err(err)?
+        .ok_or_else(|| not_found("share link"))?;
+    if !row.effectively_active(chrono::Utc::now()) {
+        return Err(not_found("share link"));
+    }
+    let s = SessionStore::get(&state.db, row.session_id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("session"))?;
+    let viewer_url = state
+        .browser_rt
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&row.session_id)
+        .and_then(|lb| lb.live_url.clone());
+    ok(json!({
+        "sessionId": s.id.to_string(),
+        "status": v4_session_status(&s),
+        "title": s.title,
+        "task": s.task,
+        "viewerUrl": viewer_url,
+        "viewCount": row.view_count,
+    }))
+}
+
+fn v4_session_status(s: &storage::SessionRow) -> String {
+    // Same mapping the v4 session views already use (SDK-verified).
+    s.status.to_string()
+}
+
+/// Self-contained share page (ADR-028): fetches `./session` and embeds
+/// the live viewer when the session owns a real browser tree.
+fn share_page_html(token: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared session — {token}</title>
+<style>
+  body {{ margin: 0; background: #101014; color: #e8e8ee;
+         font: 16px/1.5 system-ui, sans-serif; min-height: 100vh; }}
+  main {{ max-width: 960px; margin: 0 auto; padding: 24px 16px; }}
+  h1 {{ font-size: clamp(1.2rem, 3vw, 1.8rem); margin: 0 0 4px; }}
+  .meta {{ color: #9a9aa8; font-size: clamp(0.8rem, 2vw, 0.9rem); margin-bottom: 16px; }}
+  iframe {{ width: 100%%; height: min(70vh, 720px); border: 1px solid #2a2a34;
+            border-radius: 8px; background: #000; }}
+  .none {{ color: #9a9aa8; font-style: italic; }}
+</style>
+</head>
+<body>
+<main>
+<h1>Shared session</h1>
+<div class="meta" id="meta">loading…</div>
+<div id="viewer"></div>
+</main>
+<script>
+fetch('./session').then(r => {{ if (!r.ok) throw new Error('unavailable'); return r.json(); }})
+.then(s => {{
+  document.getElementById('meta').textContent =
+    'session ' + s.sessionId + ' — status: ' + s.status +
+    (s.title ? ' — ' + s.title : '') + ' — views: ' + s.viewCount;
+  const viewer = document.getElementById('viewer');
+  if (s.viewerUrl) {{
+    const f = document.createElement('iframe');
+    f.src = s.viewerUrl;
+    f.title = 'live browser view';
+    viewer.appendChild(f);
+  }} else {{
+    viewer.innerHTML = '<p class="none">No live browser is running for this session.</p>';
+  }}
+}})
+.catch(() => {{
+  document.getElementById('meta').textContent = 'This share link is no longer available.';
+}});
+</script>
+</body>
+</html>
+"#,
+        token = token
+    )
 }
 
 // ------------------------------------------------------------- (continued in v4b.rs)

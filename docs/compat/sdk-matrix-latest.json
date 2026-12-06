@@ -1,7 +1,7 @@
 {
   "summary": {
-    "PASS": 43,
-    "EXPECTED-FAIL": 4
+    "PASS": 49,
+    "EXPECTED-FAIL": 2
   },
   "results": [
     {
@@ -130,14 +130,34 @@
       "detail": "returned QueuedMessage"
     },
     {
-      "method": "sessions.create_share (501 M2-07)",
-      "result": "EXPECTED-FAIL",
-      "detail": "HTTP 501 (declared gap)"
+      "method": "sessions.create_share (M2-07)",
+      "result": "PASS",
+      "detail": "returned SessionShareInfo"
     },
     {
-      "method": "sessions.update_share (501 M2-07)",
-      "result": "EXPECTED-FAIL",
-      "detail": "HTTP 501 (declared gap)"
+      "method": "sessions.create_share schema",
+      "result": "PASS",
+      "detail": "token=01a249a6\u2026 url=http://127.0.0.1:34925/api/v4/share/01a249a66c3377cba6085780189575a6"
+    },
+    {
+      "method": "sessions.create_share reuses the token",
+      "result": "PASS",
+      "detail": "POST is a durable upsert (SDK contract)"
+    },
+    {
+      "method": "sessions.update_share (M2-07 revoke)",
+      "result": "PASS",
+      "detail": "returned SessionShareInfo"
+    },
+    {
+      "method": "sessions.share revoked state",
+      "result": "PASS",
+      "detail": "isActive=False"
+    },
+    {
+      "method": "sessions.share re-enabled",
+      "result": "PASS",
+      "detail": "isActive=True"
     },
     {
       "method": "sessions.purge",

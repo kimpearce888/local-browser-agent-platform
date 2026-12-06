@@ -173,3 +173,27 @@
    queries::build_router, connect via tokio-tungstenite, assert the lease
    snapshot AND a frame with payload > 100 bytes — schema-shaped stubs
    would not catch a dead multiplexer.
+
+
+## 2026-12-06 — M2-07 lessons (ADR-028)
+
+1. **Idempotent patch scripts must guard EVERY replacement**: the
+   config-literal loop (`src.replace(...)` without a `new in src` guard)
+   ran twice when the script was re-invoked and duplicated
+   `share_ttl_secs` five times across three files. Guard or count first.
+2. **rusqlite FromSqlConversionFailure takes Box<dyn Error>** —
+   `e.to_string().into()`, not the bare String.
+3. **SessionState has NO Stopped variant** (Queued/Dispatching/Running/
+   Completed/Failed/Cancelled); session status strings come from
+   `s.status.to_string()` — never hand-map.
+4. **Patching `.route(...)` chains**: match the FULL route entry
+   including its closing paren; a partial anchor leaves a stray `)` and
+   axum reports it as an unmatched delimiter at the fn brace.
+5. **SDK docstrings are contracts**: create_share's "reusing its token
+   if one exists" made POST an upsert (no rotation), and get_share's
+   null mapping made "never shared" an honest null — both verified
+   against browser_use_sdk 3.12.1 source before implementing.
+6. **Read-time truth for expiry**: report `isActive=false` for an
+   expired-but-active row (effectively_active(now)) instead of mutating
+   on read; capability routes re-check the same predicate so the URL
+   and the view can never disagree.

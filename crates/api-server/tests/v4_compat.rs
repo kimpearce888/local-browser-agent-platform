@@ -158,6 +158,7 @@ fn env() -> TestEnv {
         lm_studio_url: "http://127.0.0.1:9".to_string(),
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: 3_600,
+        share_ttl_secs: 86_400,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1286,6 +1287,7 @@ fn m2_06_config(
         lm_studio_url: "http://127.0.0.1:9".to_string(),
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: timeout_secs,
+        share_ttl_secs: 3_600,
     }
 }
 
@@ -1306,6 +1308,295 @@ async fn serve_full_router(state: Arc<api_server::queries::ControlPlaneState>) -
         axum::serve(listener, router).await.expect("serve");
     });
     format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn share_lifecycle_create_revoke_reenable_rotate_and_purge() {
+    let e = env();
+    let app = e.app.clone();
+    let (status, run) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "share target", "model": "bu-4.0-mini"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let sid = run["sessionId"].as_str().unwrap().to_string();
+
+    // POST = enable, schema-exact SessionShareInfo with a REAL capability
+    // URL on this host.
+    let (status, share) = call(&app, "POST", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(status, StatusCode::OK, "{share}");
+    for key in [
+        "id",
+        "shareToken",
+        "sessionId",
+        "isActive",
+        "viewCount",
+        "createdAt",
+        "shareUrl",
+    ] {
+        assert!(share.get(key).is_some(), "missing {key} in {share}");
+    }
+    let token = share["shareToken"].as_str().unwrap().to_string();
+    assert_eq!(token.len(), 32, "32-hex capability token");
+    assert!(share["shareUrl"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("/api/v4/share/{token}")));
+    assert_eq!(share["isActive"], true);
+    assert_eq!(share["viewCount"], 0);
+
+    // GET returns the same link; never-shared sessions return honest null.
+    let (_, got) = call(&app, "GET", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(got["shareToken"], token);
+
+    // The capability page renders and bumps the view count; the JSON
+    // data source exposes the session without viewer (no live tree).
+    let (status, page) = call(&app, "GET", &format!("/api/v4/share/{token}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (_, session_json) =
+        call(&app, "GET", &format!("/api/v4/share/{token}/session"), None).await;
+    assert_eq!(session_json["sessionId"], sid.as_str());
+    assert_eq!(session_json["viewerUrl"], Value::Null);
+    let (_, after_view) = call(&app, "GET", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(after_view["viewCount"], 1, "page render counted once");
+
+    // Revoke: durable, the capability URL stops resolving honestly.
+    let (_, revoked) = call(
+        &app,
+        "PUT",
+        &format!("/api/v4/sessions/{sid}/share"),
+        Some(serde_json::json!({"isActive": false})),
+    )
+    .await;
+    assert_eq!(revoked["isActive"], false);
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}/session"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Re-enable: a re-grant with a fresh TTL window.
+    let (_, re_on) = call(
+        &app,
+        "PUT",
+        &format!("/api/v4/sessions/{sid}/share"),
+        Some(serde_json::json!({"isActive": true})),
+    )
+    .await;
+    assert_eq!(re_on["isActive"], true);
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // POST again REUSES the token (SDK contract), it does not rotate.
+    let (_, again) = call(&app, "POST", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(again["shareToken"], token, "token reuse");
+
+    // ZDR purge removes the share with the session.
+    let (status, _) = call(&app, "DELETE", &format!("/api/v4/sessions/{sid}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&app, "GET", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn share_unknown_and_never_shared_are_honest_404s() {
+    let e = env();
+    let app = e.app.clone();
+    // Unknown session: 404 (the cloud contract).
+    let (status, _) = call(
+        &app,
+        "GET",
+        "/api/v4/sessions/00000000-0000-7000-8000-000000000000/share",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Never-shared session: PUT has nothing to flip -> 404.
+    let (_, run) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "no share yet", "model": "bu-4.0-mini"})),
+    )
+    .await;
+    let sid = run["sessionId"].as_str().unwrap().to_string();
+    let (status, detail) = call(
+        &app,
+        "PUT",
+        &format!("/api/v4/sessions/{sid}/share"),
+        Some(serde_json::json!({"isActive": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{detail}");
+    // GET before any share: honest null (SDK maps to None).
+    let (status, body) = call(&app, "GET", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Value::Null);
+    // Bogus capability token: 404.
+    let (status, _) = call(
+        &app,
+        "GET",
+        "/api/v4/share/deadbeefdeadbeefdeadbeefdeadbeef",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // PUT without the required isActive: 422.
+    let (status, _) = call(&app, "POST", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "PUT", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn share_ttl_expiry_is_enforced_at_read_time() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = ControlPlaneConfig {
+        data_root: dir.path().to_path_buf(),
+        browsers_cache_root: dir.path().join("browsers-cache"),
+        chromium_path: None,
+        worker_dir: None,
+        uv: None,
+        lm_studio_url: "http://127.0.0.1:9".to_string(),
+        ollama_url: "http://127.0.0.1:9".to_string(),
+        browser_session_timeout_secs: 3_600,
+        share_ttl_secs: 1,
+    };
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app = api_server::v4::router().with_state(Arc::clone(&state));
+    let (_, run) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "expires", "model": "bu-4.0-mini"})),
+    )
+    .await;
+    let sid = run["sessionId"].as_str().unwrap().to_string();
+    let (_, share) = call(&app, "POST", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    let token = share["shareToken"].as_str().unwrap().to_string();
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}"), None).await;
+    assert_eq!(status, StatusCode::OK, "fresh link works");
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    // Expired: the view reports the read-time truth...
+    let (_, after) = call(&app, "GET", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    assert_eq!(after["isActive"], false, "expired link is not active");
+    // ...and the capability URL stops resolving.
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}/session"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn share_of_a_live_browser_session_exposes_the_real_viewer() {
+    let Some(executable) = find_test_chromium_m2_06() else {
+        eprintln!("skipping share viewer test: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = ControlPlaneConfig {
+        data_root: dir.path().to_path_buf(),
+        browsers_cache_root: dir.path().join("browsers-cache"),
+        chromium_path: Some(executable),
+        worker_dir: None,
+        uv: None,
+        lm_studio_url: "http://127.0.0.1:9".to_string(),
+        ollama_url: "http://127.0.0.1:9".to_string(),
+        browser_session_timeout_secs: 3_600,
+        share_ttl_secs: 3_600,
+    };
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: api_server::ServerMeta::current(),
+    });
+    let app = api_server::v4::router().with_state(Arc::clone(&state));
+    let (status, br) = call(
+        &app,
+        "POST",
+        "/api/v4/browsers",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{br}");
+    let sid = br["id"].as_str().unwrap().to_string();
+    let (_, share) = call(&app, "POST", &format!("/api/v4/sessions/{sid}/share"), None).await;
+    let token = share["shareToken"].as_str().unwrap().to_string();
+    // The capability page's JSON exposes the M2-06 live viewer URL.
+    let (_, session_json) =
+        call(&app, "GET", &format!("/api/v4/share/{token}/session"), None).await;
+    let viewer = session_json["viewerUrl"].as_str().expect("real viewerUrl");
+    assert!(
+        viewer.ends_with(&format!("/api/v1/viewer/{sid}/live")),
+        "{viewer}"
+    );
+    // Revoking stops the capability at every door.
+    let _ = call(
+        &app,
+        "PUT",
+        &format!("/api/v4/sessions/{sid}/share"),
+        Some(serde_json::json!({"isActive": false})),
+    )
+    .await;
+    let (status, _) = call(&app, "GET", &format!("/api/v4/share/{token}/session"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let _ = call(
+        &app,
+        "PATCH",
+        &format!("/api/v4/browsers/{sid}"),
+        Some(serde_json::json!({"action": "stop"})),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn share_schema_round_trip_matches_the_vendored_contract() {
+    let e = env();
+    let doc: Value = openapi();
+    let app = e.app.clone();
+    let (_, run) = call(
+        &app,
+        "POST",
+        "/api/v4/runs",
+        Some(serde_json::json!({"task": "schema check", "model": "bu-4.0-mini"})),
+    )
+    .await;
+    let sid = run["sessionId"].as_str().unwrap().to_string();
+    let created = assert_v4(
+        &doc,
+        &app,
+        "POST",
+        &format!("/api/v4/sessions/{sid}/share"),
+        None,
+        Some("SessionShareInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    let _ = assert_v4(
+        &doc,
+        &app,
+        "PUT",
+        &format!("/api/v4/sessions/{sid}/share"),
+        Some(serde_json::json!({"isActive": false})),
+        Some("SessionShareInfo"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(created["shareToken"].as_str().is_some());
 }
 
 #[tokio::test]
@@ -1540,6 +1831,7 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         lm_studio_url: "http://127.0.0.1:9".to_string(),
         ollama_url: "http://127.0.0.1:9".to_string(),
         browser_session_timeout_secs: 3_600,
+        share_ttl_secs: 86_400,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -2030,25 +2322,16 @@ async fn share_routes_are_honest_about_the_milestone_boundary() {
         share.is_null(),
         "unshared session must answer null, got {share}"
     );
-    // POST/PUT are M2-07 (capability URLs): honest 501.
+    // M2-07 shipped: POST now enables the capability (schema-validated),
+    // so the old 501 boundary became a working, revocable surface.
     assert_v4(
         &doc,
         app,
         "POST",
         &format!("/api/v4/sessions/{session}/share"),
         None,
-        None,
-        StatusCode::NOT_IMPLEMENTED,
-    )
-    .await;
-    assert_v4(
-        &doc,
-        app,
-        "PUT",
-        &format!("/api/v4/sessions/{session}/share"),
-        None,
-        None,
-        StatusCode::NOT_IMPLEMENTED,
+        Some("SessionShareInfo"),
+        StatusCode::OK,
     )
     .await;
 }

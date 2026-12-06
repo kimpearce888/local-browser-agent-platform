@@ -15,9 +15,11 @@ pub use registries::{
     ExtensionRow, ExtensionStore, FeedbackRow, FeedbackStore, NetworkPolicyRow, NetworkPolicyStore,
 };
 pub use sessions::{SessionPatch, SessionRow, SessionStore};
+pub use share::{ShareRow, ShareStore};
 pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
 pub mod runs;
 pub mod sessions;
+pub mod share;
 pub mod workspaces;
 
 pub use artifacts::{default_store_root, ArtifactError, ArtifactStore};

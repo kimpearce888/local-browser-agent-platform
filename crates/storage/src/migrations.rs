@@ -202,6 +202,25 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         );
         "#,
     ),
+    // M2-07 (ADR-028): durable share links — one row per session (the
+    // SDK contract reuses the existing token on re-enable), unique
+    // capability token, revocable flag and a nullable expiry.
+    (
+        6,
+        r#"
+        CREATE TABLE IF NOT EXISTS share_links (
+            id          TEXT PRIMARY KEY,
+            session_id  TEXT NOT NULL UNIQUE,
+            share_token TEXT NOT NULL UNIQUE,
+            is_active   INTEGER NOT NULL DEFAULT 1,
+            view_count  INTEGER NOT NULL DEFAULT 0,
+            expires_at  TEXT,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_share_links_token ON share_links(share_token);
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

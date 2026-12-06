@@ -141,8 +141,17 @@ def main() -> int:
             if mid is not None:
                 check("sessions.get_message", lambda: client.sessions.get_message(run.session_id, mid))
                 check("sessions.remove_message", lambda: client.sessions.remove_message(run.session_id, mid))
-        check("sessions.create_share (501 M2-07)", lambda: client.sessions.create_share(run.session_id), expect_status=(501,))
-        check("sessions.update_share (501 M2-07)", lambda: client.sessions.update_share(run.session_id, is_active=True), expect_status=(501,))
+        share = check("sessions.create_share (M2-07)", lambda: client.sessions.create_share(run.session_id))
+        if share is not None:
+            record("sessions.create_share schema", bool(share.share_token) and share.share_url.endswith(f"/api/v4/share/{share.share_token}") and share.is_active, f"token={share.share_token[:8]}… url={share.share_url}")
+            record("sessions.create_share reuses the token", client.sessions.create_share(run.session_id).share_token == share.share_token, "POST is a durable upsert (SDK contract)")
+        check("sessions.update_share (M2-07 revoke)", lambda: client.sessions.update_share(run.session_id, is_active=False))
+        if share is not None:
+            after = client.sessions.get_share(run.session_id)
+            record("sessions.share revoked state", after is not None and after.share_token == share.share_token and not after.is_active, f"isActive={after.is_active if after else None}")
+            client.sessions.update_share(run.session_id, is_active=True)
+            re_on = client.sessions.get_share(run.session_id)
+            record("sessions.share re-enabled", re_on is not None and re_on.is_active, f"isActive={re_on.is_active if re_on else None}")
         check("sessions.purge", lambda: client.sessions.purge(run.session_id))
 
         print("== browsers")

@@ -57,6 +57,8 @@ pub struct ControlPlaneConfig {
     /// ADR-027: a browser session tree older than this is reaped by the
     /// background loop (timeoutAt is reported as started + this value).
     pub browser_session_timeout_secs: u64,
+    /// ADR-028: share-link TTL window in seconds (0 = never expires).
+    pub share_ttl_secs: u64,
 }
 
 impl ControlPlaneConfig {
@@ -92,6 +94,10 @@ impl ControlPlaneConfig {
                 .ok()
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(3_600),
+            share_ttl_secs: std::env::var("LBAP_SHARE_TTL_SECS")
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(86_400),
         }
     }
 }
@@ -604,6 +610,7 @@ mod tests {
             lm_studio_url: "http://127.0.0.1:9".to_string(), // unreachable port
             ollama_url: "http://127.0.0.1:9".to_string(),
             browser_session_timeout_secs: 3_600,
+            share_ttl_secs: 86_400,
         };
         (
             Arc::new(ControlPlaneState {
@@ -626,6 +633,7 @@ mod tests {
             lm_studio_url: "http://127.0.0.1:9".to_string(),
             ollama_url: "http://127.0.0.1:9".to_string(),
             browser_session_timeout_secs: 3_600,
+            share_ttl_secs: 86_400,
         }
     }
 
@@ -649,6 +657,7 @@ mod tests {
             lm_studio_url: format!("http://127.0.0.1:{port}"),
             ollama_url: "http://127.0.0.1:9".to_string(),
             browser_session_timeout_secs: 3_600,
+            share_ttl_secs: 86_400,
         };
         let state = Arc::new(ControlPlaneState {
             db: Arc::new(db),
