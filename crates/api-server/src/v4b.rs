@@ -202,7 +202,7 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
         let _ = viewer.detach().await;
     }
     let supervisor = Arc::clone(&state.browser_rt.supervisor);
-    let opts = launch_options();
+    let opts = launch_options(state.config.sandbox_mode).unwrap_or_default();
     let stopped = tokio::task::spawn_blocking(move || {
         let mut lease = lock_lease(&lb_lease);
         supervisor.stop(&mut lb_handle, &mut lease, id, &opts)
@@ -271,15 +271,29 @@ pub async fn reap_expired_browsers(state: &Arc<ControlPlaneState>) -> usize {
     reaped
 }
 
-fn launch_options() -> LaunchOptions {
+/// ADR-033: Chromium launch args flow through the Split Sandbox policy.
+/// Restricted mode keeps the native sandbox (filters `--no-sandbox`, refuses
+/// root honestly); TrustedHost is the explicit opt-in that restores the
+/// M1-11 root-in-sandbox behavior.
+fn launch_options(mode: policy_security::SandboxMode) -> Result<LaunchOptions, String> {
     // M1-11 probe lessons: `--no-sandbox` is required when running as
     // root, and `--disable-gpu` kills compositing in this sandbox
     // (software GL paints fine).
-    LaunchOptions {
-        headless: true,
-        extra_args: vec!["--no-sandbox".into(), "--window-size=1280,720".into()],
-        devtools_timeout_ms: 20_000,
-        ..LaunchOptions::default()
+    let base = vec!["--window-size=1280,720".into()];
+    match policy_security::chromium_launch_decision(
+        mode,
+        policy_security::effective_uid(),
+        &base,
+        policy_security::detect_userns_status(),
+        &policy_security::Helpers::probe(),
+    ) {
+        policy_security::ChromiumDecision::Args(extra_args) => Ok(LaunchOptions {
+            headless: true,
+            extra_args,
+            devtools_timeout_ms: 20_000,
+            ..LaunchOptions::default()
+        }),
+        policy_security::ChromiumDecision::Refused(reason) => Err(reason),
     }
 }
 
@@ -924,7 +938,10 @@ pub async fn create_browser_session(
                     .acquire(session_id)
                     .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
                 let supervisor = Arc::clone(&state.browser_rt.supervisor);
-                let opts = launch_options();
+                let opts = launch_options(state.config.sandbox_mode)
+                    .map_err(|reason| launch_failure(s.id, &reason))?;
+                let mode = state.config.sandbox_mode;
+                let _ = mode;
                 let lease_for_launch = Arc::clone(&lease);
                 let launched = tokio::task::spawn_blocking(move || {
                     let guard = lease_for_launch

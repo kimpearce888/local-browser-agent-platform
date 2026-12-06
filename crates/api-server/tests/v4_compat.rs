@@ -160,6 +160,7 @@ fn env() -> TestEnv {
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 86_400,
         captcha_solver_url: None,
+        sandbox_mode: policy_security::SandboxMode::TrustedHost,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1342,6 +1343,9 @@ fn m2_06_config(
         browser_session_timeout_secs: timeout_secs,
         share_ttl_secs: 3_600,
         captcha_solver_url: None,
+        // ADR-033: the harness runs as root in CI — TrustedHost is the
+        // EXPLICIT opt-in (production default Restricted refuses root).
+        sandbox_mode: policy_security::SandboxMode::TrustedHost,
     }
 }
 
@@ -1522,6 +1526,7 @@ async fn share_ttl_expiry_is_enforced_at_read_time() {
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 1,
         captcha_solver_url: None,
+        sandbox_mode: policy_security::SandboxMode::Restricted,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -1573,6 +1578,7 @@ async fn share_of_a_live_browser_session_exposes_the_real_viewer() {
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 3_600,
         captcha_solver_url: None,
+        sandbox_mode: policy_security::SandboxMode::TrustedHost,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -2504,6 +2510,7 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 86_400,
         captcha_solver_url: None,
+        sandbox_mode: policy_security::SandboxMode::TrustedHost,
     };
     let state = Arc::new(ControlPlaneState {
         db: db.clone(),
@@ -2636,6 +2643,70 @@ async fn boot_reconciliation_marks_orphaned_browser_sessions_stopped() {
     // Plain agent sessions (no launch marker) are untouched: run the
     // reconcile again and the count stays at zero.
     assert_eq!(api_server::v4b::reconcile_orphaned_browsers(&env.db), 0);
+}
+
+#[tokio::test]
+async fn restricted_mode_refuses_root_chromium_launch_honestly() {
+    // M3-01 (ADR-033): Restricted + root (uid 0) is an honest 502 refusal
+    // with the sandbox reason — never a silent `--no-sandbox` downgrade.
+    if policy_security::effective_uid() != 0 {
+        eprintln!("skipping: this test asserts the ROOT refusal path");
+        return;
+    }
+    let Some(executable) = find_test_chromium() else {
+        eprintln!("skipping: no chromium binary found");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    storage::migrations::apply(&db).expect("migrations");
+    let config = ControlPlaneConfig {
+        data_root: dir.path().to_path_buf(),
+        browsers_cache_root: dir.path().join("browsers-cache"),
+        chromium_path: Some(executable),
+        worker_dir: None,
+        uv: None,
+        lm_studio_url: "http://127.0.0.1:9".to_string(),
+        ollama_url: "http://127.0.0.1:9".to_string(),
+        browser_session_timeout_secs: 3_600,
+        share_ttl_secs: 86_400,
+        captcha_solver_url: None,
+        sandbox_mode: policy_security::SandboxMode::Restricted,
+    };
+    let state = Arc::new(ControlPlaneState {
+        db: db.clone(),
+        browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
+        config,
+        meta: ServerMeta::current(),
+    });
+    let app = v4::router().with_state(state);
+
+    let res = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v4/browsers")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({"browserScreenWidth": 1280}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_GATEWAY,
+        "root+Restricted must refuse"
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    let detail = body["detail"].as_str().unwrap_or("");
+    assert!(detail.contains("native sandbox"), "{detail}");
+    assert!(detail.contains("trusted-host"), "{detail}");
 }
 
 #[tokio::test]

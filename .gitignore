@@ -45,3 +45,8 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/settings.json
+
+# crash dumps (chromium/unshare tests)
+core
+core.*
+!core.mk

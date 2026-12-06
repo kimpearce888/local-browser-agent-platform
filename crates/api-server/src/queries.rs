@@ -62,6 +62,10 @@ pub struct ControlPlaneConfig {
     /// ADR-029: external CAPTCHA solver adapter URL (None = solve is an
     /// honest 409 — no adapter configured).
     pub captcha_solver_url: Option<String>,
+    /// ADR-033: Split Sandbox mode (PSD §3.4). Default Restricted:
+    /// Chromium keeps its native sandbox (root launch refused honestly);
+    /// `trusted-host` is an explicit operator opt-in.
+    pub sandbox_mode: policy_security::SandboxMode,
 }
 
 impl ControlPlaneConfig {
@@ -105,6 +109,14 @@ impl ControlPlaneConfig {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            sandbox_mode: match std::env::var("LBAP_SANDBOX_MODE") {
+                Ok(raw) => policy_security::SandboxMode::parse(&raw).unwrap_or_else(|e| {
+                    // Unknown values must NOT silently pick a mode.
+                    eprintln!("split-sandbox config error: {e}");
+                    policy_security::SandboxMode::default()
+                }),
+                Err(_) => policy_security::SandboxMode::default(),
+            },
         }
     }
 }
@@ -621,6 +633,7 @@ mod tests {
             browser_session_timeout_secs: 3_600,
             share_ttl_secs: 86_400,
             captcha_solver_url: None,
+            sandbox_mode: policy_security::SandboxMode::TrustedHost,
         };
         (
             Arc::new(ControlPlaneState {
@@ -645,6 +658,7 @@ mod tests {
             browser_session_timeout_secs: 3_600,
             share_ttl_secs: 86_400,
             captcha_solver_url: None,
+            sandbox_mode: policy_security::SandboxMode::TrustedHost,
         }
     }
 
@@ -670,6 +684,7 @@ mod tests {
             browser_session_timeout_secs: 3_600,
             share_ttl_secs: 86_400,
             captcha_solver_url: None,
+            sandbox_mode: policy_security::SandboxMode::TrustedHost,
         };
         let state = Arc::new(ControlPlaneState {
             db: Arc::new(db),

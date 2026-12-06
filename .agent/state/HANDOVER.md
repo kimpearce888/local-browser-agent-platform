@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-06 (Session 25 — MILESTONE 2 COMPLETE: M2-10 gate closed — docs/release/M2_EVIDENCE.md + tag m2-verified; all acceptance legs verified fresh (OpenAPI parity 29 tests, SDK gate 49/2/0, NEW external Playwright-over-CDP leg via scripts/playwright_cdp_harness.py, MP4/HAR state machine, CLI 14 + MCP 9 tests); battery fmt-check ok/clippy 0/RUST 266/0/pytest 96/0/strict PASS/CI success; next M3-01 Split Sandbox
+- **Last Updated (UTC):** 2026-12-06 (Session 26 — M3-01 Split Sandbox DONE (ADR-033): policy-security/sandbox.rs — Restricted(default)/TrustedHost(explicit, strict parse), chromium native-sandbox intact under Restricted with honest root 502 refusal + userns detection (procfs + REAL unshare probe), REPL plan audited (HOME pinned to workspace, denylist double-removed, ForbiddenSet refuses profile-dir/$HOME/keyring refs) with Bubblewrap/UsernsMount(live-verified: host /tmp invisible)/EnvHardened tiers; wired ControlPlaneConfig.sandbox_mode + v4b::launch_options; 18 policy tests + v4_compat refusal e2e; next M3-02
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 3 — Split-Sandbox Security, Vaults, Workflows & Multi-Agent Teams
-- **Next Atomic Task:** **M3-01** — Split Sandbox in `policy-security`: separate Chromium isolation (native sandbox intact / container or OS sandbox) from the Python REPL sandbox (zero access to the Chromium profile dir, `$HOME`, SSH/keyring sockets); handle Ubuntu 24.04 AppArmor userns detection honestly WITHOUT silent downgrade to Trusted Host (detect + report + explicit config).
+- **Next Atomic Task:** read `.agent/state/TODO.md` M3 list — **M3-02+** per TODO order (vaults / split-plane egress proxy engine in policy-security, LBAP netd, workflow DAG per M3-06 layout).
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false

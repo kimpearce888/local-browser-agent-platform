@@ -14,6 +14,7 @@ path = "src/main.rs"
 agent-runtime = { workspace = true }
 axum = { workspace = true }
 browser-runtime = { workspace = true }
+policy-security = { workspace = true }
 storage = { workspace = true }
 core-domain = { workspace = true }
 futures-util = { workspace = true }
@@ -32,6 +33,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
+policy-security = { workspace = true }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
 

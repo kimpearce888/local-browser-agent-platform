@@ -24,6 +24,7 @@ storage = { path = "crates/storage" }
 agent-runtime = { path = "crates/agent-runtime" }
 api-server = { path = "crates/api-server" }
 browser-runtime = { path = "crates/browser-runtime" }
+policy-security = { path = "crates/policy-security" }
 
 # Verified upstream baselines (see docs/adr/0010-rust-workspace-baseline.md)
 serde = { version = "1.0", features = ["derive"] }

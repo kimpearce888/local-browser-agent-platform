@@ -12,6 +12,7 @@ core-domain = { workspace = true }
 storage = { workspace = true }
 
 [dev-dependencies]
+policy-security = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }
 serde_json = { workspace = true }

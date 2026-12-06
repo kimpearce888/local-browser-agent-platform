@@ -510,6 +510,7 @@ async fn m1_milestone_acceptance_gate() {
         browser_session_timeout_secs: 3_600,
         share_ttl_secs: 86_400,
         captcha_solver_url: None,
+        sandbox_mode: policy_security::SandboxMode::TrustedHost,
     };
     let cp_state = Arc::new(ControlPlaneState {
         db: Arc::clone(&db),

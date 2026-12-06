@@ -290,3 +290,10 @@
    `metadata.browserLaunched` is the STRING "true", `metadata.browserCdpPort`
    a string, and `cdpUrl` the REAL DevTools WS endpoint; DevToolsActivePort
    lives under the browsers-cache/profile root, not the data dir.
+
+9. **M3-01 pitfalls**: `target/debug/build` alone can eat 6.4G on this
+   disk (aws-lc-sys compiles OpenSSL from source) — on disk pressure run
+   `cargo clean` + `CARGO_INCREMENTAL=0`; `unshare -Ur true` is the REAL
+   probe (binary presence is not enough); python `-c` takes ONE argument
+   (probe scripts must be a single string); Workspace deps must be added
+   to `[workspace.dependencies]` before crates can inherit them.
