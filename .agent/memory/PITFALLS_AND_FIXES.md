@@ -427,3 +427,26 @@
    needed agent-runtime + tokio (features rt-multi-thread/macros/sync/
    time) for the concurrency gate; agent-runtime does NOT depend on
    teams so no cycle.
+
+19. **M4-01 pitfalls**: (a) tokio-postgres connect returns (Client,
+   Connection) — the connection driver MUST be spawned on the runtime
+   or queries hang forever. (b) tokio-postgres rows are positional:
+   keep COLUMN_SELECT and row_to_run index-mapped, and add updated_at
+   to BOTH when touching the select list. (c) with_client: use a
+   higher-ranked closure (`for<'c> FnOnce(&'c Client) -> BoxFut<'c,T>`)
+   with a NON-mut guard — tying the Client lifetime to &self makes the
+   MutexGuard borrow fail; T needs Send + 'static. (d) c.execute
+   returns u64, not usize. (e) RunRow has NO skills field — the
+   skills() getter queries the column directly (SQLite does the same);
+   don't invent fields. (f) byte strings (b"...") can't hold
+   \u{...} unicode escapes — use raw utf-8 bytes. (g) seaweedfs 3.96:
+   S3 auth is NOT CLI flags — it's a JSON file via -s3.config with
+   identities[{name,credential,actions}]; the `-s3` family lives on
+   `weed server`, not `weed master`. (h) hmac 0.13 needs
+   `use hmac::KeyInit` for new_from_slice. (i) NEVER invent crypto
+   test vectors: build an independent oracle script (python) and assert
+   byte-identical output — and when "python-verified constants" are
+   written from memory they will be wrong (20700 vs 20794); actually
+   run the command. (j) pgserver exposes a UNIX-socket-only URL
+   (postgresql://postgres:@/postgres?host=/tmp/...) — tokio-postgres
+   handles ?host=/dir natively, no TCP needed locally.

@@ -12,6 +12,8 @@ members = [
     "crates/secrets-vault",
     "crates/workflow-engine",
     "crates/teams",
+    "crates/storage-pg",
+    "crates/artifacts-s3",
 ]
 
 [workspace.package]
@@ -23,6 +25,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 # Internal crates (single source of truth for cross-crate wiring)
 core-domain = { path = "crates/core-domain" }
+secrets-vault = { path = "crates/secrets-vault" }
 storage = { path = "crates/storage" }
 agent-runtime = { path = "crates/agent-runtime" }
 api-server = { path = "crates/api-server" }
@@ -46,6 +49,10 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+
+# M4-01 storage backends (ADR-041; versions verified live on crates.io 2026-12-07)
+tokio-postgres = "0.7.19"
+hex = "0.4.3"
 axum = { version = "0.8", features = ["ws", "multipart"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 clap = { version = "4.6", features = ["derive"] }

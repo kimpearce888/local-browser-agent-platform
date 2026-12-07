@@ -43,6 +43,47 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
+  storage-backends:
+    name: Storage Backends (PostgreSQL + S3) — Real Servers
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: lbap
+          POSTGRES_PASSWORD: lbap-ci
+          POSTGRES_DB: lbap_control_plane
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lbap"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check if Cargo.toml exists
+        id: check
+        run: echo "exists=$(test -f Cargo.toml && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Setup Rust
+        if: steps.check.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run storage-pg parity + artifacts-s3 e2e against REAL servers
+        if: steps.check.outputs.exists == 'true'
+        env:
+          LBAP_TEST_PG_URL: postgres://lbap:lbap-ci@127.0.0.1:5432/lbap_control_plane
+        run: |
+          # REAL PostgreSQL (service above) for the durable-core parity.
+          cargo test -p storage-pg
+          # REAL S3 server (SeaweedFS pinned release; MinIO-compatible
+          # REST surface) for the artifact store e2e.
+          python3 scripts/dev_s3.py > /tmp/dev_s3.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null --max-time 2 http://127.0.0.1:8333/ && break || sleep 1
+          done
+          while IFS= read -r line; do export "$line"; done < /tmp/lbap-dev-s3.env
+          cargo test -p artifacts-s3
+
   python-worker:
     name: Python Host Worker Lint & Tests
     runs-on: ubuntu-24.04
