@@ -16,13 +16,14 @@
 //! blocking. The M4-02 coordinator can shard per-agent clients when a
 //! real caller needs pooled async.
 
+use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 pub mod events;
 pub mod runs;
-pub mod schema;
+pub mod schema; // tests read MIGRATIONS.len()
 
 pub use events::PgEventStore;
 pub use runs::PgRunStore;
@@ -134,7 +135,14 @@ impl PgStore {
     pub fn zdr_maintenance(&self) -> Result<(), storage::StorageError> {
         self.with_client(|c| {
             Box::pin(async move {
-                c.batch_execute("VACUUM ANALYZE runs; VACUUM ANALYZE run_events;")
+                // VACUUM refuses to run inside a transaction block —
+                // and PostgreSQL wraps EVERY simple-query message
+                // (even multi-statement batch_execute) in one implicit
+                // transaction. So each VACUUM must be its own message.
+                c.batch_execute("VACUUM ANALYZE runs;")
+                    .await
+                    .map_err(pg_err)?;
+                c.batch_execute("VACUUM ANALYZE run_events;")
                     .await
                     .map_err(pg_err)?;
                 Ok(())
@@ -143,6 +151,15 @@ impl PgStore {
     }
 }
 
+/// Flatten a tokio-postgres error INCLUDING the DB's cause chain — a
+/// bare "db error" hides the SQLSTATE and message a debugging human
+/// needs (VACUUM-in-transaction, lock conflicts, type mismatches).
 pub fn pg_err(e: tokio_postgres::Error) -> storage::StorageError {
-    storage::StorageError::Invariant(format!("postgres: {e}"))
+    let mut msg = e.to_string();
+    let mut src: Option<&(dyn StdError + 'static)> = e.source();
+    while let Some(s) = src {
+        msg.push_str(&format!(" :: {s}"));
+        src = s.source();
+    }
+    storage::StorageError::Invariant(format!("postgres: {msg}"))
 }

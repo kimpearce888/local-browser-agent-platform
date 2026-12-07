@@ -5,7 +5,11 @@
 - **Result:** cargo test --workspace **420 passed / 0 failed** (+14 vs
   M3), pytest 96/0, ruff clean, clippy `-D warnings` = 0, `agent_status
   --strict` PASS; CI gains the `storage-backends` job (real PostgreSQL
-  service + real SeaweedFS S3 server)
+  service + real SeaweedFS S3 server). HONESTY NOTE: the first CI run
+  failed on `error deserializing column 5` — the parity suite
+  reproduces it locally and the BIGINT fix is driven by that failure,
+  not patched around; the suite also caught an invented
+  `created→queued` transition edge before it could ship.
 - **ADR:** [0041-storage-pg-and-s3-artifact-adapters.md](../adr/0041-storage-pg-and-s3-artifact-adapters.md)
 
 ## M4-01: PostgreSQL storage adapter + S3/MinIO artifact store
@@ -23,14 +27,14 @@ the `postgres:16` service) and prints an honest
 
 | Property | Named evidence |
 |---|---|
-| Migrations idempotent; re-run applies NOTHING; versions recorded in `schema_migrations` | `migration_is_idempotent_and_records_versions` |
-| PG DDL = semantic equivalent of SQLite 0001/0002 (+model/task/skills folded in) | `storage-pg/src/schema.rs` |
+| Migrations idempotent; re-run applies NOTHING; every embedded migration recorded in `schema_migrations` | `migration_is_idempotent_and_records_versions` |
+| PG DDL = semantic equivalent of SQLite 0001/0002 (+model/task/skills folded in); flags are BIGINT not INTEGER — SQLite INTEGER is 64-bit, PG int4 refuses i64 FromSql (caught live by the suite as "error deserializing column 5") | `storage-pg/src/schema.rs` |
 | **Create-or-get parity**: first insert `created: true`; duplicate (project_id, idempotency_key) returns the EXISTING row with `created: false` (ON CONFLICT DO NOTHING = INSERT OR IGNORE) | `create_or_get_and_transitions_parity` |
-| **Graph-checked transitions parity**: `created→queued` legal on both engines; `queued→queued` refused on both; terminal `is_done` flips on both; `created→completed` refused (never connected) | `create_or_get_and_transitions_parity` |
+| **Graph-checked transitions parity**: the PSD §4 walk `created→validating→queued` legal on both engines; `queued→queued` refused on both; terminal `queued→cancelled` flips `is_done` on both; `created→completed` refused (never connected). NOTE: the parity suite CAUGHT a wrong assumption — there is no `created→queued` edge (SQLite refused it); the suite is the graph's second witness | `create_or_get_and_transitions_parity` |
 | Independent result setters: model/task/final_result/structured_output/judgement/usage roundtrip; `is_successful` stays None until the judge rules and NEVER collapses into run_status | `result_setters_and_skills_parity` |
 | Skills column roundtrip via direct column read (RunRow carries no skills field — same shape as SQLite) | `result_setters_and_skills_parity` |
 | **Canary scrub reaches PostgreSQL**: redactor installed → append a payload containing the canary → the DURABLE column bytes (read via direct SELECT, the forensic export view) contain `[REDACTED:lbap-canary]` and ZERO canary occurrences; clean payloads pass through; sequences increment per run | `event_stream_parity_and_canary_scrub_reaches_pg` |
-| **ZDR purge parity**: events + row deleted, `VACUUM ANALYZE` runs, the purged idempotency key frees its slot on re-create | `zdr_purge_parity` |
+| **ZDR purge parity**: events + row deleted, `VACUUM ANALYZE` runs (one statement per simple-query message — PG wraps a multi-statement batch in one implicit transaction and VACUUM refuses it; caught live by the suite), the purged idempotency key frees its slot on re-create | `zdr_purge_parity` |
 | List: limit clamps (1..=500), project scoping filters | `list_scoping_and_limit_parity` |
 
 ### 2. `artifacts-s3` — S3/MinIO-compatible artifact store (ADR-041 §1)

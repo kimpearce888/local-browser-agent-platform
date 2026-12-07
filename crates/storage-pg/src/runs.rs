@@ -387,7 +387,13 @@ impl PgRunStore {
                     .execute("DELETE FROM runs WHERE id = $1", &[&id])
                     .await
                     .map_err(pg_err)?;
-                c.batch_execute("VACUUM ANALYZE runs; VACUUM ANALYZE run_events;")
+                // One VACUUM per simple-query message (see
+                // PgStore::zdr_maintenance — a multi-statement batch is
+                // one implicit transaction and VACUUM refuses it).
+                c.batch_execute("VACUUM ANALYZE runs;")
+                    .await
+                    .map_err(pg_err)?;
+                c.batch_execute("VACUUM ANALYZE run_events;")
                     .await
                     .map_err(pg_err)?;
                 Ok(deleted as usize)

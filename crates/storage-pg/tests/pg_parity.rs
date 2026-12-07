@@ -53,12 +53,33 @@ fn migration_is_idempotent_and_records_versions() {
     };
     let _guard = test_lock();
     let pg = PgStore::connect(&url).expect("connect");
-    let first = pg.migrate().expect("first migrate");
+    // NOTE: sibling tests run in parallel and may have migrated first,
+    // so "first call applies N" is inherently racy; the idempotence
+    // contract is: recorded versions == embedded migrations AND a
+    // second call applies NOTHING.
     let second = pg.migrate().expect("second migrate");
-    assert!(!first.is_empty(), "at least one migration applied");
     assert!(
         second.is_empty(),
         "re-running migrate applies NOTHING new: {second:?}"
+    );
+    let versions: Vec<i64> = pg
+        .with_client(|c| {
+            Box::pin(async move {
+                let rows = c
+                    .query(
+                        "SELECT version FROM schema_migrations ORDER BY version",
+                        &[],
+                    )
+                    .await
+                    .map_err(storage_pg::pg_err)?;
+                Ok(rows.iter().map(|r| r.get::<_, i64>(0)).collect())
+            })
+        })
+        .expect("versions query");
+    assert_eq!(
+        versions.len(),
+        storage_pg::schema::MIGRATIONS.len(),
+        "every embedded migration is recorded: {versions:?}"
     );
 }
 
@@ -88,10 +109,16 @@ fn create_or_get_and_transitions_parity() {
     );
 
     // ---- graph-checked transitions: legal on both, ILLEGAL refused ----
+    // PSD §4 graph: created -> validating -> queued -> ... (there is NO
+    // created -> queued edge — that was caught by the parity suite).
     let run_sq = sq_first.record.id;
     let run_pg = pg_first.record.id;
-    let sq_legal = RunStore::transition(&sqlite, run_sq, RunState::Queued).expect("sqlite legal");
-    let pg_legal = PgRunStore::transition(&pg, run_pg, RunState::Queued).expect("pg legal");
+    let sq_legal = RunStore::transition(&sqlite, run_sq, RunState::Validating)
+        .and_then(|_| RunStore::transition(&sqlite, run_sq, RunState::Queued))
+        .expect("sqlite legal walk");
+    let pg_legal = PgRunStore::transition(&pg, run_pg, RunState::Validating)
+        .and_then(|_| PgRunStore::transition(&pg, run_pg, RunState::Queued))
+        .expect("pg legal walk");
     assert_eq!(sq_legal.run_status, RunState::Queued);
     assert_eq!(pg_legal.run_status, RunState::Queued);
     assert!(!pg_legal.is_done);
@@ -100,9 +127,9 @@ fn create_or_get_and_transitions_parity() {
     let pg_bad = PgRunStore::transition(&pg, run_pg, RunState::Queued);
     assert!(sq_bad.is_err(), "sqlite must refuse illegal transition");
     assert!(pg_bad.is_err(), "pg must refuse illegal transition");
-    // Terminal: queued -> completed; is_done flips on both.
-    let sq_done = RunStore::transition(&sqlite, run_sq, RunState::Completed).expect("sq terminal");
-    let pg_done = PgRunStore::transition(&pg, run_pg, RunState::Completed).expect("pg terminal");
+    // Terminal: queued -> cancelled; is_done flips on both.
+    let sq_done = RunStore::transition(&sqlite, run_sq, RunState::Cancelled).expect("sq terminal");
+    let pg_done = PgRunStore::transition(&pg, run_pg, RunState::Cancelled).expect("pg terminal");
     assert!(sq_done.is_done);
     assert!(pg_done.is_done);
     // created -> completed directly is refused (never connected).

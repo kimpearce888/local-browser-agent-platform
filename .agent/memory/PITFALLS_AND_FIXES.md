@@ -450,3 +450,16 @@
    run the command. (j) pgserver exposes a UNIX-socket-only URL
    (postgresql://postgres:@/postgres?host=/tmp/...) — tokio-postgres
    handles ?host=/dir natively, no TCP needed locally.
+
+20. **CI round 1 caught (M4-01)**: (a) PG INTEGER=int4 — tokio-postgres
+   refuses i64 FromSql ("error deserializing column 5"); SQLite INTEGER
+   is 64-bit, so PG flag columns must be BIGINT. (b) PostgreSQL wraps
+   EVERY simple-query message (multi-statement batch_execute included)
+   in ONE implicit transaction — VACUUM refuses it; one VACUUM per
+   message. (c) tokio_postgres::Error's Display is bare "db error" —
+   walk e.source() chain for the SQLSTATE + message (pg_err does).
+   (d) There is NO created→queued edge in the PSD §4 run graph
+   (created→validating→queued) — an invented edge gets refused by the
+   SQLite store and the parity suite. (e) A green local run observed
+   under a stale first-boot DB was a fluke — claims must be reproduced
+   deterministically before they ship.
