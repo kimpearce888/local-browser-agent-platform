@@ -8,7 +8,7 @@ description = "LBAP v5.0 multi-agent team orchestration: DAG task graphs, named 
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }

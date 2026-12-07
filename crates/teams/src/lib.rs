@@ -28,9 +28,11 @@
 //! slot plan and handoff rules are pure functions of the spec.
 
 pub mod handoff;
+pub mod runner;
 pub mod slots;
 pub mod spec;
 
 pub use handoff::{ArtifactLedger, HandoffError, HandoffRecord, ProduceInput};
+pub use runner::{RunOutcome, TaskRunner, TaskRunnerReport, UnavailableTaskRunner};
 pub use slots::{AgentBinding, TeamSlotPlan};
 pub use spec::{execution_waves, validate, AgentSpec, DagError, TaskSpec, TeamSpec};

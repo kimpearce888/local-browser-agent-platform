@@ -151,13 +151,19 @@ pub struct ExecutionState {
 
 /// Deterministic walk over a validated definition.
 pub struct WorkflowExecutor {
-    def: WorkflowDef,
-    policy: ApprovalPolicy,
+    pub(crate) def: WorkflowDef,
+    pub(crate) policy: ApprovalPolicy,
 }
 
 impl WorkflowExecutor {
     pub fn new(def: WorkflowDef, policy: ApprovalPolicy) -> Self {
         Self { def, policy }
+    }
+
+    /// The definition being executed (read-only; steps + on_failure
+    /// are what execution and repair inspect).
+    pub fn def(&self) -> &WorkflowDef {
+        &self.def
     }
 
     /// Start a fresh walk: validate, then decide steps until a gate

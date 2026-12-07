@@ -519,6 +519,9 @@ async fn m1_milestone_acceptance_gate() {
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&cp_config),
         meta: ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = build_router(Arc::clone(&cp_state), Arc::clone(&viewer));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

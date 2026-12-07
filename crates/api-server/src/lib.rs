@@ -163,6 +163,16 @@ fn control_plane_router() -> Result<Router, String> {
         meta: ServerMeta::current(),
         browser_rt,
         secrets: Default::default(),
+        // M3-07 (ADR-040): honest defaults — the runners report WHY
+        // they cannot run (no host worker in this process) instead of
+        // pretending; per-step on_failure semantics still exercise.
+        step_runner: Some(Arc::new(workflow_engine::UnavailableRunner {
+            reason: "host worker not configured in this process".to_string(),
+        })),
+        task_runner: Some(Arc::new(::teams::UnavailableTaskRunner {
+            reason: "host worker not configured in this process".to_string(),
+        })),
+        slot_scheduler: Default::default(),
     });
     // ADR-027: browser session timeout reaper — the background loop reaps
     // every live tree past config.browser_session_timeout_secs. Spawned

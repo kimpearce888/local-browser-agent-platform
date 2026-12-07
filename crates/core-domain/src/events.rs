@@ -33,6 +33,7 @@ pub enum EventKind {
     WorkflowExecutionAwaitingApproval,
     WorkflowExecutionCompleted,
     WorkflowExecutionResumed,
+    WorkflowExecutionFailed,
     ScheduleFired,
     // M3-06 (ADR-039): multi-agent team orchestration lifecycle.
     TeamExecutionStarted,

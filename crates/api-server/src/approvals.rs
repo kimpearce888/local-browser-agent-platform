@@ -340,6 +340,9 @@ mod tests {
                 config,
                 meta: crate::ServerMeta::current(),
                 secrets: Default::default(),
+                step_runner: None,
+                task_runner: None,
+                slot_scheduler: Default::default(),
             }),
             dir,
         )

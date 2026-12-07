@@ -174,6 +174,28 @@ impl SlotScheduler {
         }
         self.acquire(&first.provider, &first.model_id).await
     }
+
+    /// Non-blocking admission in loaded-first order: the FIRST slot
+    /// with a free permit wins; if every candidate is saturated the
+    /// caller is told to defer (None) instead of queueing a request
+    /// thread. This is what a supervisor tick uses to admit the wave
+    /// plan's agents without ever blocking the control plane.
+    pub async fn try_acquire_among(
+        &self,
+        candidates: &[ModelCandidate],
+        loaded_ids: &HashSet<String>,
+    ) -> Option<SlotPermit> {
+        let order = self.loaded_first_order(candidates, loaded_ids);
+        for candidate in &order {
+            if let Some(permit) = self
+                .try_acquire(&candidate.provider, &candidate.model_id)
+                .await
+            {
+                return Some(permit);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +264,46 @@ mod tests {
             scheduler.try_acquire("vllm", "m1").await.is_some(),
             "dropping the permit releases the slot"
         );
+    }
+
+    #[tokio::test]
+    async fn try_acquire_among_never_blocks_and_holds_loaded_first() {
+        use std::time::Duration;
+        let s = SlotScheduler::new(SlotSchedulerConfig {
+            max_concurrent_turns: 1,
+        })
+        .expect("scheduler");
+        let hot = candidate("lm_studio", "qwen3-8b");
+        let cold = candidate("lm_studio", "qwen3-32b");
+        let loaded: HashSet<String> = ["lm_studio:qwen3-8b".to_string()].into_iter().collect();
+
+        // First admission wins immediately.
+        let p1 = s
+            .try_acquire_among(&[hot.clone(), cold.clone()], &loaded)
+            .await
+            .expect("admitted");
+        assert_eq!(p1.slot(), ("lm_studio", "qwen3-8b"), "loaded-first order");
+
+        // The held slot's key saturated -> None, NOT a blocking wait.
+        // (Saturation is per (provider, model) key — 'cold' would have
+        // its own free permit, so defer is asserted on 'hot' alone.)
+        let none = tokio::time::timeout(
+            Duration::from_millis(150),
+            s.try_acquire_among(std::slice::from_ref(&hot), &loaded),
+        )
+        .await
+        .expect("returned without blocking");
+        assert!(none.is_none(), "saturated slots defer, never block");
+
+        // RAII release -> next try admits again.
+        drop(p1);
+        let p2 = s
+            .try_acquire_among(&[hot.clone(), cold.clone()], &loaded)
+            .await
+            .expect("readmitted");
+        assert_eq!(p2.slot(), ("lm_studio", "qwen3-8b"));
+        drop(p2);
+        drop(cold);
     }
 
     #[test]

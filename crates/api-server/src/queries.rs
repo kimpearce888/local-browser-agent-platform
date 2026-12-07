@@ -135,6 +135,20 @@ impl ControlPlaneConfig {
 
 /// Shared control-plane state (one per server).
 pub struct ControlPlaneState {
+    /// The step runner wired into workflow executions (M3-07,
+    /// ADR-040). None = no host runner configured; the execute-steps
+    /// path refuses honestly instead of pretending to run.
+    pub step_runner: Option<std::sync::Arc<dyn workflow_engine::StepRunner + Send + Sync>>,
+    /// The team task runner (M3-07): executes team task turns and
+    /// reports ledger artifacts.
+    pub task_runner: Option<std::sync::Arc<dyn teams::TaskRunner + Send + Sync>>,
+    /// Lazily-initialized GPU/VRAM slot scheduler, shared across
+    /// ticks. Arc<OnceLock<_>> so every constructor site can default it.
+    /// Lazily-initialized GPU/VRAM slot scheduler, shared across
+    /// ticks. Arc<OnceLock<_>> so every constructor site can default it.
+    pub slot_scheduler: std::sync::Arc<
+        std::sync::OnceLock<std::sync::Arc<agent_runtime::slot_scheduler::SlotScheduler>>,
+    >,
     pub db: Arc<Db>,
     pub config: ControlPlaneConfig,
     pub meta: crate::ServerMeta,
@@ -663,6 +677,9 @@ mod tests {
                 config,
                 meta: ServerMeta::current(),
                 secrets: Default::default(),
+                step_runner: None,
+                task_runner: None,
+                slot_scheduler: Default::default(),
             }),
             dir,
         )
@@ -716,6 +733,9 @@ mod tests {
             config,
             meta: ServerMeta::current(),
             secrets: Default::default(),
+            step_runner: None,
+            task_runner: None,
+            slot_scheduler: Default::default(),
         });
         std::fs::create_dir_all(dir.path().join("host_worker")).expect("worker dir");
         std::fs::write(dir.path().join("host_worker/worker.py"), "# worker").expect("worker");
@@ -781,6 +801,9 @@ mod tests {
                 config,
                 meta: state.meta.clone(),
                 secrets: Default::default(),
+                step_runner: None,
+                task_runner: None,
+                slot_scheduler: Default::default(),
             })
             .await;
             doc["checks"]

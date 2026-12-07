@@ -299,6 +299,212 @@ async fn handoffs(
     ok(json!({ "ok": true, "handoffs": rows }))
 }
 
+/// POST /api/v4/teams/{id}/tick {runId} — one admission turn (M3-07,
+/// ADR-040): every READY task, in wave order, is offered a VRAM slot
+/// (try_acquire_among, non-blocking). No slot -> DEFERRED (stays
+/// ready; a later tick retries — never a failure). A slot plus a
+/// successful task turn completes the task, records its declared
+/// artifacts through the handoff ledger, and advances dependents;
+/// a failed turn records the verbatim reason. The runner is the
+/// configured task runner; without one the tick refuses honestly.
+async fn tick_team(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(id): AxumPath<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> ApiResult {
+    let run_raw = body["runId"].as_str().unwrap_or("").trim().to_string();
+    if run_raw.is_empty() {
+        return Err(bad_request_e(
+            "runId is required (team ticks are run-scoped audit material)",
+        ));
+    }
+    let run_id = parse_id(&run_raw)?;
+    let (row, spec) = team_and_spec(&state, &id)?;
+    let runner = state.task_runner.clone().ok_or_else(|| {
+        bad_request_e("no team task runner configured; ticks cannot execute turns")
+    })?;
+    let scheduler = state
+        .slot_scheduler
+        .get_or_init(|| {
+            Arc::new(
+                agent_runtime::slot_scheduler::SlotScheduler::new(
+                    agent_runtime::slot_scheduler::SlotSchedulerConfig {
+                        max_concurrent_turns: 1,
+                    },
+                )
+                .expect("default slot scheduler"),
+            )
+        })
+        .clone();
+    let plan = slot_plan(&spec).map_err(|e| bad_request_e(&e.to_string()))?;
+    let binding_of: std::collections::BTreeMap<String, teams::slots::AgentBinding> = plan
+        .bindings
+        .iter()
+        .map(|b| (b.agent.clone(), b.clone()))
+        .collect();
+
+    let ready: Vec<storage::TeamTaskRow> = TeamTaskStore::list_for_team(&state.db, &id)
+        .map_err(err)?
+        .into_iter()
+        .filter(|r| r.status == "ready")
+        .collect();
+    let mut facts_map = facts_map_of(&state, &id, &spec)?;
+    let mut report = teams::TaskRunnerReport::default();
+    let loaded: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for trow in ready {
+        let binding = binding_of.get(&trow.agent_name).ok_or_else(|| {
+            bad_request_e(&format!(
+                "task '{}' references agent '{}' missing from the plan",
+                trow.task_id, trow.agent_name
+            ))
+        })?;
+        let candidate = agent_runtime::slot_scheduler::ModelCandidate {
+            provider: binding.provider.clone(),
+            model_id: binding.model.clone(),
+        };
+        // NON-BLOCKING admission: saturated VRAM defers the task, it
+        // does not fail it and it does not queue the request thread.
+        let permit = scheduler
+            .try_acquire_among(std::slice::from_ref(&candidate), &loaded)
+            .await;
+        let permit = match permit {
+            Some(p) => p,
+            None => {
+                report.push(teams::RunOutcome::Deferred {
+                    task: trow.task_id.clone(),
+                    reason: format!("slot saturated: {}:{}", binding.provider, binding.model),
+                });
+                continue;
+            }
+        };
+        let produces: Vec<String> = spec
+            .tasks
+            .iter()
+            .find(|t| t.id == trow.task_id)
+            .map(|t| t.produces.clone())
+            .unwrap_or_default();
+        match runner.run_task(&trow.task_id, &trow.agent_name, &produces) {
+            Ok(inputs) => {
+                let mut completed = Vec::new();
+                let mut refused: Option<String> = None;
+                for input in inputs {
+                    match ledger_produce(&state.db, &id, &mut facts_map, &trow.task_id, input) {
+                        Ok(rec) => {
+                            completed.push(json!({ "artifact": rec.name, "sha256": rec.sha256 }));
+                            let _ = storage::EventStore::append_for_run(
+                                &state.db,
+                                run_id,
+                                core_domain::EventKind::TeamHandoffRecorded,
+                                json!({
+                                    "teamId": id,
+                                    "task": trow.task_id,
+                                    "artifact": rec.name,
+                                    "sha256": rec.sha256,
+                                }),
+                            );
+                        }
+                        Err(e) => {
+                            refused = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+                if let Some(reason) = refused {
+                    // The runner violated the handoff contract — the
+                    // task fails with the ledger's verbatim refusal.
+                    TeamTaskStore::fail(&state.db, &trow.id).map_err(err)?;
+                    report.push(teams::RunOutcome::Failed {
+                        task: trow.task_id.clone(),
+                        reason,
+                    });
+                    continue;
+                }
+                TeamTaskStore::complete(&state.db, &trow.id).map_err(err)?;
+                facts_map.get_mut(&trow.task_id).expect("facts").status = TaskStatus::Completed;
+                let advanced = TeamTaskStore::advance(&state.db, &id).map_err(err)?;
+                let _ = storage::EventStore::append_for_run(
+                    &state.db,
+                    run_id,
+                    core_domain::EventKind::TeamTaskCompleted,
+                    json!({
+                        "teamId": row.id,
+                        "task": trow.task_id,
+                        "agent": trow.agent_name,
+                        "produced": completed,
+                        "advanced": advanced,
+                    }),
+                );
+                report.push(teams::RunOutcome::Completed {
+                    task: trow.task_id.clone(),
+                    artifacts: completed
+                        .iter()
+                        .filter_map(|a| a["artifact"].as_str().map(|s| s.to_string()))
+                        .collect(),
+                });
+            }
+            Err(reason) => {
+                TeamTaskStore::fail(&state.db, &trow.id).map_err(err)?;
+                let _ = storage::EventStore::append_for_run(
+                    &state.db,
+                    run_id,
+                    core_domain::EventKind::TeamTaskFailed,
+                    json!({
+                        "teamId": row.id,
+                        "task": trow.task_id,
+                        "agent": trow.agent_name,
+                        "reason": reason,
+                    }),
+                );
+                report.push(teams::RunOutcome::Failed {
+                    task: trow.task_id.clone(),
+                    reason,
+                });
+            }
+        }
+        drop(permit);
+    }
+
+    let tasks = TeamTaskStore::list_for_team(&state.db, &id).map_err(err)?;
+    ok(json!({
+        "ok": true,
+        "teamId": row.id,
+        "report": report,
+        "tasks": tasks,
+    }))
+}
+
+/// Ledger-backed produce for the tick: builds the task's CURRENT
+/// facts from rows (status running for the admitted task), runs the
+/// pure produce, persists the row. Undeclared artifacts refuse.
+fn ledger_produce(
+    db: &storage::Db,
+    team_id: &str,
+    facts_map: &mut std::collections::BTreeMap<String, TaskFacts>,
+    task_id: &str,
+    input: teams::handoff::ProduceInput,
+) -> Result<teams::handoff::ProducedArtifact, teams::handoff::HandoffError> {
+    let facts =
+        facts_map
+            .get_mut(task_id)
+            .ok_or_else(|| teams::handoff::HandoffError::NotDeclared {
+                task: task_id.to_string(),
+                artifact: input.artifact.clone(),
+            })?;
+    let was_running = facts.status == TaskStatus::Running;
+    if !was_running {
+        facts.status = TaskStatus::Running;
+    }
+    let mut ledger = ArtifactLedger::default();
+    let rec = ledger.produce(facts, input)?;
+    TeamArtifactStore::record_produce(db, &format!("tar-{}", uuid::Uuid::now_v7()), team_id, &rec)
+        .map_err(|e| teams::handoff::HandoffError::NotDeclared {
+            task: task_id.to_string(),
+            artifact: format!("storage: {e}"),
+        })?;
+    Ok(rec)
+}
+
 pub fn router() -> Router<Arc<ControlPlaneState>> {
     Router::new()
         .route("/api/v4/teams", post(create_team))
@@ -311,6 +517,7 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         )
         .route("/api/v4/teams/{id}/tasks/{task_id}/fail", post(fail_task))
         .route("/api/v4/teams/{id}/handoffs", get(handoffs))
+        .route("/api/v4/teams/{id}/tick", post(tick_team))
 }
 
 #[cfg(test)]
@@ -346,6 +553,9 @@ mod tests {
                 config,
                 meta: crate::ServerMeta::current(),
                 secrets: Default::default(),
+                step_runner: None,
+                task_runner: None,
+                slot_scheduler: Default::default(),
             }),
             dir,
         )
@@ -450,6 +660,263 @@ mod tests {
         .await;
         let (code, _) = res.expect_err("double execute");
         assert_eq!(code, axum::http::StatusCode::CONFLICT);
+    }
+
+    /// Deterministic fake team task runner.
+    type ScriptMap = std::collections::BTreeMap<String, Result<Vec<(String, String)>, String>>;
+
+    struct ScriptedTaskRunner {
+        scripts: std::sync::Mutex<ScriptMap>,
+    }
+
+    impl ::teams::TaskRunner for ScriptedTaskRunner {
+        fn run_task(
+            &self,
+            task_id: &str,
+            _agent: &str,
+            _produces: &[String],
+        ) -> Result<Vec<::teams::handoff::ProduceInput>, String> {
+            let mut m = self.scripts.lock().expect("lock");
+            match m.remove(task_id) {
+                Some(Ok(arts)) => Ok(arts
+                    .into_iter()
+                    .map(|(artifact, sha)| ::teams::handoff::ProduceInput {
+                        artifact,
+                        sha256: sha,
+                        workspace_file_id: None,
+                    })
+                    .collect()),
+                Some(Err(e)) => Err(e),
+                None => Err(format!("no script for '{task_id}'")),
+            }
+        }
+    }
+
+    type ScriptSpec = Vec<(
+        &'static str,
+        Result<Vec<(&'static str, &'static str)>, String>,
+    )>;
+
+    fn state_with_task_runner(
+        scripts: ScriptSpec,
+    ) -> (StdArc<ControlPlaneState>, tempfile::TempDir) {
+        let (state, dir) = state();
+        let mut inner: ControlPlaneState = StdArc::try_unwrap(state)
+            .map_err(|_| ())
+            .expect("exclusive");
+        let map: std::collections::BTreeMap<String, Result<Vec<(String, String)>, String>> =
+            scripts
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string(),
+                        v.map(|arts| {
+                            arts.into_iter()
+                                .map(|(a, s)| (a.to_string(), s.to_string()))
+                                .collect()
+                        }),
+                    )
+                })
+                .collect();
+        inner.task_runner = Some(StdArc::new(ScriptedTaskRunner {
+            scripts: std::sync::Mutex::new(map),
+        }));
+        (StdArc::new(inner), dir)
+    }
+
+    #[tokio::test]
+    async fn tick_admits_ready_tasks_completes_them_and_advances_the_dag() {
+        let (state, _dir) = state_with_task_runner(vec![
+            ("scrape", Ok(vec![("raw-leads", "c0ffee")])),
+            ("draft", Ok(vec![])),
+        ]);
+        let run = core_domain::LbapId::generate();
+        let created = create_team(
+            State(state.clone()),
+            axum::Json(json!({ "spec": scout_spec() })),
+        )
+        .await
+        .expect("create");
+        let team_id = created.0["teamId"].as_str().expect("id").to_string();
+        let _ = execute_team(
+            State(state.clone()),
+            AxumPath(team_id.clone()),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("execute");
+
+        // Tick 1: scrape runs through the REAL slot scheduler
+        // (admitted, permit held only during the turn), artifacts go
+        // through the ledger, and 'draft' flips ready.
+        let t1 = tick_team(
+            State(state.clone()),
+            AxumPath(team_id.clone()),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("tick 1");
+        assert_eq!(
+            t1.0["report"]["outcomes"][0]["kind"], "completed",
+            "{}",
+            t1.0
+        );
+        assert_eq!(
+            t1.0["report"]["outcomes"][0]["artifacts"],
+            json!(["raw-leads"]),
+            "{}",
+            t1.0
+        );
+        let draft = t1.0["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|t| t["task_id"] == "draft")
+            .expect("draft");
+        assert_eq!(draft["status"], "ready", "{}", draft);
+
+        // Tick 2: draft completes (declared produces: none).
+        let t2 = tick_team(
+            State(state.clone()),
+            AxumPath(team_id.clone()),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("tick 2");
+        assert_eq!(
+            t2.0["report"]["outcomes"][0]["kind"], "completed",
+            "{}",
+            t2.0
+        );
+
+        // Provenance: one produced row for raw-leads with sha256.
+        let rows = handoffs(State(state.clone()), AxumPath(team_id.clone()))
+            .await
+            .expect("handoffs");
+        let arr = rows.0["handoffs"].as_array().expect("rows");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["artifact"], "raw-leads");
+        assert_eq!(arr[0]["sha256"], "c0ffee");
+        assert_eq!(arr[0]["producer_agent"], "scout");
+
+        // Audit trail: completed events + handoff events.
+        let events = storage::EventStore::list_for_run(&state.db, run).expect("events");
+        let kinds: Vec<String> = events.iter().map(|e| format!("{:?}", e.kind)).collect();
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|k| k.contains("TeamTaskCompleted"))
+                .count(),
+            2
+        );
+        assert!(
+            kinds.iter().any(|k| k.contains("TeamHandoffRecorded")),
+            "{kinds:?}"
+        );
+
+        // Tick 3: nothing ready -> empty report.
+        let t3 = tick_team(
+            State(state.clone()),
+            AxumPath(team_id),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("tick 3");
+        assert_eq!(
+            t3.0["report"]["outcomes"].as_array().map(|a| a.len()),
+            Some(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn tick_defers_when_the_slot_is_saturated_and_fails_on_verbatim_errors() {
+        // draft has NO script -> verbatim failure; and we hold the
+        // single lm_studio permit to prove DEFER never fires the runner.
+        let (state, _dir) = state_with_task_runner(vec![]);
+        // Hold the slot on the STATE's shared scheduler (the tick uses
+        // get_or_init on the same OnceLock).
+        let held = state
+            .slot_scheduler
+            .get_or_init(|| {
+                StdArc::new(
+                    agent_runtime::slot_scheduler::SlotScheduler::new(
+                        agent_runtime::slot_scheduler::SlotSchedulerConfig {
+                            max_concurrent_turns: 1,
+                        },
+                    )
+                    .expect("scheduler"),
+                )
+            })
+            .acquire("lm_studio", "qwen3-8b")
+            .await;
+
+        let created = create_team(
+            State(state.clone()),
+            axum::Json(json!({ "spec": scout_spec() })),
+        )
+        .await
+        .expect("create");
+        let team_id = created.0["teamId"].as_str().expect("id").to_string();
+        let run = core_domain::LbapId::generate();
+        let _ = execute_team(
+            State(state.clone()),
+            AxumPath(team_id.clone()),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("execute");
+
+        // Tick: scrape is ready but its slot is held elsewhere ->
+        // DEFERRED, the runner was never called (empty scripts).
+        let t = tick_team(
+            State(state.clone()),
+            AxumPath(team_id.clone()),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("tick");
+        assert_eq!(t.0["report"]["outcomes"][0]["kind"], "deferred", "{}", t.0);
+        assert!(
+            t.0["report"]["outcomes"][0]["reason"]
+                .as_str()
+                .expect("reason")
+                .contains("slot saturated"),
+            "{}",
+            t.0
+        );
+
+        // Release the slot; a script-less task now FAILS verbatim.
+        drop(held);
+        let t = tick_team(
+            State(state.clone()),
+            AxumPath(team_id.clone()),
+            axum::Json(json!({ "runId": run.to_string() })),
+        )
+        .await
+        .expect("tick");
+        assert_eq!(t.0["report"]["outcomes"][0]["kind"], "failed", "{}", t.0);
+        assert!(
+            t.0["report"]["outcomes"][0]["reason"]
+                .as_str()
+                .expect("reason")
+                .contains("no script for 'scrape'"),
+            "{}",
+            t.0
+        );
+        // The failed task is terminal: status failed, dependents blocked.
+        let scrape = t.0["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|t| t["task_id"] == "scrape")
+            .expect("scrape");
+        assert_eq!(scrape["status"], "failed");
+        let events = storage::EventStore::list_for_run(&state.db, run).expect("events");
+        let kinds: Vec<String> = events.iter().map(|e| format!("{:?}", e.kind)).collect();
+        assert!(
+            kinds.iter().any(|k| k.contains("TeamTaskFailed")),
+            "{kinds:?}"
+        );
     }
 
     #[tokio::test]

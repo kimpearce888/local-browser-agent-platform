@@ -389,3 +389,22 @@
    say closed, not "not running"). (f) API validation must happen
    BEFORE the store insert or full error lists surface as 500s;
    validate() in the handler, 422 the list.
+
+17. **M3-07 pitfalls**: (a) STRICT default policy gates EVERY
+   navigation (allow_domains empty) — workflow api tests must grant a
+   pending approval PER GATE; a two-gate workflow needs two grants and
+   two executed resumes; "one resume completes it" assertions were
+   wrong, not the engine. (b) execute() must walk from ZERO —
+   start()'s cursor is decision-only, its "auto" outcomes never ran;
+   trusting that cursor made tests flip-flop until the contract was
+   explicit in the doc-comment. (c) `teams` the CRATE is shadowed by
+   `teams` the MODULE inside api-server — extern paths need `::teams::`
+   (created by M3-06's api module of the same name). (d) SlotScheduler
+   saturation is per (provider, model) KEY, not per provider —
+   try_acquire_among defer tests assert on the held key alone; a test
+   permit must be acquired from the STATE's shared scheduler
+   (get_or_init), never a fresh instance. (e) When inserting a test
+   before an existing `#[test]` fn, both attributes must stay paired
+   with their own fn (attribute stacking compiled into the wrong fn).
+   (f) teams manifest: serde_json used only in tests -> dev-dependencies
+   or cargo warns unused_dependencies.

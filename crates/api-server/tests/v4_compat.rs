@@ -169,6 +169,9 @@ fn env() -> TestEnv {
         config,
         meta: ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     TestEnv {
         app: v4::router().with_state(state.clone()),
@@ -1316,6 +1319,9 @@ fn skills_env(dir: &tempfile::TempDir) -> axum::Router {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     api_server::queries::build_router(
         Arc::clone(&state),
@@ -1539,6 +1545,9 @@ async fn share_ttl_expiry_is_enforced_at_read_time() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = api_server::v4::router().with_state(Arc::clone(&state));
     let (_, run) = call(
@@ -1593,6 +1602,9 @@ async fn share_of_a_live_browser_session_exposes_the_real_viewer() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = api_server::v4::router().with_state(Arc::clone(&state));
     let (status, br) = call(
@@ -1833,6 +1845,9 @@ async fn challenge_detection_classifies_widget_bot_wall_and_none_with_real_chrom
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = api_server::queries::build_router(
         Arc::clone(&state),
@@ -1984,6 +1999,9 @@ async fn challenge_handoff_flow_and_solver_without_adapter_are_honest() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = api_server::queries::build_router(
         Arc::clone(&state),
@@ -2130,6 +2148,9 @@ async fn challenge_solver_adapter_dispatch_and_honest_502() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = api_server::queries::build_router(
         Arc::clone(&state),
@@ -2191,6 +2212,9 @@ async fn challenge_solver_adapter_dispatch_and_honest_502() {
         config: config_bad,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app_bad = api_server::queries::build_router(
         Arc::clone(&state_bad),
@@ -2239,6 +2263,9 @@ async fn challenge_no_live_tree_and_unknown_session_are_honest() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = api_server::queries::build_router(
         Arc::clone(&state),
@@ -2303,6 +2330,9 @@ async fn live_url_serves_the_real_screencast_for_the_session() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     storage::migrations::apply(&state.db).expect("migrations");
     let base = serve_full_router(Arc::clone(&state)).await;
@@ -2426,6 +2456,9 @@ async fn timeout_reaper_reaps_expired_trees_and_marks_them_durably() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     storage::migrations::apply(&state.db).expect("migrations");
     // Create a REAL tree through the handler path (oneshot is enough).
@@ -2475,6 +2508,9 @@ async fn reaper_leaves_young_trees_and_plain_sessions_alone() {
         config,
         meta: api_server::ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     storage::migrations::apply(&state.db).expect("migrations");
     // Create a REAL tree through the handler path (oneshot is enough).
@@ -2535,6 +2571,9 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
         config,
         meta: ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = v4::router().with_state(state);
 
@@ -2698,6 +2737,9 @@ async fn restricted_mode_refuses_root_chromium_launch_honestly() {
         config,
         meta: ServerMeta::current(),
         secrets: Default::default(),
+        step_runner: None,
+        task_runner: None,
+        slot_scheduler: Default::default(),
     });
     let app = v4::router().with_state(state);
 

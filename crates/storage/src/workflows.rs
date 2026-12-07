@@ -295,6 +295,48 @@ impl WorkflowExecutionStore {
         })
     }
 
+    /// Persist a NEW ExecutionState for an existing execution row —
+    /// the executed walk (M3-07, ADR-040) replaces the decision-only
+    /// state; status and cursor follow the state.
+    pub fn save_state(
+        db: &Db,
+        exec_id: &str,
+        state: &ExecutionState,
+    ) -> Result<WorkflowExecutionRow, StorageError> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let status = match &state.status {
+            ExecutionStatus::Completed => "completed",
+            ExecutionStatus::AwaitingApproval { .. } => "awaiting_approval",
+            ExecutionStatus::Failed { .. } => "failed",
+        };
+        let state_json =
+            serde_json::to_string(state).map_err(|e| storage_err(e, "state serialization"))?;
+        db.with_conn(|conn| {
+            let n = conn
+                .execute(
+                    "UPDATE workflow_executions SET status = ?2, cursor = ?3, state_json = ?4,
+                        updated_at = ?5 WHERE id = ?1",
+                    rusqlite::params![exec_id, status, state.cursor as i64, state_json, now],
+                )
+                .map_err(|e| storage_err(e, "execution save_state"))?;
+            if n != 1 {
+                return Err(StorageError::Invariant(format!(
+                    "execution '{exec_id}' not found for save_state"
+                )));
+            }
+            conn.query_row(
+                "SELECT id, workflow_id, version, run_id, status, cursor, state_json,
+                        created_at, updated_at
+                 FROM workflow_executions WHERE id = ?1",
+                [exec_id],
+                execution_row_from,
+            )
+            .optional()
+            .map_err(|e| storage_err(e, "execution save_state readback"))?
+            .ok_or_else(|| StorageError::Invariant("execution row vanished".to_string()))
+        })
+    }
+
     pub fn list_for_workflow(
         db: &Db,
         workflow_id: &str,

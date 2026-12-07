@@ -30,8 +30,9 @@ use serde_json::{json, Value};
 
 use policy_security::approvals::ApprovalPolicy;
 use storage::{ApprovalStore, NewApproval, WorkflowExecutionStore, WorkflowStore};
-use workflow_engine::engine::{ExecutionStatus, WorkflowDef, WorkflowError};
+use workflow_engine::engine::{ExecutionState, ExecutionStatus, WorkflowDef, WorkflowError};
 use workflow_engine::repair::repair_gate;
+use workflow_engine::{StepRunner, WorkflowExecutor};
 
 use crate::queries::ControlPlaneState;
 use crate::v4::{err, not_found, ok, parse_id, ApiResult};
@@ -168,8 +169,13 @@ async fn execute_workflow(
         .map_err(|e| bad_request_e(&format!("stored definition unreadable: {e}")))?;
     let policy = policy_of();
 
+    // M3-07 (ADR-040): `executeSteps: true` RUNS the auto-decided
+    // steps through the configured runner with real on_failure
+    // semantics; the default stays the M3-05 decision-only walk.
+    let execute_steps = body["executeSteps"].as_bool().unwrap_or(false);
+
     let exec_id = format!("wex-{}", uuid::Uuid::now_v7());
-    let exec = WorkflowExecutionStore::create(
+    let mut exec = WorkflowExecutionStore::create(
         &state.db,
         &exec_id,
         &row.id,
@@ -191,6 +197,27 @@ async fn execute_workflow(
             "steps": def.steps.len(),
         }),
     );
+
+    if execute_steps {
+        let runner: Arc<dyn StepRunner + Send + Sync> =
+            state.step_runner.clone().ok_or_else(|| {
+                bad_request_e("executeSteps=true requires a configured step runner; none is set")
+            })?;
+        let executor = WorkflowExecutor::new(def.clone(), policy.clone());
+        let done = executor.execute(&*runner);
+        if let ExecutionStatus::Failed { errors } = &done.status {
+            let _ = storage::EventStore::append_for_run(
+                &state.db,
+                run_id,
+                core_domain::EventKind::WorkflowExecutionFailed,
+                json!({
+                    "executionId": exec.id,
+                    "errors": errors,
+                }),
+            );
+        }
+        exec = WorkflowExecutionStore::save_state(&state.db, &exec.id, &done).map_err(err)?;
+    }
 
     // Gate wiring: a parked execution opens a pending approval row
     // with the exact digest, so the M3-04 grant flow applies unchanged.
@@ -292,35 +319,99 @@ async fn resume_execution(
         ));
     }
     let policy = policy_of();
-    let exec = WorkflowExecutionStore::resume(&state.db, &id, &approval.action_digest, &policy)
-        .map_err(|e| match e {
-            WorkflowError::DigestMismatch {
-                step,
-                expected,
-                submitted,
-            } => (
-                axum::http::StatusCode::CONFLICT,
-                axum::response::Json(json!({
-                    "ok": false,
-                    "error": format!("approval digest does not gate step '{step}'"),
-                    "refusalKind": "digest_mismatch",
-                    "expectedDigest": expected,
-                    "submittedDigest": submitted,
-                })),
-            ),
-            WorkflowError::NotAwaitingApproval(status) => (
-                axum::http::StatusCode::CONFLICT,
-                axum::response::Json(json!({
-                    "ok": false,
-                    "error": format!("execution is not awaiting approval (status {status})"),
-                    "refusalKind": "not_awaiting",
-                })),
-            ),
-            other => (
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                axum::response::Json(json!({ "ok": false, "error": other.to_string() })),
-            ),
-        })?;
+    // M3-07 (ADR-040): `executeSteps: true` runs the APPROVED step
+    // itself through the runner, then the rest of the walk; the
+    // digest check and error mapping are identical (grant binds the
+    // digest, not success).
+    let execute_steps = body["executeSteps"].as_bool().unwrap_or(false);
+    let exec = if execute_steps {
+        let runner: Arc<dyn StepRunner + Send + Sync> =
+            state.step_runner.clone().ok_or_else(|| {
+                bad_request_e("executeSteps=true requires a configured step runner; none is set")
+            })?;
+        let row = WorkflowExecutionStore::get(&state.db, &id)
+            .map_err(err)?
+            .ok_or_else(|| not_found("execution"))?;
+        let parked: ExecutionState = serde_json::from_str(&row.state_json)
+            .map_err(|e| bad_request_e(&format!("execution state unreadable: {e}")))?;
+        let wf_row = WorkflowStore::get_version(&state.db, &row.workflow_id, row.version)
+            .map_err(err)?
+            .ok_or_else(|| not_found("workflow version"))?;
+        let def: WorkflowDef = serde_json::from_str(&wf_row.definition_json)
+            .map_err(|e| bad_request_e(&format!("stored definition unreadable: {e}")))?;
+        let executor = WorkflowExecutor::new(def, policy.clone());
+        let done = executor
+            .resume_executed(&parked, &approval.action_digest, &*runner)
+            .map_err(|e| match e {
+                WorkflowError::DigestMismatch {
+                    step,
+                    expected,
+                    submitted,
+                } => (
+                    axum::http::StatusCode::CONFLICT,
+                    axum::response::Json(json!({
+                        "ok": false,
+                        "error": format!("approval digest does not gate step '{step}'"),
+                        "refusalKind": "digest_mismatch",
+                        "expectedDigest": expected,
+                        "submittedDigest": submitted,
+                    })),
+                ),
+                WorkflowError::NotAwaitingApproval(status) => (
+                    axum::http::StatusCode::CONFLICT,
+                    axum::response::Json(json!({
+                        "ok": false,
+                        "error": format!("execution is not awaiting approval (status {status})"),
+                        "refusalKind": "not_awaiting",
+                    })),
+                ),
+                other => (
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    axum::response::Json(json!({ "ok": false, "error": other.to_string() })),
+                ),
+            })?;
+        if let ExecutionStatus::Failed { errors } = &done.status {
+            let run_id = parse_id(&row.run_id)?;
+            let _ = storage::EventStore::append_for_run(
+                &state.db,
+                run_id,
+                core_domain::EventKind::WorkflowExecutionFailed,
+                json!({ "executionId": id, "errors": errors }),
+            );
+        }
+        WorkflowExecutionStore::save_state(&state.db, &id, &done).map_err(err)?
+    } else {
+        WorkflowExecutionStore::resume(&state.db, &id, &approval.action_digest, &policy).map_err(
+            |e| match e {
+                WorkflowError::DigestMismatch {
+                    step,
+                    expected,
+                    submitted,
+                } => (
+                    axum::http::StatusCode::CONFLICT,
+                    axum::response::Json(json!({
+                        "ok": false,
+                        "error": format!("approval digest does not gate step '{step}'"),
+                        "refusalKind": "digest_mismatch",
+                        "expectedDigest": expected,
+                        "submittedDigest": submitted,
+                    })),
+                ),
+                WorkflowError::NotAwaitingApproval(status) => (
+                    axum::http::StatusCode::CONFLICT,
+                    axum::response::Json(json!({
+                        "ok": false,
+                        "error": format!("execution is not awaiting approval (status {status})"),
+                        "refusalKind": "not_awaiting",
+                    })),
+                ),
+                other => (
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    axum::response::Json(json!({ "ok": false, "error": other.to_string() })),
+                ),
+            },
+        )?
+    };
     // The grant is consumed exactly once, atomically (M3-04).
     let outcome = ApprovalStore::consume(&state.db, &approval_id).map_err(err)?;
     if !outcome.consumed {
@@ -353,11 +444,48 @@ async fn resume_execution(
             json!({ "executionId": exec.id, "steps": exec.cursor }),
         );
     }
+    // Gate wiring for the NEXT gate (M3-07 fix): a resumed walk that
+    // parks at a new step auto-opens its pending approval row — the
+    // human grants via the SAME M3-04 endpoints, digest included.
+    let mut next_approval_id: Option<String> = None;
+    if exec.status == "awaiting_approval" {
+        let state_json: ExecutionState = serde_json::from_str(&exec.state_json)
+            .map_err(|e| bad_request_e(&format!("execution state unreadable: {e}")))?;
+        if let ExecutionStatus::AwaitingApproval {
+            step,
+            digest,
+            reasons,
+        } = &state_json.status
+        {
+            let apr_id = format!("apr-{}", uuid::Uuid::now_v7());
+            ApprovalStore::create(
+                &state.db,
+                storage::approvals::NewApproval {
+                    id: &apr_id,
+                    run_id: &exec.run_id,
+                    session_id: None,
+                    action_kind: "workflow_step",
+                    action_digest: digest,
+                    payload_json: &serde_json::to_string(&json!({
+                        "executionId": exec.id,
+                        "step": step,
+                    }))
+                    .map_err(|e| bad_request_e(&format!("payload serialization: {e}")))?,
+                    reasons_json: &serde_json::to_string(reasons)
+                        .map_err(|e| bad_request_e(&format!("reasons serialization: {e}")))?,
+                    status: "pending",
+                },
+            )
+            .map_err(err)?;
+            next_approval_id = Some(apr_id);
+        }
+    }
     ok(json!({
         "ok": true,
         "executionId": exec.id,
         "status": exec.status,
         "cursor": exec.cursor,
+        "approvalId": next_approval_id,
     }))
 }
 
@@ -420,6 +548,9 @@ mod tests {
                 config,
                 meta: crate::ServerMeta::current(),
                 secrets: Default::default(),
+                step_runner: None,
+                task_runner: None,
+                slot_scheduler: Default::default(),
             }),
             dir,
         )
@@ -433,6 +564,205 @@ mod tests {
                 {"id": "pay", "kind": "payment", "payload": {"amount_cents": amount, "merchant": "ACME"}},
             ],
         })
+    }
+
+    /// Deterministic fake step runner for the executed-walk tests.
+    struct ScriptedStepRunner {
+        ok: Vec<&'static str>,
+        error: String,
+    }
+
+    impl workflow_engine::StepRunner for ScriptedStepRunner {
+        fn run(&self, step: &workflow_engine::StepDef) -> Result<serde_json::Value, String> {
+            if self.ok.contains(&step.id.as_str()) {
+                Ok(json!({ "step": step.id, "done": true }))
+            } else {
+                Err(self.error.clone())
+            }
+        }
+    }
+
+    fn state_with_runner(
+        ok: Vec<&'static str>,
+        error: &str,
+    ) -> (StdArc<ControlPlaneState>, tempfile::TempDir) {
+        let (state, dir) = state();
+        let mut inner: ControlPlaneState =
+            Arc::try_unwrap(state).map_err(|_| ()).expect("exclusive");
+        inner.step_runner = Some(StdArc::new(ScriptedStepRunner {
+            ok,
+            error: error.to_string(),
+        }));
+        (StdArc::new(inner), dir)
+    }
+
+    #[tokio::test]
+    async fn execute_steps_runs_auto_steps_and_stops_on_failure_with_verbatim_error() {
+        let (state, _dir) =
+            state_with_runner(vec!["open"], "host worker unavailable: socket missing");
+        let run = core_domain::LbapId::generate();
+        // Two navigate steps on allowed-ish hosts: under the strict
+        // default policy every navigation requires approval, so the
+        // execution parks at step 1 — then the executed resume runs
+        // the approved step (failing) per on_failure.
+        let created = create_workflow(
+            State(state.clone()),
+            axum::Json(json!({
+                "definition": {
+                    "name": "acme-exec",
+                    "steps": [
+                        {"id": "open", "kind": "navigate", "payload": {"url": "https://a.example"}},
+                        {"id": "pay", "kind": "payment", "payload": {"amount_cents": 100}}
+                    ]
+                },
+                "sourceRunId": run.to_string()
+            })),
+        )
+        .await
+        .expect("create");
+        let wf_id = created.0["workflowId"].as_str().expect("id").to_string();
+        // Strict policy: the FIRST gate is the navigation step.
+        let parked = execute_workflow(
+            State(state.clone()),
+            AxumPath(wf_id.clone()),
+            axum::Json(json!({"runId": run.to_string()})),
+        )
+        .await
+        .expect("execute");
+        let exec_id = parked.0["executionId"].as_str().expect("exec").to_string();
+        let apr1 = parked.0["approvalId"].as_str().expect("apr").to_string();
+        ApprovalStore::decide(&state.db, &apr1, true).expect("grant");
+        // Executed resume 1: 'open' RUNS (approved-executed), then the
+        // walk parks at the payment gate.
+        let r1 = resume_execution(
+            State(state.clone()),
+            AxumPath(exec_id.clone()),
+            axum::Json(json!({
+                "approvalId": apr1,
+                "executeSteps": true,
+                "runId": run.to_string()
+            })),
+        )
+        .await
+        .expect("resume 1");
+        assert_eq!(r1.0["status"], "awaiting_approval", "{}", r1.0);
+        let apr2 = r1.0["approvalId"].as_str().expect("apr2").to_string();
+        ApprovalStore::decide(&state.db, &apr2, true).expect("grant");
+        // Executed resume 2: the approved step FAILS via the runner
+        // (runner is scripted to fail everything) — on_failure stop.
+        let r2 = resume_execution(
+            State(state.clone()),
+            AxumPath(exec_id.clone()),
+            axum::Json(json!({
+                "approvalId": apr2,
+                "executeSteps": true,
+                "runId": run.to_string()
+            })),
+        )
+        .await
+        .expect("resume 2");
+        assert_eq!(r2.0["status"], "failed", "{}", r2.0);
+        // Persisted state carries the verbatim error.
+        let row = WorkflowExecutionStore::get(&state.db, &exec_id)
+            .expect("get")
+            .expect("row");
+        assert!(
+            row.state_json
+                .contains("host worker unavailable: socket missing"),
+            "{}",
+            row.state_json
+        );
+        let events = storage::EventStore::list_for_run(&state.db, run).expect("events");
+        let kinds: Vec<String> = events.iter().map(|e| format!("{:?}", e.kind)).collect();
+        assert!(
+            kinds.iter().any(|k| k.contains("WorkflowExecutionFailed")),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_steps_success_completes_and_approved_step_runs_once() {
+        let (state, _dir) = state_with_runner(vec!["open", "pay"], "unused");
+        let run = core_domain::LbapId::generate();
+        let created = create_workflow(
+            State(state.clone()),
+            axum::Json(json!({
+                "definition": {
+                    "name": "acme-exec-2",
+                    "steps": [
+                        {"id": "open", "kind": "navigate", "payload": {"url": "https://a.example"}},
+                        {"id": "pay", "kind": "payment", "payload": {"amount_cents": 100}}
+                    ]
+                },
+                "sourceRunId": run.to_string()
+            })),
+        )
+        .await
+        .expect("create");
+        let wf_id = created.0["workflowId"].as_str().expect("id").to_string();
+        let parked = execute_workflow(
+            State(state.clone()),
+            AxumPath(wf_id),
+            axum::Json(json!({"runId": run.to_string()})),
+        )
+        .await
+        .expect("execute");
+        let exec_id = parked.0["executionId"].as_str().expect("exec").to_string();
+        let apr1 = parked.0["approvalId"].as_str().expect("apr").to_string();
+        ApprovalStore::decide(&state.db, &apr1, true).expect("grant");
+        let r1 = resume_execution(
+            State(state.clone()),
+            AxumPath(exec_id.clone()),
+            axum::Json(json!({
+                "approvalId": apr1,
+                "executeSteps": true,
+                "runId": run.to_string()
+            })),
+        )
+        .await
+        .expect("resume 1");
+        assert_eq!(r1.0["status"], "awaiting_approval", "{}", r1.0);
+        let apr2 = r1.0["approvalId"].as_str().expect("apr2").to_string();
+        ApprovalStore::decide(&state.db, &apr2, true).expect("grant");
+        let r2 = resume_execution(
+            State(state.clone()),
+            AxumPath(exec_id.clone()),
+            axum::Json(json!({
+                "approvalId": apr2,
+                "executeSteps": true,
+                "runId": run.to_string()
+            })),
+        )
+        .await
+        .expect("resume 2");
+        assert_eq!(r2.0["status"], "completed", "{}", r2.0);
+        let row = WorkflowExecutionStore::get(&state.db, &exec_id)
+            .expect("get")
+            .expect("row");
+        let state_json: ExecutionState = serde_json::from_str(&row.state_json).expect("parse");
+        let pay = state_json
+            .outcomes
+            .iter()
+            .find(|o| o.step == "pay")
+            .expect("pay");
+        assert_eq!(pay.via, "approved-executed", "{}", pay.via);
+        let open = state_json
+            .outcomes
+            .iter()
+            .find(|o| o.step == "open")
+            .expect("open");
+        assert_eq!(open.via, "approved-executed");
+        // Double-submit after completion is still refused.
+        let res = resume_execution(
+            State(state.clone()),
+            AxumPath(exec_id),
+            axum::Json(json!({"approvalId": apr2})),
+        )
+        .await;
+        let (_, rej) = res.expect_err("consumed grant refused");
+        // The grant was spent at resume 2 — the consume gate is the
+        // refusal that fires (digest-bound, single-use).
+        assert_eq!(rej.0["refusalKind"], "double_submit", "{}", rej.0);
     }
 
     #[tokio::test]

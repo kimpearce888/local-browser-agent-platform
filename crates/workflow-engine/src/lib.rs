@@ -21,9 +21,11 @@
 
 pub mod cron;
 pub mod engine;
+pub mod execute;
 pub mod repair;
 
 pub use cron::{next_fire_times, parse_cron, CronError, OverlapPolicy, ScheduleSpec};
 pub use engine::{ExecutionState, ExecutionStatus, StepOutcome, WorkflowExecutor};
 pub use engine::{StepDef, WorkflowDef, WorkflowError};
+pub use execute::{StepRunner, UnavailableRunner};
 pub use repair::{repair_gate, RepairGateReport};
