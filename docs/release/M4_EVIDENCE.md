@@ -1,7 +1,11 @@
 # Milestone 4 Acceptance Evidence (grows across M4 tasks; M4-06 is the final release gate)
 
 - **Verified at:** 2026-12-07 on the M4-01 commit — every claim below
-  is a NAMED, green test on `main` run against REAL servers
+  is a NAMED, green test on `main` run against REAL servers. The e2e
+  found three real wire-protocol bugs (S3 identity schema, canonical
+  URI for bucket-query ops, empty-prefix query normalization) that the
+  oracle unit test could not see — this is exactly why real-server
+  tests exist; each fix is driven by the observed server error.
 - **Result:** cargo test --workspace **420 passed / 0 failed** (+14 vs
   M3), pytest 96/0, ruff clean, clippy `-D warnings` = 0, `agent_status
   --strict` PASS; CI gains the `storage-backends` job (real PostgreSQL
@@ -58,7 +62,9 @@ itself validates every signature:
 | URI encoding per AWS rules; bucket names fail closed (length/charset/edges); civil-date algorithm matches python-computed days (20794/19782/1796601600) | `uri_encoding_follows_aws_rules`, `bucket_validation_fails_closed`, `civil_days_matches_known_dates` |
 | ListObjectsV2 key extraction | `list_parser_pulls_keys` |
 | **REAL-server roundtrip**: put → get byte-for-byte (digest metadata verified on read — a wrong meta would fail the GET), HEAD reports exact size, absent key → None, prefix list scopes, overwrite replaces, delete idempotent | `seaweedfs_e2e.rs::artifact_roundtrip_head_list_delete_against_real_s3` |
-| **REAL-server auth**: wrong credentials → HTTP 403 from the server's own SigV4 validation | `seaweedfs_e2e.rs::wrong_credentials_are_refused_on_the_wire` |
+| **REAL-server auth**: wrong credentials → HTTP 403 from the server's own SigV4 validation; the server's ACCEPTANCE of every request in the roundtrip test is itself a full server-side SigV4 validation | `seaweedfs_e2e.rs::wrong_credentials_are_refused_on_the_wire` |
+| Canonical URI is byte-identical to the sent path (bucket-query ops `/{bucket}` without trailing slash, key-less PUT `/{bucket}/`, objects `/{bucket}/{key}`) — a mismatch = SignatureDoesNotMatch on the wire, caught live | `sign_at` canonical-URI branch, exercised by both e2e tests |
+| ListObjectsV2 query is signed byte-identical to what the URL carries (empty `prefix=` omitted — HTTP stacks normalize it away) | `S3ArtifactStore::list` query construction |
 
 ### 3. Desktop stays clean (ADR-041 §1)
 

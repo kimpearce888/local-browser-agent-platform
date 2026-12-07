@@ -76,11 +76,22 @@ jobs:
           # REAL PostgreSQL (service above) for the durable-core parity.
           cargo test -p storage-pg
           # REAL S3 server (SeaweedFS pinned release; MinIO-compatible
-          # REST surface) for the artifact store e2e.
-          python3 scripts/dev_s3.py > /tmp/dev_s3.log 2>&1 &
-          for i in $(seq 1 60); do
-            curl -s -o /dev/null --max-time 2 http://127.0.0.1:8333/ && break || sleep 1
+          # REST surface) for the artifact store e2e. Output is tee'd so
+          # a boot failure is visible in the log, not swallowed.
+          python3 scripts/dev_s3.py 2>&1 | tee /tmp/dev_s3-console.log &
+          # The contract file appears immediately; readiness is the
+          # script's own gated signal (S3 API server started = filer
+          # connected + static identity config loaded — cold start can
+          # take ~2min, so wait up to 5).
+          for i in $(seq 1 300); do
+            grep -q "dev_s3] ready" /tmp/dev_s3-console.log 2>/dev/null && break
+            sleep 1
           done
+          if ! grep -q "dev_s3] ready" /tmp/dev_s3-console.log; then
+            echo "::error::S3 server failed to reach readiness — console log:"
+            cat /tmp/dev_s3-console.log || true
+            exit 1
+          fi
           while IFS= read -r line; do export "$line"; done < /tmp/lbap-dev-s3.env
           cargo test -p artifacts-s3
 

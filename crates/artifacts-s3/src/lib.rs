@@ -181,12 +181,15 @@ impl S3ArtifactStore {
     /// ListObjectsV2 under `prefix`, at most `max_keys` (server may
     /// clamp lower). Returns object keys.
     pub fn list(&self, prefix: &str, max_keys: u32) -> Result<Vec<String>, S3Error> {
-        // Query params are already alphabetical (list-type, max-keys,
-        // prefix) — the canonical query string must be sorted.
-        let query = format!(
-            "list-type=2&max-keys={max_keys}&prefix={}",
-            uri_encode(prefix, true)
-        );
+        // The canonical query string must be alphabetical AND must be
+        // byte-identical to what the URL carries — an empty `prefix=`
+        // param gets normalized away by HTTP stacks, so it is omitted
+        // entirely when empty (then re-signed to match).
+        let mut query = format!("list-type=2&max-keys={max_keys}");
+        if !prefix.is_empty() {
+            query.push_str("&prefix=");
+            query.push_str(&uri_encode(prefix, true));
+        }
         let req = self.sign_at(Method::GET, "", &query, b"", &[], &amz_stamp_now())?;
         let (status, _, body) = self.send_with_meta(req)?;
         if status != 200 {
@@ -198,11 +201,21 @@ impl S3ArtifactStore {
         parse_keys(&body)
     }
 
-    /// Create the bucket (S3 PUT bucket). Self-hosted servers often
-    /// auto-create on first PUT; this makes the flow explicit for CI.
+    /// Create the bucket (S3 PUT bucket). Idempotent: 409
+    /// BucketAlreadyExists / BucketAlreadyOwnedByYou is success —
+    /// the bucket namespace is global on self-hosted servers, so a
+    /// re-run of the suite (or another agent) may have made it.
     pub fn create_bucket(&self) -> Result<(), S3Error> {
         let req = self.sign_at(Method::PUT, "", "", b"", &[], &amz_stamp_now())?;
-        self.send(req)
+        let (status, _, body) = self.send_with_meta(req)?;
+        if (200..300).contains(&status) || status == 409 {
+            Ok(())
+        } else {
+            Err(S3Error::Status {
+                status,
+                body: String::from_utf8_lossy(&body).to_string(),
+            })
+        }
     }
 
     // ---- SigV4 (AWS4-HMAC-SHA256, path-style, fixed region) ----
@@ -256,7 +269,19 @@ impl S3ArtifactStore {
         // separator line before SignedHeaders.
         let canonical_headers_block = format!("{canonical_headers}\n");
 
-        let canonical_uri = format!("/{}/{}", self.bucket, uri_encode(key, false));
+        // The canonical URI must be byte-identical to the path the
+        // server receives: bucket-level QUERY ops (ListObjectsV2) ride
+        // on "/{bucket}" (no trailing slash — that is the URL built
+        // below), key-less PUT is "/{bucket}/", object ops are
+        // "/{bucket}/{key}". A mismatch = SignatureDoesNotMatch on the
+        // wire (caught live by the SeaweedFS e2e).
+        let canonical_uri = if !query.is_empty() {
+            format!("/{}", self.bucket)
+        } else if key.is_empty() {
+            format!("/{}/", self.bucket)
+        } else {
+            format!("/{}/{}", self.bucket, uri_encode(key, false))
+        };
         let canonical_request = format!(
             "{method}\n{uri}\n{query}\n{headers_block}{signed_names}\n{payload_hash}",
             method = method.as_str(),

@@ -463,3 +463,21 @@
    SQLite store and the parity suite. (e) A green local run observed
    under a stale first-boot DB was a fluke — claims must be reproduced
    deterministically before they ship.
+
+21. **SeaweedFS 3.96 S3 (dev/CI test server)**: (a) s3.json identity
+   schema = `"credentials": [{"accessKey": ..., "secretKey": ...}]`
+   ARRAY — the legacy flat `"credential": "secret"` field is ignored,
+   leaving the identity keyless → every signed request 403
+   InvalidAccessKeyId (proven with an independent boto3 probe). (b) The
+   embedded S3 sits ON the filer; without filer connectivity it binds
+   the port early but never serves/loads identities ("wait to connect
+   to filer" loops) — cold start ~2min (levelDB + master gRPC). (c) The
+   "Loaded N identities" glog line does NOT print at default verbosity;
+   gate readiness on "Start Seaweed S3 API Server" (emitted after the
+   static config load). (d) Canonical URI must mirror the sent path
+   EXACTLY: bucket-level query ops = "/{bucket}" (no trailing slash),
+   key-less PUT = "/{bucket}/", objects = "/{bucket}/{key}" — a
+   trailing-slash mismatch = SignatureDoesNotMatch on LIST. (e) Empty
+   query params (`prefix=`) are normalized away by HTTP stacks — omit
+   them and sign what is actually sent. (f) create_bucket must accept
+   409 as success (shared namespace across suite re-runs).
