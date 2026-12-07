@@ -408,3 +408,22 @@
    with their own fn (attribute stacking compiled into the wrong fn).
    (f) teams manifest: serde_json used only in tests -> dev-dependencies
    or cargo warns unused_dependencies.
+
+18. **M3-08 pitfalls**: (a) Inserting a test by replacing
+   `    fn plan_serializes_and_refuses_invalid_specs() {` with
+   `new_test + same fn` EATS the following test's `#[test]` attr —
+   clippy reports `never used` for it (dead-code, -D warnings); always
+   re-add the attr after inserting. (b) std MutexGuard across an await
+   point is clippy `await_holding_lock` (implied -D) — scope the guard
+   in a block before any await. (c) `ModelCandidate`/`SlotScheduler`
+   are not Copy/Clone — wrap scheduler in Arc for concurrent spawns,
+   clone candidates per task; tokio::spawn closures need OWNED loaded
+   sets too (clone the HashSet). (d) storage Db::with_conn closures
+   must return Result<_, StorageError> — rusqlite errors map via
+   StorageError::from, NOT StorageError::Io (no such variant).
+   (e) ZDR forensic POSITIVE CONTROL is the whole point: scan the raw
+   db BEFORE purge to prove the scanner can find the secret — a clean
+   scan without a positive control proves nothing. (f) teams dev-deps
+   needed agent-runtime + tokio (features rt-multi-thread/macros/sync/
+   time) for the concurrency gate; agent-runtime does NOT depend on
+   teams so no cycle.

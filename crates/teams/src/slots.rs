@@ -167,6 +167,135 @@ mod tests {
         assert_eq!(w2.agents[0].browser_index, p.bindings[0].browser_index);
     }
 
+    /// M3-08 ACCEPTANCE GATE (PSD §3.6): CONCURRENT isolation for a
+    /// four-agent team — the property the split-sandbox design rests
+    /// on. Wave-0's two agents (distinct (provider, model) keys) admit
+    /// CONCURRENTLY under a shared scheduler whose per-key budget is
+    /// 1; two agents on the SAME key can never both hold a permit
+    /// (one defers); and the four browser bindings stay unique, each
+    /// agent keeping ITS binding across waves. Real scheduler, real
+    /// permits, real RAII drops — not a mock.
+    #[tokio::test]
+    async fn four_agent_concurrent_isolation() {
+        let team = four_agent_team();
+        let p = plan(&team).expect("plan");
+
+        // ---- binding isolation (static, whole team) ----
+        assert_eq!(p.bindings.len(), 4, "one binding per agent");
+        let mut idxs: Vec<usize> = p.bindings.iter().map(|b| b.browser_index).collect();
+        idxs.sort_unstable();
+        assert_eq!(idxs, vec![0, 1, 2, 3], "browser slots are unique 0..=3");
+        let by_agent: std::collections::BTreeMap<String, AgentBinding> = p
+            .bindings
+            .iter()
+            .map(|b| (b.agent.clone(), b.clone()))
+            .collect();
+        assert_eq!(by_agent.len(), 4);
+        // agent-a appears in wave 0 AND wave 2 — the plan has ONE
+        // binding for it, so both waves resolve to the same browser.
+        let waves = crate::spec::execution_waves(&team);
+        assert_eq!(waves.len(), 3, "5 tasks, 3 waves");
+        assert_eq!(waves[2], vec!["t5"]);
+        assert!(waves[0].contains(&"t1".to_string()));
+        assert!(waves[0].contains(&"t2".to_string()));
+        // No two agents share a model key: four agents cover four
+        // distinct (provider, model) pairs — four VRAM slots planned.
+        let mut keys: Vec<(String, String)> = p
+            .bindings
+            .iter()
+            .map(|b| (b.provider.clone(), b.model.clone()))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), 4, "four distinct model keys: {keys:?}");
+
+        // ---- concurrent admission (real scheduler) ----
+        let scheduler = std::sync::Arc::new(
+            agent_runtime::slot_scheduler::SlotScheduler::new(
+                agent_runtime::slot_scheduler::SlotSchedulerConfig {
+                    max_concurrent_turns: 1,
+                },
+            )
+            .expect("scheduler"),
+        );
+        let a = by_agent.get("agent-a").expect("a").clone();
+        let b = by_agent.get("agent-b").expect("b").clone();
+        let cand_a = agent_runtime::slot_scheduler::ModelCandidate {
+            provider: a.provider.clone(),
+            model_id: a.model.clone(),
+        };
+        let cand_b = agent_runtime::slot_scheduler::ModelCandidate {
+            provider: b.provider.clone(),
+            model_id: b.model.clone(),
+        };
+        let loaded = std::collections::HashSet::new();
+
+        // Wave 0 CONCURRENTLY: distinct keys, budget 1 per key, so
+        // both MUST admit without blocking each other.
+        let s = scheduler.clone();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log_a = log.clone();
+        let loaded_a = loaded.clone();
+        let cand_a2 = cand_a.clone();
+        let ta = tokio::spawn(async move {
+            let permit = s
+                .try_acquire_among(std::slice::from_ref(&cand_a2), &loaded_a)
+                .await
+                .expect("agent-a admits immediately");
+            log_a
+                .lock()
+                .expect("lock")
+                .push(permit.slot().0.to_string());
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            drop(permit);
+        });
+        let s = scheduler.clone();
+        let log_b = log.clone();
+        let loaded_b = loaded.clone();
+        let cand_b2 = cand_b.clone();
+        let tb = tokio::spawn(async move {
+            let permit = s
+                .try_acquire_among(std::slice::from_ref(&cand_b2), &loaded_b)
+                .await
+                .expect("agent-b admits immediately");
+            log_b
+                .lock()
+                .expect("lock")
+                .push(permit.slot().0.to_string());
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            drop(permit);
+        });
+        let (ra, rb) = tokio::join!(ta, tb);
+        ra.expect("task a joined");
+        rb.expect("task b joined");
+        {
+            let log = log.lock().expect("lock");
+            assert!(
+                log.contains(&a.provider) && log.contains(&b.provider),
+                "BOTH wave-0 agents admitted concurrently: {log:?}"
+            );
+        } // guard dropped before any further await
+
+        // ---- same-key concurrency: defer, never double-admit ----
+        // Two racing agents on agent-a's key: exactly ONE admits, the
+        // other gets None — a permit is never shared.
+        let (r1, r2) = tokio::join!(
+            scheduler.try_acquire_among(std::slice::from_ref(&cand_a), &loaded),
+            scheduler.try_acquire_among(std::slice::from_ref(&cand_a), &loaded),
+        );
+        let admitted = usize::from(r1.is_some()) + usize::from(r2.is_some());
+        assert_eq!(admitted, 1, "same key: exactly one permit, one defer");
+        drop(r1);
+        drop(r2);
+
+        // ---- RAII release -> a later agent re-admits ----
+        let again = scheduler
+            .try_acquire_among(std::slice::from_ref(&cand_a), &loaded)
+            .await
+            .expect("re-admitted after RAII release");
+        assert_eq!(again.slot(), (a.provider.as_str(), a.model.as_str()));
+    }
+
     #[test]
     fn plan_serializes_and_refuses_invalid_specs() {
         let t = four_agent_team();
