@@ -84,6 +84,10 @@ fn append_inner(
     kind: &str,
     payload_json: &str,
 ) -> Result<(i64, String), StorageError> {
+    // ADR-035: the process-global canary redactor scrubs the payload
+    // BEFORE it becomes durable — a leaked secret never reaches SQLite,
+    // and the hit counter records the leak attempt.
+    let (payload_json, _hits) = crate::redaction::scrub(payload_json);
     let next: i64 = conn.query_row(
         "SELECT COALESCE(MAX(sequence), 0) + 1 FROM run_events WHERE run_id = ?1",
         [run_id],

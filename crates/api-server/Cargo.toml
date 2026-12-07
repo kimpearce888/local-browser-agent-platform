@@ -17,6 +17,8 @@ browser-runtime = { workspace = true }
 policy-security = { workspace = true }
 storage = { workspace = true }
 core-domain = { workspace = true }
+secrets-vault = { path = "../secrets-vault" }
+getrandom = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

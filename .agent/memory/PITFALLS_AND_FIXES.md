@@ -318,3 +318,16 @@
    (e2e note: e2e test policies must whitelist BOTH loopback families for
    localhost targets; test setup bugs (whitelisting the metadata IP) mas-
    querade as engine bugs — read the 403 reason body first.)
+
+12. **M3-03a pitfalls**: (a) verify dependency versions against the real
+   index — hmac 0.13.1 does not exist; sha1 is a separate crate from sha2;
+   argon2/chacha20poly1305 0.6/0.11 dropped the `std` feature; getrandom
+   0.4 = `getrandom::fill` (no OsRng re-export); keyring 3 renamed
+   delete_password -> delete_credential. (b) the `base32` crate silently
+   truncates unpadded input whose length is not a multiple of 8 — real
+   TOTP seeds arrive in exactly that shape; own RFC 4648 decoder instead.
+   (c) RFC 6238 B.2's SHA-256 column has transcription errata for
+   T >= 1111111111 — verify crypto test vectors independently (Python
+   stdlib HMAC) before trusting a printed table; document the divergence
+   in the test. (d) `get_for_domain` semantics: registrable-domain suffix
+   matching must be dot-anchored (evilacme.example != acme.example).

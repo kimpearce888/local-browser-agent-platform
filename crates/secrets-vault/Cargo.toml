@@ -1,0 +1,24 @@
+[package]
+name = "secrets-vault"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LBAP v5.0 secrets plane (PSD §3.4 / M3-03): OS-keyring-first vault with Argon2id + XChaCha20-Poly1305 encrypted-file fallback, RFC 6238 TOTP, and canary redaction primitives."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+sha1 = { workspace = true }
+hmac = { workspace = true }
+getrandom = { workspace = true }
+zeroize = { workspace = true }
+argon2 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+keyring = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

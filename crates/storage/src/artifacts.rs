@@ -13,8 +13,18 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Resolve the DATA root (the store root's parent) — the vault file and
+/// other security artifacts live beside the artifact store, not inside it.
+#[must_use]
+pub fn default_data_root() -> PathBuf {
+    default_store_root()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
 
 /// Resolve the store root from the environment (XDG convention, PSD §2).
 #[must_use]

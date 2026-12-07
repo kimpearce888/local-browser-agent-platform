@@ -8,6 +8,7 @@ description = "LBAP v5.0 SQLite WAL storage engine: migrations, durable run_even
 
 [dependencies]
 core-domain = { workspace = true }
+secrets-vault = { path = "../secrets-vault" }
 chrono = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }

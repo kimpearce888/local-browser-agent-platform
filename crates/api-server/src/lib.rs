@@ -19,6 +19,7 @@ use axum::Router;
 use serde_json::json;
 
 pub mod attach;
+pub mod canary_boot;
 pub mod challenge;
 pub mod queries;
 pub mod skills;
@@ -92,6 +93,11 @@ pub async fn serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
         .with_target(false)
         .finish();
     let _ = tracing::subscriber::set_global_default(subscriber);
+    // ADR-035: canary redaction at boot — BEFORE any persistence path
+    // can accept a payload. Absence is loud (eprintln), never silent.
+    if let Some(line) = canary_boot::install_canary_redaction() {
+        tracing::info!("{line}");
+    }
     let app = match control_plane_router() {
         Ok(app) => app,
         Err(e) => {

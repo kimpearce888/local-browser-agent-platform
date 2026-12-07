@@ -9,6 +9,7 @@ pub mod events;
 pub mod migrations;
 pub mod profiles;
 pub mod queue;
+pub mod redaction;
 pub mod registries;
 pub use challenge::{ChallengeRow, ChallengeStore};
 pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
