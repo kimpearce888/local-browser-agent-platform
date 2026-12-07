@@ -3,6 +3,7 @@
 //! atomic XDG artifact/workspace store, and ZDR secure purge.
 //! PostgreSQL/S3 adapters land in M4 behind the same traits (ADR-008/ADR-011).
 
+pub mod approvals;
 pub mod artifacts;
 pub mod engine;
 pub mod events;
@@ -11,6 +12,7 @@ pub mod profiles;
 pub mod queue;
 pub mod redaction;
 pub mod registries;
+pub use approvals::{ApprovalRow, ApprovalStore, ConsumeOutcome, NewApproval};
 pub use challenge::{ChallengeRow, ChallengeStore};
 pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
 pub use registries::{
@@ -19,11 +21,13 @@ pub use registries::{
 pub use sessions::{SessionPatch, SessionRow, SessionStore};
 pub use share::{ShareRow, ShareStore};
 pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
+pub use zdr::{disclosures as zdr_disclosures, maintenance as zdr_maintenance, ZdrReport};
 pub mod challenge;
 pub mod runs;
 pub mod sessions;
 pub mod share;
 pub mod workspaces;
+pub mod zdr;
 
 pub use artifacts::{default_store_root, ArtifactError, ArtifactStore};
 pub use engine::{Db, StorageError};

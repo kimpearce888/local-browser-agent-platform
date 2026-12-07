@@ -179,7 +179,9 @@ pub fn build_router(
         .merge(crate::v4::router().with_state(state.clone()))
         .merge(crate::challenge::router().with_state(state.clone()))
         .merge(crate::skills::router().with_state(state.clone()))
-        .merge(crate::secrets::router().with_state(state))
+        .merge(crate::secrets::router().with_state(state.clone()))
+        .merge(crate::approvals::router().with_state(state.clone()))
+        .merge(crate::zdr::router().with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics

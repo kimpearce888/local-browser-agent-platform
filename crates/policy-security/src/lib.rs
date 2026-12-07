@@ -3,10 +3,15 @@
 //! blocking, PSD §3.4) and the default telemetry/feedback deny list. The
 //! HTTP proxy engine, split-sandbox controller, and vault grow here in M3.
 
+pub mod approvals;
 pub mod egress;
 pub mod gateway;
 pub mod sandbox;
 
+pub use approvals::{
+    action_digest, canonical_json, domain_allowed, payment_cents, target_host, verify_consume,
+    ActionKind, AgentAction, ApprovalPolicy, ApprovalStatus, ConsumeError, Decision,
+};
 pub use egress::{AddrClass, HostDenyList, TelemetryDenyList};
 pub use gateway::{
     default_inference_routes, gate_ip, gate_request, loopback_host_port, resolve_validated,

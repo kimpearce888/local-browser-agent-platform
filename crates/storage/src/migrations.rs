@@ -251,6 +251,29 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         ALTER TABLE runs ADD COLUMN skills TEXT;
         "#,
     ),
+    // M3-04 (ADR-037): approval engine rows — action-digest bound, one
+    // row per human decision, lifecycle pending->granted->consumed (or
+    // denied) enforced by conditional UPDATEs (see storage::approvals).
+    (
+        9,
+        r#"
+        CREATE TABLE IF NOT EXISTS approvals (
+            id           TEXT PRIMARY KEY,
+            run_id       TEXT NOT NULL,
+            session_id   TEXT,
+            action_kind  TEXT NOT NULL,
+            action_digest TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            reasons_json TEXT NOT NULL DEFAULT '[]',
+            status       TEXT NOT NULL DEFAULT 'pending',
+            created_at   TEXT NOT NULL,
+            decided_at   TEXT,
+            consumed_at  TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_approvals_run ON approvals(run_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

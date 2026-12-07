@@ -32,6 +32,9 @@ pub enum StorageError {
 /// serialize; blocking callers are wrapped by `spawn_blocking` upstream.
 pub struct Db {
     conn: Mutex<Connection>,
+    /// The database file path, when the database is a file (in-memory
+    /// databases report `None` — ZDR's WAL measurement uses this).
+    path: Option<std::path::PathBuf>,
 }
 
 impl Db {
@@ -42,6 +45,7 @@ impl Db {
         Self::configure(&conn)?;
         let db = Self {
             conn: Mutex::new(conn),
+            path: Some(path.to_path_buf()),
         };
         super::migrations::apply(&db)?;
         Ok(db)
@@ -53,9 +57,15 @@ impl Db {
         Self::configure(&conn)?;
         let db = Self {
             conn: Mutex::new(conn),
+            path: None,
         };
         super::migrations::apply(&db)?;
         Ok(db)
+    }
+
+    /// The database file path, when this database is a file.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
     }
 
     fn configure(conn: &Connection) -> Result<(), StorageError> {
@@ -96,7 +106,7 @@ impl Db {
 }
 
 /// Values observed from `PRAGMA` after opening a database.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PragmaSnapshot {
     pub journal_mode: String,
     pub synchronous: i64,

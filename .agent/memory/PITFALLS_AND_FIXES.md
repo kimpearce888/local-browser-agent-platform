@@ -343,3 +343,16 @@
    broker's security property is the ORDER (browser origin -> vault
    binding -> native fill); any reordering turns it into an exfiltration
    oracle — tests assert the order via captured CDP params.
+
+14. **M3-04 pitfalls**: (a) `Db::with_conn` holds a NON-reentrant
+   Mutex — calling any other Db method (even a read like
+   `ApprovalStore::get`) from inside the closure deadlocks the test
+   binary forever (two CI-style runs hung 37 and 26 minutes; the hung
+   `storage-*` child processes were the tell). Read the row back inside
+   the same guard or restructure. (b) `PolicyThreshold`-style env
+   overrides parse AFTER trim and only accept u64; document the env name
+   in the ADR or operators will guess. (c) clippy 9-arg limit: pack
+   insert-shaped APIs into a `NewApproval<'_>` struct — also fixes call
+   site churn. (d) ZDR ordering: checkpoint TRUNCATE BEFORE vacuum,
+   then a FINAL checkpoint — VACUUM itself writes WAL pages, so a
+   single checkpoint leaves a non-empty WAL and the report would lie.

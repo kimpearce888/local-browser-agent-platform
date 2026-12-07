@@ -18,6 +18,7 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::json;
 
+pub mod approvals;
 pub mod attach;
 pub mod canary_boot;
 pub mod challenge;
@@ -27,6 +28,7 @@ pub mod skills;
 pub mod v4;
 pub mod v4b;
 pub mod viewer;
+pub mod zdr;
 
 /// Immutable build/runtime facts served by `/api/v1/meta`.
 #[derive(Debug, Clone)]

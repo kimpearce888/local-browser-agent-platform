@@ -22,6 +22,12 @@ pub enum EventKind {
     BrowserSessionReleased,
     LlmTurnStarted,
     LlmTurnFinished,
+    // M3-04 (ADR-037): approval engine lifecycle, one event per
+    // transition so the run's event log is the audit trail.
+    RunApprovalRequested,
+    RunApprovalGranted,
+    RunApprovalDenied,
+    RunApprovalConsumed,
 }
 
 /// One durable, append-only event. `sequence` must be monotonically
