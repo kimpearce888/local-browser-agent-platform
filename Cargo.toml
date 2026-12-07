@@ -10,6 +10,7 @@ members = [
     "crates/acceptance",
     "crates/mcp-cli",
     "crates/secrets-vault",
+    "crates/workflow-engine",
 ]
 
 [workspace.package]
@@ -26,6 +27,7 @@ agent-runtime = { path = "crates/agent-runtime" }
 api-server = { path = "crates/api-server" }
 browser-runtime = { path = "crates/browser-runtime" }
 policy-security = { path = "crates/policy-security" }
+workflow-engine = { path = "crates/workflow-engine" }
 
 # Verified upstream baselines (see docs/adr/0010-rust-workspace-baseline.md)
 serde = { version = "1.0", features = ["derive"] }

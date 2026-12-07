@@ -11,6 +11,7 @@ name = "lbap-api-server"
 path = "src/main.rs"
 
 [dependencies]
+workflow-engine = { workspace = true }
 agent-runtime = { workspace = true }
 axum = { workspace = true }
 browser-runtime = { workspace = true }

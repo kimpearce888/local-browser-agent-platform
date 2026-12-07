@@ -23,11 +23,13 @@ pub mod attach;
 pub mod canary_boot;
 pub mod challenge;
 pub mod queries;
+pub mod schedules;
 pub mod secrets;
 pub mod skills;
 pub mod v4;
 pub mod v4b;
 pub mod viewer;
+pub mod workflows;
 pub mod zdr;
 
 /// Immutable build/runtime facts served by `/api/v1/meta`.

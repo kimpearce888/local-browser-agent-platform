@@ -7,6 +7,9 @@ license.workspace = true
 description = "LBAP v5.0 SQLite WAL storage engine: migrations, durable run_events, ZDR secure purge."
 
 [dependencies]
+policy-security = { workspace = true }
+uuid = { workspace = true }
+workflow-engine = { workspace = true }
 core-domain = { workspace = true }
 secrets-vault = { path = "../secrets-vault" }
 chrono = { workspace = true }

@@ -274,6 +274,56 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
         "#,
     ),
+    // M3-05 (ADR-038): versioned immutable workflows + execution
+    // cursors + cron/interval/webhook schedules. (name, version) is
+    // UNIQUE — repair inserts version n+1, never updates.
+    (
+        10,
+        r#"
+        CREATE TABLE IF NOT EXISTS workflows (
+            id             TEXT NOT NULL,
+            name           TEXT NOT NULL,
+            version        INTEGER NOT NULL,
+            definition_json TEXT NOT NULL,
+            source_run_id  TEXT,
+            created_at     TEXT NOT NULL,
+            PRIMARY KEY (name, version)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_workflows_id_version
+            ON workflows(id, version);
+        CREATE INDEX IF NOT EXISTS idx_workflows_source_run
+            ON workflows(source_run_id);
+        CREATE TABLE IF NOT EXISTS workflow_executions (
+            id           TEXT PRIMARY KEY,
+            workflow_id  TEXT NOT NULL,
+            version      INTEGER NOT NULL,
+            run_id       TEXT NOT NULL,
+            status       TEXT NOT NULL,
+            cursor       INTEGER NOT NULL DEFAULT 0,
+            state_json   TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            updated_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_workflow_executions_wf
+            ON workflow_executions(workflow_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_workflow_executions_run
+            ON workflow_executions(run_id);
+        CREATE TABLE IF NOT EXISTS schedules (
+            id             TEXT PRIMARY KEY,
+            name           TEXT NOT NULL,
+            kind           TEXT NOT NULL,
+            spec_json      TEXT NOT NULL,
+            workflow_id    TEXT NOT NULL,
+            version        INTEGER NOT NULL,
+            overlap_policy TEXT NOT NULL DEFAULT 'skip',
+            enabled        INTEGER NOT NULL DEFAULT 1,
+            webhook_token  TEXT UNIQUE,
+            last_fired_at  TEXT,
+            created_at     TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedules_wf ON schedules(workflow_id);
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

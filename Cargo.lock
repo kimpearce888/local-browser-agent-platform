@@ -196,6 +196,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workflow-engine",
  "zeroize",
  "zip",
 ]
@@ -2941,12 +2942,15 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "core-domain",
+ "policy-security",
  "rusqlite",
  "secrets-vault",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
+ "workflow-engine",
 ]
 
 [[package]]
@@ -3779,6 +3783,19 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "workflow-engine"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "policy-security",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "writeable"

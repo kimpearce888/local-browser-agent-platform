@@ -28,6 +28,12 @@ pub enum EventKind {
     RunApprovalGranted,
     RunApprovalDenied,
     RunApprovalConsumed,
+    // M3-05 (ADR-038): workflow execution + schedule lifecycle.
+    WorkflowExecutionStarted,
+    WorkflowExecutionAwaitingApproval,
+    WorkflowExecutionCompleted,
+    WorkflowExecutionResumed,
+    ScheduleFired,
 }
 
 /// One durable, append-only event. `sequence` must be monotonically

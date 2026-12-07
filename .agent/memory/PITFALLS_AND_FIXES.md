@@ -356,3 +356,19 @@
    site churn. (d) ZDR ordering: checkpoint TRUNCATE BEFORE vacuum,
    then a FINAL checkpoint — VACUUM itself writes WAL pages, so a
    single checkpoint leaves a non-empty WAL and the report would lie.
+
+15. **M3-05 pitfalls**: (a) The with_conn NON-reentrant Mutex rule
+   was violated AGAIN (ScheduleStore::create -> Self::get inside the
+   guard; both schedule tests hung 60 s+) — the rule now lives in
+   doc-comments too: NEVER call another Db method inside a with_conn
+   closure; read back within the same guard. (b) query_row by a
+   NON-unique key silently returns the FIRST matching row — versioned
+   rows sharing an id must read back by the full unique key
+   (id, version). (c) The scheduler tick's `now` is compared against
+   the schedule's real `created_at` cursor — test timestamps must be
+   AFTER wall-clock creation time or the tick silently fires nothing.
+   (d) chrono 0.4 deprecates NaiveDateTime::from_timestamp_millis —
+   use DateTime::from_timestamp_millis. (e) json!() with a custom
+   Serialize struct serializes the FIELD NAMES as declared (snake_case
+   fields appear as snake_case keys) — keep test expectations and
+   serde attrs in sync.

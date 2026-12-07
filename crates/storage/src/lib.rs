@@ -18,14 +18,19 @@ pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
 pub use registries::{
     ExtensionRow, ExtensionStore, FeedbackRow, FeedbackStore, NetworkPolicyRow, NetworkPolicyStore,
 };
+pub use schedules::ScheduleRow;
+pub use schedules::ScheduleStore;
 pub use sessions::{SessionPatch, SessionRow, SessionStore};
 pub use share::{ShareRow, ShareStore};
+pub use workflows::{WorkflowExecutionRow, WorkflowExecutionStore, WorkflowRow, WorkflowStore};
 pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
 pub use zdr::{disclosures as zdr_disclosures, maintenance as zdr_maintenance, ZdrReport};
 pub mod challenge;
 pub mod runs;
+pub mod schedules;
 pub mod sessions;
 pub mod share;
+pub mod workflows;
 pub mod workspaces;
 pub mod zdr;
 
