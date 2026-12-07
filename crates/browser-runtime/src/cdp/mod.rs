@@ -3,8 +3,12 @@
 
 pub mod capability;
 pub mod challenge;
+pub mod fill_broker;
 pub mod gateway;
 pub mod message;
-#[cfg(test)]
-pub(crate) mod mock;
+// The scripted mock CDP is test infrastructure: its own crate's tests
+// always have it; cross-crate tests (api-server compose tests) opt in
+// via the `test-mock` feature.
+#[cfg(any(test, feature = "test-mock"))]
+pub mod mock;
 pub mod multiplexer;

@@ -195,6 +195,8 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "zeroize",
  "zip",
 ]
 
@@ -2661,6 +2663,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac 0.13.0",
  "keyring",
+ "reqwest",
  "serde",
  "serde_json",
  "sha1 0.11.0",

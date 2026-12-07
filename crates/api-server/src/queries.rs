@@ -140,6 +140,8 @@ pub struct ControlPlaneState {
     pub meta: crate::ServerMeta,
     /// M2-05 (ADR-026): real chromium supervision for /api/v4/browsers.
     pub browser_rt: crate::v4b::BrowserRuntimeState,
+    /// M3-03b (ADR-036): lazily-opened secrets vault handle.
+    pub secrets: crate::secrets::SecretsHandle,
 }
 
 /// Build the full read-model router and merge it over the base router,
@@ -176,7 +178,8 @@ pub fn build_router(
         .merge(queries.with_state(state.clone()))
         .merge(crate::v4::router().with_state(state.clone()))
         .merge(crate::challenge::router().with_state(state.clone()))
-        .merge(crate::skills::router().with_state(state))
+        .merge(crate::skills::router().with_state(state.clone()))
+        .merge(crate::secrets::router().with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics
@@ -654,6 +657,7 @@ mod tests {
                 browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
                 meta: ServerMeta::current(),
+                secrets: Default::default(),
             }),
             dir,
         )
@@ -706,6 +710,7 @@ mod tests {
             browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
             config,
             meta: ServerMeta::current(),
+            secrets: Default::default(),
         });
         std::fs::create_dir_all(dir.path().join("host_worker")).expect("worker dir");
         std::fs::write(dir.path().join("host_worker/worker.py"), "# worker").expect("worker");
@@ -770,6 +775,7 @@ mod tests {
                 browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
                 meta: state.meta.clone(),
+                secrets: Default::default(),
             })
             .await;
             doc["checks"]

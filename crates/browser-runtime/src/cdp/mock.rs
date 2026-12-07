@@ -2,7 +2,7 @@
 //! WebSocket server speaking the DevTools protocol, driven by scripted
 //! actions, so gateway/multiplexer logic is tested over actual WS I/O with
 //! no Chromium and no network.
-#![cfg(test)]
+#![cfg(any(test, feature = "test-mock"))]
 
 use std::sync::{Arc, Mutex};
 

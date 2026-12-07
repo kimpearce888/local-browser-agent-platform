@@ -28,3 +28,4 @@ tempfile = { workspace = true }
 
 [features]
 cdp_debug = []
+test-mock = []

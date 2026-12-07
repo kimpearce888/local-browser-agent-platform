@@ -4,6 +4,7 @@
 //! plus value-bearing accessors that the fill broker (M3-03b) will use.
 
 use std::path::PathBuf;
+use zeroize::Zeroizing;
 
 use crate::error::{VaultError, VaultResult};
 use crate::file_vault::{FileVault, VaultBlob};
@@ -126,7 +127,7 @@ impl Vault {
         name: &str,
         kind: SecretKind,
         domain_binding: Option<&str>,
-        value: Vec<u8>,
+        value: impl Into<Zeroizing<Vec<u8>>>,
     ) -> VaultResult<SecretMetadata> {
         if name.trim().is_empty() {
             return Err(VaultError::Other("secret name must not be empty".into()));
@@ -162,8 +163,9 @@ impl Vault {
     }
 
     /// Value-bearing access (fill broker / TOTP only — NEVER serialized
-    /// into API responses or logs).
-    pub fn get_value(&self, id: &str) -> VaultResult<Vec<u8>> {
+    /// into API responses or logs). Returned in `Zeroizing` so a dropped
+    /// buffer is wiped even when the caller forgets.
+    pub fn get_value(&self, id: &str) -> VaultResult<Zeroizing<Vec<u8>>> {
         let rec = self
             .records()?
             .into_iter()
@@ -173,7 +175,11 @@ impl Vault {
     }
 
     /// Value + binding in one load for the domain-bound fill broker.
-    pub fn get_for_domain(&self, id: &str, host: &str) -> VaultResult<(Vec<u8>, String)> {
+    pub fn get_for_domain(
+        &self,
+        id: &str,
+        host: &str,
+    ) -> VaultResult<(Zeroizing<Vec<u8>>, String)> {
         let rec = self
             .records()?
             .into_iter()
@@ -261,7 +267,7 @@ mod tests {
         assert!(!json.contains("gh-canary"), "{json}");
         // Value access works.
         assert_eq!(
-            vault.get_value("s-1").expect("value"),
+            vault.get_value("s-1").expect("value").as_slice(),
             b"gh-canary-1122334455"
         );
         // Duplicate name refused.

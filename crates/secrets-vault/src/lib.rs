@@ -25,6 +25,7 @@
 
 pub mod canary;
 pub mod error;
+pub mod external;
 pub mod file_vault;
 pub mod keyring_store;
 pub mod record;
@@ -33,5 +34,6 @@ pub mod vault;
 
 pub use canary::CanaryRedactor;
 pub use error::VaultError;
+pub use external::{source_by_name, ExternalSecretSource, OpCliSource, OpConnectSource};
 pub use record::{SecretKind, SecretMetadata, SecretRecord};
 pub use vault::Vault;

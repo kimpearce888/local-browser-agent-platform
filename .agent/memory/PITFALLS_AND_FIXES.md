@@ -331,3 +331,15 @@
    stdlib HMAC) before trusting a printed table; document the divergence
    in the test. (d) `get_for_domain` semantics: registrable-domain suffix
    matching must be dot-anchored (evilacme.example != acme.example).
+
+13. **M3-03b pitfalls**: (a) zeroize 1.9 REMOVED `Zeroizing::into_inner`
+   — carry Zeroizing through signatures (`impl Into<Zeroizing<Vec<u8>>>`)
+   instead of unwrapping; the wipe must be owned by the guard, not the
+   call site. (b) a `#[cfg(any(test, feature = "x"))]` on a module DECL
+   is not enough — an inner `#![cfg(test)]` inside the module file still
+   wipes it under feature builds; gate both. (c) keyring file-stem scopes
+   store ONE whole-blob entry per scope: parallel tests with a fixed stem
+   overwrite each other — uuid-suffix every test scope. (d) the fill
+   broker's security property is the ORDER (browser origin -> vault
+   binding -> native fill); any reordering turns it into an exfiltration
+   oracle — tests assert the order via captured CDP params.

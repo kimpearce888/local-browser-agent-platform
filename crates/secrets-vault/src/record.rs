@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// What kind of secret a record carries. `Credential` pairs a login name
 /// with a password value (M3-03b's fill broker is domain-bound to it);
@@ -36,7 +36,9 @@ pub struct SecretRecord {
     pub domain_binding: Option<String>,
     pub created_at: String,
     pub updated_at: String,
-    value: Vec<u8>,
+    /// The value owns its own wipe: `Zeroizing` wipes it on drop (incl.
+    /// through `Clone`-produced copies), so no manual `Drop` is needed.
+    value: Zeroizing<Vec<u8>>,
 }
 
 impl std::fmt::Debug for SecretRecord {
@@ -48,12 +50,6 @@ impl std::fmt::Debug for SecretRecord {
             .field("domain_binding", &self.domain_binding)
             .field("value", &"[REDACTED]")
             .finish()
-    }
-}
-
-impl Drop for SecretRecord {
-    fn drop(&mut self) {
-        self.value.zeroize();
     }
 }
 
@@ -81,7 +77,7 @@ impl SecretRecord {
         name: String,
         kind: SecretKind,
         domain_binding: Option<&str>,
-        value: Vec<u8>,
+        value: impl Into<Zeroizing<Vec<u8>>>,
     ) -> Result<Self, crate::VaultError> {
         let binding = match domain_binding {
             Some(raw) => Some(validate_domain_binding(raw)?),
@@ -95,7 +91,7 @@ impl SecretRecord {
             domain_binding: binding,
             created_at: now.clone(),
             updated_at: now,
-            value,
+            value: value.into(),
         })
     }
 
@@ -104,10 +100,9 @@ impl SecretRecord {
         &self.value
     }
 
-    /// Consumes the record, returning its value (the remaining shell is
-    /// zeroized on drop — a `mem::take` swap keeps the move-out legal for
-    /// a `Drop` type).
-    pub fn into_value(mut self) -> Vec<u8> {
+    /// Consumes the record, returning the value still wrapped in its
+    /// `Zeroizing` guard (the remaining shell drops clean).
+    pub fn into_value(mut self) -> Zeroizing<Vec<u8>> {
         std::mem::take(&mut self.value)
     }
 
@@ -139,7 +134,7 @@ impl SecretRecord {
             domain_binding: blob.domain_binding,
             created_at: blob.created_at,
             updated_at: blob.updated_at,
-            value,
+            value: Zeroizing::new(value),
         })
     }
 

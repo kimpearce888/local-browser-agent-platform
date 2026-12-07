@@ -22,6 +22,7 @@ pub mod attach;
 pub mod canary_boot;
 pub mod challenge;
 pub mod queries;
+pub mod secrets;
 pub mod skills;
 pub mod v4;
 pub mod v4b;
@@ -156,6 +157,7 @@ fn control_plane_router() -> Result<Router, String> {
         config,
         meta: ServerMeta::current(),
         browser_rt,
+        secrets: Default::default(),
     });
     // ADR-027: browser session timeout reaper — the background loop reaps
     // every live tree past config.browser_session_timeout_secs. Spawned
