@@ -183,7 +183,8 @@ pub fn build_router(
         .merge(crate::approvals::router().with_state(state.clone()))
         .merge(crate::zdr::router().with_state(state.clone()))
         .merge(crate::workflows::router().with_state(state.clone()))
-        .merge(crate::schedules::router().with_state(state))
+        .merge(crate::schedules::router().with_state(state.clone()))
+        .merge(crate::teams::router().with_state(state))
 }
 
 // ------------------------------------------------------------- diagnostics

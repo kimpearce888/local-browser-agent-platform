@@ -22,6 +22,10 @@ pub use schedules::ScheduleRow;
 pub use schedules::ScheduleStore;
 pub use sessions::{SessionPatch, SessionRow, SessionStore};
 pub use share::{ShareRow, ShareStore};
+pub use teams::{
+    facts_from_rows, produce_and_record, TeamArtifactRow, TeamArtifactStore, TeamRow, TeamStore,
+    TeamTaskRow, TeamTaskStore,
+};
 pub use workflows::{WorkflowExecutionRow, WorkflowExecutionStore, WorkflowRow, WorkflowStore};
 pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
 pub use zdr::{disclosures as zdr_disclosures, maintenance as zdr_maintenance, ZdrReport};
@@ -30,6 +34,7 @@ pub mod runs;
 pub mod schedules;
 pub mod sessions;
 pub mod share;
+pub mod teams;
 pub mod workflows;
 pub mod workspaces;
 pub mod zdr;

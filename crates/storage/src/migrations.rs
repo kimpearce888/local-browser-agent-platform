@@ -324,6 +324,45 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         CREATE INDEX IF NOT EXISTS idx_schedules_wf ON schedules(workflow_id);
         "#,
     ),
+    // M3-06 (ADR-039): multi-agent team orchestration. Specs validated
+    // by the teams crate before insert; task rows carry waves;
+    // artifact rows mirror the handoff ledger (produced | handoff).
+    (
+        11,
+        r#"
+        CREATE TABLE IF NOT EXISTS teams (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL,
+            spec_json  TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS team_tasks (
+            id           TEXT PRIMARY KEY,
+            team_id      TEXT NOT NULL,
+            task_id      TEXT NOT NULL,
+            agent_name   TEXT NOT NULL,
+            wave         INTEGER NOT NULL,
+            status       TEXT NOT NULL DEFAULT 'pending',
+            depends_json TEXT NOT NULL,
+            updated_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_team_tasks_team ON team_tasks(team_id, wave);
+        CREATE TABLE IF NOT EXISTS team_artifacts (
+            id                TEXT PRIMARY KEY,
+            team_id           TEXT NOT NULL,
+            artifact          TEXT NOT NULL,
+            producer_task     TEXT NOT NULL,
+            producer_agent    TEXT NOT NULL,
+            consumer_task     TEXT,
+            consumer_agent    TEXT,
+            sha256            TEXT NOT NULL,
+            workspace_file_id TEXT,
+            kind              TEXT NOT NULL,
+            created_at        TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_team_artifacts_team ON team_artifacts(team_id);
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

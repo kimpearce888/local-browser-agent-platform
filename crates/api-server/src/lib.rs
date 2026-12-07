@@ -26,6 +26,7 @@ pub mod queries;
 pub mod schedules;
 pub mod secrets;
 pub mod skills;
+pub mod teams;
 pub mod v4;
 pub mod v4b;
 pub mod viewer;

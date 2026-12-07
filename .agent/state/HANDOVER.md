@@ -3,10 +3,10 @@
 > **Agent Rule:** Pull `origin main` and read this file FIRST on every turn; OVERWRITE it and push via `python3 scripts/git_sync.py` before ending EVERY turn.
 
 ## 1. Snapshot
-- **Last Updated (UTC):** 2026-12-06 (Session 32 — M3-05 DONE (ADR-038): deterministic workflow engine live — crate `workflow-engine` (executor never consults an LLM; steps share the M3-04 digest/policy path), approval gate now MECHANICAL (execute parks at gated step + auto-opens pending approval row; resume requires parked row + granted approval + digest match, consumes atomically); versions immutable (name,version) PK, INSERT-only; AI repair through pure test gate (digest diff shown; 422 full errors; noop no version); scheduler cron|interval|webhook + skip/allow/queue overlap, pure next_fire + deterministic tick {now as request field}, webhook whk- capability tokens; storage migration v10; EventKind +5
+- **Last Updated (UTC):** 2026-12-07 (Session 33 — M3-06 DONE (ADR-039): multi-agent team orchestration live — new pure crate `teams` (DAG validation reports ALL problems incl. cycles/closure/single-producer; execution_waves topological; TeamSlotPlan unique contiguous browser bindings per agent + per-wave (provider,model) candidates; ArtifactLedger pure handoff state machine with sha256 provenance), storage v11 (teams/team_tasks/team_artifacts), api /api/v4/teams (create 422 full list, execute one-run-scope, start/complete/fail, handoffs), EventKind +4, REAL SlotScheduler integration test (same-model second agent BLOCKS, RAII release admits)
 - **Active Branch / Commit:** `main` — see `PROGRESS.md` Session log for exact SHAs
 - **Active Milestone:** Milestone 3 — Split-Sandbox Security, Vaults, Workflows & Multi-Agent Teams
-- **Next Atomic Task:** **M3-06** multi-agent team orchestration — DAG dependencies, independent named agents with unique Browsers, shared-workspace artifact handoff, GPU/VRAM slot scheduler integration (PSD §3.6); after that, wire browser-step execution into the workflow executor (on_failure semantics).
+- **Next Atomic Task:** **M3-07** wire browser-step execution into the workflow executor (on_failure stop/continue semantics exercised by real steps) and the team runner (task turns consume slot permits + produce ledger artifacts); then **M3-08** Milestone-3 acceptance gate: canary leak tests, host-file escape, SSRF/DNS-rebinding, ZDR forensics, concurrent 4-agent isolation + VRAM scheduling -> docs/release/M3_EVIDENCE.md + tag m3-verified.
 ## 2. Immediate First Commands for Next Turn
 ```bash
 git config core.filemode false

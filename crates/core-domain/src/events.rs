@@ -34,6 +34,11 @@ pub enum EventKind {
     WorkflowExecutionCompleted,
     WorkflowExecutionResumed,
     ScheduleFired,
+    // M3-06 (ADR-039): multi-agent team orchestration lifecycle.
+    TeamExecutionStarted,
+    TeamTaskCompleted,
+    TeamTaskFailed,
+    TeamHandoffRecorded,
 }
 
 /// One durable, append-only event. `sequence` must be monotonically

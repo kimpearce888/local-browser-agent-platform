@@ -372,3 +372,20 @@
    Serialize struct serializes the FIELD NAMES as declared (snake_case
    fields appear as snake_case keys) — keep test expectations and
    serde attrs in sync.
+
+16. **M3-06 pitfalls**: (a) with_conn non-reentrant rule HELD (no
+   hangs) — M3-05's doc-comments carried the lesson; keep the rule in
+   doc-comments when adding stores. (b) Wire shapes: ProduceInput is
+   snake_case (workspace_file_id) — a test sent camelCase and the
+   provenance column came back NULL; keep serde attrs and test
+   payloads in sync. (c) The REAL SlotScheduler API: acquire_among
+   (&candidates, &loaded_ids) -> SlotPermit BLOCKS (never Result),
+   ModelCandidate is a struct literal {provider, model_id},
+   SlotScheduler is not Clone — wrap in Arc to share across spawned
+   waiters; assert blocking via is_finished polling. (d) Tasks with
+   no dependencies are READY immediately (vacuous all()) — the
+   advance() test initially asserted nothing flips. (e) TaskClosed
+   refusals take precedence over NotRunning (a completed task must
+   say closed, not "not running"). (f) API validation must happen
+   BEFORE the store insert or full error lists surface as 500s;
+   validate() in the handler, 422 the list.

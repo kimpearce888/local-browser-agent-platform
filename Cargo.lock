@@ -188,6 +188,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "storage",
+ "teams",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2947,6 +2948,7 @@ dependencies = [
  "secrets-vault",
  "serde",
  "serde_json",
+ "teams",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
@@ -3005,6 +3007,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "teams"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
