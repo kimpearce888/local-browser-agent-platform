@@ -481,3 +481,29 @@
    query params (`prefix=`) are normalized away by HTTP stacks — omit
    them and sign what is actually sent. (f) create_bucket must accept
    409 as success (shared namespace across suite re-runs).
+
+22. **M4-02 pitfalls**: (a) tonic 0.14 moved codegen OUT of tonic-build
+   (a stub crate) into tonic-prost-build; generated code also needs the
+   tonic-prost runtime crate as a dependency. (b) prost-build needs
+   protoc — use protoc-bin-vendored and set PROTOC in build.rs
+   (unsafe { std::env::set_var } in edition 2024+). (c) rustls 0.23.48
+   with BOTH providers in the workspace (reqwest->aws-lc-rs) cannot
+   auto-detect; call rustls::crypto::aws_lc_rs::default_provider()
+   .install_default() (idempotent, ignore Err) BEFORE any TLS config;
+   ring's provider is deprecated (no PQ). (d) tonic channels connect
+   LAZILY — the mTLS handshake lands on the first RPC, so TLS-refusal
+   tests must assert on a REAL call; but client-side server-cert
+   verification fails EAGERLY at Channel::connect. tonic's Display is
+   "transport error"; assert on {err:?} (Debug carries the rustls
+   cause). (e) tonic::Code has NO as_str_name in 0.14 — Debug gives
+   "FailedPrecondition" etc. (f) rcgen 0.14: CertifiedIssuer::
+   self_signed(params, key) keeps both; params.signed_by(KEY, ISSUER)
+   — key FIRST; field is extended_key_usages (plural). (g) PgStore as
+   sync facade CANNOT call Runtime::block_on from inside a tokio
+   worker ("Cannot start a runtime from within a runtime" panic) —
+   dedicated OS thread + job queue + std reply channel works from any
+   context; closures need + Send + 'static, jobs HRTB over the client
+   borrow. (h) fence values are global-per-database — tests sharing a
+   PG must assert RELATIVE monotonicity, not absolute values. (i)
+   ClusterError needs its own error type (with_client_err<T, E>) —
+   flatten to StorageError and typed matches break.

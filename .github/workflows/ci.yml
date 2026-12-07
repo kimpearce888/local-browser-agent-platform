@@ -68,13 +68,15 @@ jobs:
       - name: Setup Rust
         if: steps.check.outputs.exists == 'true'
         uses: dtolnay/rust-toolchain@stable
-      - name: Run storage-pg parity + artifacts-s3 e2e against REAL servers
+      - name: Run storage-pg parity + cluster mTLS + artifacts-s3 e2e against REAL servers
         if: steps.check.outputs.exists == 'true'
         env:
           LBAP_TEST_PG_URL: postgres://lbap:lbap-ci@127.0.0.1:5432/lbap_control_plane
         run: |
-          # REAL PostgreSQL (service above) for the durable-core parity.
+          # REAL PostgreSQL (service above) for the durable-core parity
+          # AND the cluster coordinator lease-plane (M4-02, ADR-042).
           cargo test -p storage-pg
+          cargo test -p cluster
           # REAL S3 server (SeaweedFS pinned release; MinIO-compatible
           # REST surface) for the artifact store e2e. Output is tee'd so
           # a boot failure is visible in the log, not swallowed.

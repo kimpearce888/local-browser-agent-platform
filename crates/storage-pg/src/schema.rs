@@ -51,4 +51,45 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS idx_runs_project
              ON runs (project_id, created_at);",
     ),
+    (
+        3,
+        // Cluster coordinator plane (M4-02, ADR-042). Time fields are
+        // BIGINT epoch-MILLISECONDS, not TEXT RFC3339: expiry and
+        // liveness decisions compare timestamps in SQL, and lexicographic
+        // TEXT comparison is only correct when every writer uses one
+        // offset — numeric millis are correct unconditionally. The fence
+        // token comes from a dedicated PostgreSQL SEQUENCE, strictly
+        // monotonic per database across coordinator restarts: a
+        // re-acquired lease always fences the previous holder's
+        // side effects (crash safety by monotonicity, not trust).
+        "CREATE SEQUENCE IF NOT EXISTS cluster_fence_seq;
+
+         CREATE TABLE IF NOT EXISTS cluster_enrollment_tokens (
+             token       TEXT PRIMARY KEY,
+             expires_at  BIGINT NOT NULL,
+             used_by     TEXT,
+             created_at  BIGINT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS cluster_workers (
+             id            TEXT PRIMARY KEY,
+             name          TEXT NOT NULL UNIQUE,
+             capabilities  TEXT NOT NULL DEFAULT '[]',
+             status        TEXT NOT NULL DEFAULT 'active',
+             last_seen_at  BIGINT NOT NULL,
+             enrolled_at   BIGINT NOT NULL,
+             drained_at    BIGINT
+         );
+
+         CREATE TABLE IF NOT EXISTS cluster_leases (
+             resource     TEXT PRIMARY KEY,
+             owner        TEXT NOT NULL,
+             fence        BIGINT NOT NULL,
+             expires_at   BIGINT NOT NULL,
+             released_at  BIGINT
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_cluster_workers_status
+             ON cluster_workers (status, last_seen_at);",
+    ),
 ];

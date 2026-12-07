@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+// LBAP v5.0 cluster coordinator lease-plane (M4-02, ADR-042). The
+// coordinator is a deployment singleton; every side-effecting action a
+// worker performs must quote its fence, and the coordinator (or any
+// process) can verify it still holds via GuardFence — that is the
+// "no duplicate side effects after a crash" guarantee.
+package lbap.cluster.v1;
+
+message EnrollRequest {
+  // Single-use token minted out-of-band by the cluster admin.
+  string enrollment_token = 1;
+  string name = 2;
+  repeated string capabilities = 3;
+}
+message EnrollReply {
+  string worker_id = 1;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+}
+message HeartbeatReply {
+  int64 server_time_ms = 1;
+}
+
+message LeaseRequest {
+  string resource = 1; // e.g. "session:<id>" or "run:<id>"
+  string worker_id = 2;
+  int64 ttl_ms = 3;
+}
+message LeaseReply {
+  string resource = 1;
+  string worker_id = 2;
+  int64 fence = 3;
+  int64 expires_at_ms = 4;
+}
+
+message FenceRequest {
+  string resource = 1;
+  string worker_id = 2;
+  int64 fence = 3;
+  int64 ttl_ms = 4; // renew only
+}
+message ReleaseRequest {
+  string resource = 1;
+  string worker_id = 2;
+  int64 fence = 3;
+}
+message FenceReply {
+  bool valid = 1;
+}
+message Empty {}
+
+message DrainRequest {
+  string worker_id = 1;
+}
+message DrainReply {
+  string status = 1;
+}
+
+service ClusterCoordinator {
+  rpc Enroll(EnrollRequest) returns (EnrollReply);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatReply);
+  rpc AcquireLease(LeaseRequest) returns (LeaseReply);
+  rpc RenewLease(FenceRequest) returns (LeaseReply);
+  rpc ReleaseLease(ReleaseRequest) returns (Empty);
+  rpc GuardFence(ReleaseRequest) returns (FenceReply);
+  rpc Drain(DrainRequest) returns (DrainReply);
+  rpc DrainComplete(DrainRequest) returns (Empty);
+}

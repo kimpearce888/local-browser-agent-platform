@@ -14,7 +14,8 @@
   reproduces it locally and the BIGINT fix is driven by that failure,
   not patched around; the suite also caught an invented
   `created→queued` transition edge before it could ship.
-- **ADR:** [0041-storage-pg-and-s3-artifact-adapters.md](../adr/0041-storage-pg-and-s3-artifact-adapters.md)
+- **ADRs:** [0041-storage-pg-and-s3-artifact-adapters.md](../adr/0041-storage-pg-and-s3-artifact-adapters.md),
+  [0042-cluster-coordinator-mtls-grpc-fencing-leases.md](../adr/0042-cluster-coordinator-mtls-grpc-fencing-leases.md)
 
 ## M4-01: PostgreSQL storage adapter + S3/MinIO artifact store
 
@@ -85,3 +86,68 @@ adapters have real callers. The SigV4 client implements exactly the
 surface the artifact contract needs (PUT/GET/HEAD/DELETE/LIST +
 bucket create); multipart upload and presigned URLs are future work
 when a caller needs them.
+
+## M4-02: Cluster Coordinator & Remote Workers — mTLS gRPC + fencing-token leases
+
+### 1. `storage-pg` lease plane on REAL PostgreSQL (ADR-042 §3)
+
+Migration 003 adds the coordinator schema: `cluster_enrollment_tokens`
+(single-use), `cluster_workers` (capabilities, status
+active/draining/drained, heartbeat), `cluster_leases` (PK resource,
+owner, fence from the dedicated `cluster_fence_seq` SEQUENCE), with
+BIGINT epoch-millis time fields — expiry/liveness comparisons in SQL
+are numeric, unconditionally correct (TEXT RFC3339 comparisons are only
+correct when every writer uses one offset; see schema.rs note). Suite
+`crates/storage-pg/tests/cluster_parity.rs` (5 tests) vs REAL
+PostgreSQL:
+
+| Property | Named evidence |
+|---|---|
+| Enrollment tokens single-use: first burn wins (UPDATE … used_by IS NULL), reuse → `Enrollment`; same-name re-enroll refreshes the row (same id), distinct names get distinct ids | `enrollment_tokens_are_single_use_and_workers_upsert_by_name` |
+| Heartbeats stamp `last_seen_at`; unknown workers refused | same test |
+| **Fencing monotonicity**: free-acquire fence N; re-entrant acquire by the SAME live holder keeps N (outstanding side effects stay valid); release + takeover bumps; 8 release/re-acquire rounds keep the fence STRICTLY increasing | `leases_fence_monotonically_and_refuse_live_holders` |
+| Live holder refuses others (`InUse`); stale holder's release/renew refused (`StaleFence`) | same test |
+| **TTL expiry + crash gate**: 0.9s lease, holder "dies", guard_fence refuses after expiry; another worker acquires with a bumped fence; renewal keeps the fence, only the recorded holder at the recorded fence may renew | `ttl_expiry_and_guard_fence_refuse_stale_side_effects` |
+| **Drain**: draining refuses NEW leases while in-flight leases stay valid; unknown worker drain refused; drained is terminal (no leases, no re-drain); complete_drain stamps drained_at | `drain_refuses_new_leases_and_completes` |
+
+### 2. `crates/cluster` — tonic gRPC over REAL mTLS (ADR-042 §1/§2)
+
+New crate: proto `lbap.cluster.v1` (Enroll/Heartbeat/AcquireLease/
+RenewLease/ReleaseLease/GuardFence/Drain/DrainComplete), codegen via
+`tonic-prost-build` 0.14.9 (tonic 0.14 moved codegen OUT of tonic-build;
+verified live) with `protoc-bin-vendored` 3.3.0 so sandbox and CI share
+one build path. Service backed by `PgStore`; handlers run via
+`spawn_blocking`; typed errors map honestly: bad token →
+permission_denied, contention → failed_precondition, **stale fence →
+aborted**, bad worker state → failed_precondition, DB → internal.
+
+`PgStore` threading model hardened for the cluster era: a dedicated OS
+thread drives a private runtime owning the client + connection driver;
+callers submit closures over a job queue and block on a std reply
+channel. This works from ANY context — sync code, tokio worker threads,
+spawn_blocking pools — because the caller never runs a runtime loop
+(`Runtime::block_on` panics with "Cannot start a runtime from within a
+runtime" there; hit for real during M4-02b).
+
+Suite `crates/cluster/tests/mtls_e2e.rs` (2 tests) — rcgen-minted CA +
+server cert (SAN localhost/127.0.0.1) + per-worker client certs; the
+server REQUIRES client certificates (no TLS=off mode):
+
+| Property | Named evidence |
+|---|---|
+| Certificate-less TLS client refused at first RPC (tonic channels are lazy; the handshake lands on the request) | `enroll_lease_fence_and_drain_over_real_mtls` |
+| Rogue-CA client cannot verify the server (eager connect failure, InvalidCertificate/UnknownIssuer observed live) | same test |
+| Enrollment over the wire; bogus token → PERMISSION_DENIED | same test |
+| Lease plane over the wire: acquire, live-holder refusal (FAILED_PRECONDITION), release + takeover fence bump, renewal keeps fence + extends expiry, stale fence guard=false and release=ABORTED | same test |
+| Drain over the wire: draining refuses new leases, in-flight lease survives, drained terminal | same test |
+| **Crash recovery without duplicate side effects**: 0.9s lease, holder dies, expiry refuses the stale fence, takeover bumps the fence, the revived holder's guard/renew/release are ALL refused | `ttl_expiry_crash_recovery_over_the_wire` |
+
+### 3. Honest scope boundary (ADR-042 §4)
+
+Transport + lease-plane only: run DISPATCH (coordinator picks a worker
+and streams run events) is future work wired into the M1 supervisor
+(before any run starts, AcquireLease gates execution). The coordinator
+is a deployment singleton — fencing protects against WORKER crashes
+and lease races, not multi-coordinator HA. Fences are global-per-
+database by design (never reset in production; tests restart the
+sequence only on fresh schemas).

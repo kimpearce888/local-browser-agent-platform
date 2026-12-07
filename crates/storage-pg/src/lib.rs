@@ -19,27 +19,45 @@
 use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+pub mod cluster;
 pub mod events;
 pub mod runs;
 pub mod schema; // tests read MIGRATIONS.len()
 
+pub use cluster::ClusterStore;
 pub use events::PgEventStore;
 pub use runs::PgRunStore;
 
-pub(crate) type BoxFut<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, storage::StorageError>> + Send + 'a>>;
+pub(crate) type BoxFut<'a, T, E = storage::StorageError> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-/// A connected PostgreSQL store. Cloneable (shares the client).
+/// A connected PostgreSQL store. Cloneable (shares the worker thread).
+///
+/// THREADING MODEL (hardened in M4-02): a dedicated OS thread drives a
+/// private current-thread runtime that owns the client and the
+/// connection driver; callers hand closures over a job queue and block
+/// on a std reply channel. This works from ANY context — plain sync
+/// code, tokio worker threads, spawn_blocking pools — because the
+/// calling thread never runs a runtime loop itself (`Runtime::block_on`
+/// panics with "Cannot start a runtime from within a runtime" there).
 #[derive(Clone)]
 pub struct PgStore {
     inner: Arc<Inner>,
 }
 
+/// A unit of work for the dedicated PostgreSQL worker thread: hand it
+/// the client, it runs the caller's future and replies on a side
+/// channel (the reply sender is captured in the closure).
+type Job = Box<dyn for<'c> FnOnce(&'c tokio_postgres::Client) -> BoxFut<'c, (), Never> + Send>;
+
+/// A private error the worker thread never produces (replies travel on
+/// a side channel); exists to satisfy the generic job signature.
+enum Never {}
+
 struct Inner {
-    client: Mutex<tokio_postgres::Client>,
-    rt: tokio::runtime::Runtime,
+    job_tx: std::sync::mpsc::Sender<Job>,
 }
 
 impl PgStore {
@@ -51,39 +69,84 @@ impl PgStore {
             .enable_all()
             .build()
             .map_err(|e| storage::StorageError::Invariant(format!("pg runtime: {e}")))?;
-        let (client, connection) = rt
-            .block_on(tokio_postgres::connect(url, tokio_postgres::NoTls))
-            .map_err(|e| storage::StorageError::Invariant(format!("pg connect: {e}")))?;
-        // The connection driver must be spawned or the client goes
-        // silent (tokio-postgres contract).
-        rt.spawn(async move {
-            if let Err(e) = connection.await {
-                eprintln!("pg connection driver ended: {e}");
-            }
-        });
+        let url = url.to_string();
+        let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
+        let _worker = std::thread::Builder::new()
+            .name("lbap-pg-worker".into())
+            .spawn(move || {
+                rt.block_on(async move {
+                    let (client, connection) =
+                        match tokio_postgres::connect(&url, tokio_postgres::NoTls).await {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                eprintln!("pg connect: {e}");
+                                return;
+                            }
+                        };
+                    // The connection driver must be spawned or the
+                    // client goes silent (tokio-postgres contract).
+                    tokio::spawn(async move {
+                        if let Err(e) = connection.await {
+                            eprintln!("pg connection driver ended: {e}");
+                        }
+                    });
+                    // Turn the std job queue into an async stream so the
+                    // driver keeps running while we idle.
+                    let (jtx, mut jrx) = tokio::sync::mpsc::unbounded_channel::<Job>();
+                    std::thread::spawn(move || {
+                        for job in job_rx {
+                            if jtx.send(job).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    while let Some(job) = jrx.recv().await {
+                        job(&client).await;
+                    }
+                });
+            })
+            .map_err(|e| storage::StorageError::Invariant(format!("pg worker thread: {e}")))?;
+        // Keep the handle; dropping it would detach (fine) but joining
+        // at shutdown is tidier — store it for Drop.
         Ok(Self {
-            inner: Arc::new(Inner {
-                client: Mutex::new(client),
-                rt,
-            }),
+            inner: Arc::new(Inner { job_tx }),
         })
     }
 
     /// Drive a boxed async closure against the client, blocking until
-    /// it completes. The client mutex is held for the whole call.
-    /// Public escape hatch: the parity tests (TRUNCATE, raw payload
-    /// forensics) and the M4-02 coordinator use it for the few calls
-    /// outside the typed store surface.
+    /// it completes. Works from any thread context (see the struct
+    /// docs). Public escape hatch: the parity tests (TRUNCATE, raw
+    /// payload forensics) and the M4-02 coordinator use it for the few
+    /// calls outside the typed store surface.
     pub fn with_client<T: Send + 'static>(
         &self,
-        f: impl for<'c> FnOnce(&'c tokio_postgres::Client) -> BoxFut<'c, T>,
+        f: impl for<'c> FnOnce(&'c tokio_postgres::Client) -> BoxFut<'c, T> + Send + 'static,
     ) -> Result<T, storage::StorageError> {
-        let guard = self
-            .inner
-            .client
-            .lock()
-            .map_err(|_| storage::StorageError::Invariant("pg client mutex poisoned".into()))?;
-        self.inner.rt.block_on(f(&guard))
+        self.with_client_err(f)
+    }
+
+    /// Same escape hatch with a CALLER-chosen error type — the cluster
+    /// store keeps typed errors (Enrollment / StaleFence / …) instead
+    /// of flattening to `StorageError`.
+    pub fn with_client_err<T: Send + 'static, E: Send + 'static>(
+        &self,
+        f: impl for<'c> FnOnce(&'c tokio_postgres::Client) -> BoxFut<'c, T, E> + Send + 'static,
+    ) -> Result<T, E> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Result<T, E>>();
+        // HRTB: the job takes &Client with an anonymous lifetime and
+        // returns a future borrowing it; the reply value travels on the
+        // side channel.
+        // Reply path: (tx, T) — the job sends its result to the
+        // caller's thread, which blocks on the std receiver.
+        let job: Job = Box::new(move |client: &tokio_postgres::Client| {
+            Box::pin(async move {
+                let out = f(client).await;
+                let _ = reply_tx.send(out);
+                Ok::<(), Never>(())
+            }) as BoxFut<'_, (), Never>
+        });
+        self.inner.job_tx.send(job).expect("pg worker thread alive");
+        reply_rx.recv().expect("pg worker replied")
     }
 
     /// Apply embedded migrations idempotently. Each applied version is

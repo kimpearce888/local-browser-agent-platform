@@ -9,6 +9,8 @@ description = "LBAP v5.0 PostgreSQL adapter for the durable core (runs, run_even
 [dependencies]
 core-domain = { workspace = true }
 storage = { workspace = true }
+thiserror = { workspace = true }
+getrandom = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
 tokio-postgres = { workspace = true }
 chrono = { workspace = true }
