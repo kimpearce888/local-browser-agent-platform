@@ -23,11 +23,13 @@ use std::sync::Arc;
 
 pub mod cluster;
 pub mod events;
+pub mod iam;
 pub mod runs;
 pub mod schema; // tests read MIGRATIONS.len()
 
 pub use cluster::ClusterStore;
 pub use events::PgEventStore;
+pub use iam::IamStore;
 pub use runs::PgRunStore;
 
 pub(crate) type BoxFut<'a, T, E = storage::StorageError> =

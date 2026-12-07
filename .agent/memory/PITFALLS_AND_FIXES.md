@@ -507,3 +507,33 @@
    PG must assert RELATIVE monotonicity, not absolute values. (i)
    ClusterError needs its own error type (with_client_err<T, E>) —
    flatten to StorageError and typed matches break.
+
+23. **M4-03 pitfalls**: (a) password-hash 0.6 (argon2 0.6) DROPPED
+   SaltString/PHC helpers — use the raw KDF path (Argon2::new +
+   hash_password_into) with a manual 16-byte salt in a self-describing
+   versioned format (`lbap-argon2id$v1$...`), constant-time compare
+   implemented by hand. (b) rusqlite UNIQUE violations surface as
+   StorageError AFTER Db::with_conn flattening — recover typed errors
+   (DuplicateEmail/DuplicateMembership) by string-matching INSIDE
+   From<StorageError>, and keep with_conn CLOSURES returning
+   StorageError (not the caller's error type). (c) jsonwebtoken 12:
+   with BOTH rust_crypto+aws_lc_rs in the build graph, auto-detection
+   panics at first sign/verify — enable the feature explicitly
+   (features = ["aws_lc_rs"]) AND install the provider idempotently
+   (crypto::aws_lc::DEFAULT_PROVIDER.install_default()). (d) ed25519
+   signing without a full PKI crate: PKCS8 v2 DER = fixed 16-byte
+   prefix + raw seed, fed to EncodingKey::from_ed_der; JWKS x =
+   b64url(raw 32-byte public key). (e) axum (StatusCode, String)
+   tuples render the string as BODY — a redirect needs
+   Response::builder().header("Location", ...) or the browser/test
+   sees no Location. (f) the IdP's issuer base URL must be built
+   INSIDE the server thread AFTER binding and shipped back through a
+   channel — pre-built state clones carry an empty base (InvalidIssuer
+   at claim check). (g) reqwest default-features=false has NO .form()
+   — hand-encode application/x-www-form-urlencoded. (h) PG restore of
+   audit rows must setval the BIGSERIAL past the restored max or the
+   next append collides. (i) sqlite migration numbering: ALWAYS grep
+   the highest existing version before appending (a duplicate version
+   is silently skipped by the apply guard). (j) integration tests
+   sharing a PG: assert RELATIVE properties (fence monotonicity, chain
+   head deltas), never absolute values.

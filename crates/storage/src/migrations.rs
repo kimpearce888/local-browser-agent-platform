@@ -363,6 +363,79 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         CREATE INDEX IF NOT EXISTS idx_team_artifacts_team ON team_artifacts(team_id);
         "#,
     ),
+    (
+        12,
+        // Multi-user IAM plane (M4-03, ADR-043). ALL timestamps are
+        // BIGINT epoch-MILLISECONDS: expiry/liveness comparisons are
+        // numeric and unconditionally correct, and the audit chain
+        // hashes canonical, stable field values (no string-format
+        // ambiguity). The audit hash chain is SHA-256 over the
+        // canonical row + prev_hash — tamper-EVIDENT (any mutation
+        // breaks verification); append-only by design.
+        r#"
+        CREATE TABLE IF NOT EXISTS iam_users (
+            id            TEXT PRIMARY KEY,
+            email         TEXT NOT NULL UNIQUE,
+            display_name  TEXT NOT NULL DEFAULT '',
+            password_hash TEXT,
+            platform_admin INTEGER NOT NULL DEFAULT 0 CHECK (platform_admin IN (0,1)),
+            status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
+            created_at    BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_teams (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL UNIQUE,
+            created_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_memberships (
+            user_id   TEXT NOT NULL REFERENCES iam_users(id),
+            team_id   TEXT NOT NULL REFERENCES iam_teams(id),
+            role      TEXT NOT NULL CHECK (role IN ('owner','admin','member','viewer')),
+            PRIMARY KEY (user_id, team_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_api_tokens (
+            id           TEXT PRIMARY KEY,
+            user_id      TEXT NOT NULL REFERENCES iam_users(id),
+            name         TEXT NOT NULL,
+            token_hash   TEXT NOT NULL UNIQUE,
+            scopes_json  TEXT NOT NULL DEFAULT '[]',
+            created_at   BIGINT NOT NULL,
+            expires_at   BIGINT,
+            revoked_at   BIGINT,
+            last_used_at BIGINT
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_audit_log (
+            seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts_ms       BIGINT NOT NULL,
+            actor_user  TEXT,
+            actor_token TEXT,
+            action      TEXT NOT NULL,
+            resource    TEXT NOT NULL,
+            detail_json TEXT NOT NULL DEFAULT '{}',
+            prev_hash   TEXT NOT NULL,
+            hash        TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_usage_ledger (
+            id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts_ms   BIGINT NOT NULL,
+            user_id TEXT NOT NULL,
+            team_id TEXT,
+            kind    TEXT NOT NULL CHECK (kind IN ('runs','agent_tokens','browser_minutes')),
+            amount  REAL NOT NULL,
+            note    TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_budgets (
+            team_id      TEXT PRIMARY KEY REFERENCES iam_teams(id),
+            monthly_limit REAL NOT NULL
+        );
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

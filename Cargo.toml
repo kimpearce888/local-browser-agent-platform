@@ -15,6 +15,7 @@ members = [
     "crates/storage-pg",
     "crates/artifacts-s3",
     "crates/cluster",
+    "crates/iam",
 ]
 
 [workspace.package]

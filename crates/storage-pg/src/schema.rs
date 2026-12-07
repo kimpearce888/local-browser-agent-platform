@@ -92,4 +92,73 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS idx_cluster_workers_status
              ON cluster_workers (status, last_seen_at);",
     ),
+    (
+        4,
+        // Multi-user IAM plane (M4-03, ADR-043) — the PostgreSQL twin
+        // of SQLite migration 10: identical semantics, identical audit
+        // hash format (iam-audit-v1|...), BIGINT epoch-ms timestamps.
+        // The audit seq comes from its own sequence; hash inputs never
+        // include it (portability across backends).
+        "CREATE TABLE IF NOT EXISTS iam_users (
+             id             TEXT PRIMARY KEY,
+             email          TEXT NOT NULL UNIQUE,
+             display_name   TEXT NOT NULL DEFAULT '',
+             password_hash  TEXT,
+             platform_admin BOOLEAN NOT NULL DEFAULT FALSE,
+             status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
+             created_at     BIGINT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS iam_teams (
+             id         TEXT PRIMARY KEY,
+             name       TEXT NOT NULL UNIQUE,
+             created_at BIGINT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS iam_memberships (
+             user_id TEXT NOT NULL REFERENCES iam_users(id),
+             team_id TEXT NOT NULL REFERENCES iam_teams(id),
+             role    TEXT NOT NULL CHECK (role IN ('owner','admin','member','viewer')),
+             PRIMARY KEY (user_id, team_id)
+         );
+
+         CREATE TABLE IF NOT EXISTS iam_api_tokens (
+             id           TEXT PRIMARY KEY,
+             user_id      TEXT NOT NULL REFERENCES iam_users(id),
+             name         TEXT NOT NULL,
+             token_hash   TEXT NOT NULL UNIQUE,
+             scopes_json  TEXT NOT NULL DEFAULT '[]',
+             created_at   BIGINT NOT NULL,
+             expires_at   BIGINT,
+             revoked_at   BIGINT,
+             last_used_at BIGINT
+         );
+
+         CREATE TABLE IF NOT EXISTS iam_audit_log (
+             seq         BIGSERIAL PRIMARY KEY,
+             ts_ms       BIGINT NOT NULL,
+             actor_user  TEXT,
+             actor_token TEXT,
+             action      TEXT NOT NULL,
+             resource    TEXT NOT NULL,
+             detail_json TEXT NOT NULL DEFAULT '{}',
+             prev_hash   TEXT NOT NULL,
+             hash        TEXT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS iam_usage_ledger (
+             id      BIGSERIAL PRIMARY KEY,
+             ts_ms   BIGINT NOT NULL,
+             user_id TEXT NOT NULL,
+             team_id TEXT,
+             kind    TEXT NOT NULL CHECK (kind IN ('runs','agent_tokens','browser_minutes')),
+             amount  DOUBLE PRECISION NOT NULL,
+             note    TEXT NOT NULL DEFAULT ''
+         );
+
+         CREATE TABLE IF NOT EXISTS iam_budgets (
+             team_id      TEXT PRIMARY KEY REFERENCES iam_teams(id),
+             monthly_limit DOUBLE PRECISION NOT NULL
+         );",
+    ),
 ];

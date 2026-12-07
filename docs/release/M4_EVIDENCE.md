@@ -151,3 +151,71 @@ is a deployment singleton — fencing protects against WORKER crashes
 and lease races, not multi-coordinator HA. Fences are global-per-
 database by design (never reset in production; tests restart the
 sequence only on fresh schemas).
+
+## M4-03: Multi-User IAM — Users/Teams/RBAC, Scoped API Tokens, Hash-Chained Audit, Usage Ledger, OIDC+PKCE, Backup/Restore
+
+### 1. Dual-backend IAM plane (ADR-043 §2)
+
+SQLite migration 10 (storage crate) and PostgreSQL migration 4
+(storage-pg) are semantic twins — identical tables, CHECK constraints,
+and audit-hash format (`iam-audit-v1|...`), with ALL IAM timestamps as
+BIGINT epoch-ms for unconditionally-correct SQL comparisons and
+canonical hash inputs. Suites run in lockstep: every property asserted
+on SQLite is asserted on REAL PostgreSQL.
+
+`crates/storage/tests/iam_sqlite.rs` (10 tests) and
+`crates/storage-pg/tests/iam_parity.rs` (5 tests, real PG):
+
+| Property | Named evidence |
+|---|---|
+| RBAC matrix exact: owner/admin = full set; member = View/Run/Edit; viewer = View-only; UNKNOWN ROLES FAIL CLOSED | `rbac_role_permission_matrix_is_exact` (sqlite), `users_teams_rbac_matrix_on_real_pg` (pg) |
+| Password auth: argon2id with manual 16-byte salt in a versioned format (`lbap-argon2id$v1$...`, password-hash 0.6 dropped PHC helpers; the raw-KDF path mirrors secrets-vault); constant-time verify; login failures INDISTINGUISHABLE (no user-enumeration oracle); disabled users refused; OIDC-only users (NULL hash) can never password-login | `users_login_and_disable` (sqlite), pg twin |
+| Teams/memberships: UNIQUE(user,team) enforced; platform_admin overrides everything; role promotion changes authorization IMMEDIATELY; no team = no team-scoped rights | `teams_rbac_authorize_matrix` (sqlite), pg twin |
+| **Scoped API tokens**: 256-bit random `lbap_`+64hex stored as SHA-256 (deliberately NOT argon2 — a 256-bit token cannot be brute-forced even offline, and request auth stays fast); scope algebra `runs:*` ⊇ `runs:write`, sibling scopes refuse, `*` covers all; malformed scopes rejected AT MINT; lifecycle enforced at EVERY authorize — unknown / out-of-scope / revoked / expired / owner-disabled all refused; `last_used_at` stamped; the successful check AUDITS ITSELF | `api_token_lifecycle_enforced_every_authorize` (sqlite), `api_token_lifecycle_on_real_pg` (pg) |
+| **Audit chain tamper-evidence**: genesis link = 64 hex zeros; strict prev_hash→hash chaining; `verify_audit_chain` recomputes everything; a RAW SQL tamper (simulating a DB-write attacker) is caught and the test NAMES the broken seq + reason | `audit_chain_is_hash_linked_and_tamper_evident` (sqlite), `audit_chain_tamper_evidence_on_real_pg` (pg) |
+| Usage ledger + budgets: kinds CHECK-enforced at write; spend summed within the UTC calendar month; unlimited until a budget exists; zero-projected passes at the limit, +0.01 refuses | `usage_ledger_and_budget_windows` (sqlite), `budget_ledger_on_real_pg` (pg) |
+| **Backup/restore**: versioned snapshot (v1) JSON-roundtrips; restore into a FRESH store re-verifies the audit chain; credentials (argon2 password + plaintext API token) survive; RBAC facts survive; a TAMPERED snapshot is REFUSED with ChainBroken — never silently trusted | `backup_restore_roundtrip_and_tamper_report` (sqlite), `backup_restore_roundtrip_on_real_pg` (pg — includes post-restore APPEND with sequence realignment via setval) |
+
+### 2. OIDC Authorization-Code + PKCE SSO — REAL crypto end to end (ADR-043 §4)
+
+`crates/iam` implements the client flow: state+verifier generation,
+S256 challenge in the authorize URL, RFC-standard form-encoded token
+exchange, and `verify_id_token` — signature via JWKS
+(`jsonwebtoken` 12.0.0 `from_jwk`, EdDSA), iss/aud/exp enforced with
+ZERO leeway. The jsonwebtoken provider is installed explicitly
+(`aws_lc_rs`; both providers are compiled into the workspace via
+feature unification, so auto-detection panics — same class of problem
+as rustls in ADR-042, fix recorded in memory #23).
+
+`crates/iam/tests/oidc_e2e.rs` (3 tests): a REAL IdP runs on a loopback
+TCP listener in its own thread — an axum server minting REAL
+ed25519-signed JWTs (PKCS8-wrapped seed → `EncodingKey::from_ed_der`,
+kid-tagged) and serving REAL JWKS:
+
+| Property | Named evidence |
+|---|---|
+| Full flow: authorize 302 with code+state → exchange → id_token verified against JWKS → user provisioned by email claim (NO password), login audited (`auth.oidc_provision`), chain intact | `full_oidc_pkce_login_provisions_and_rebinds` |
+| Re-login rebinds the SAME identity, never duplicates | same test |
+| CSRF: forged/rotated state aborts (StateMismatch) BEFORE the token call | `state_mismatch_pkce_reject_and_tampered_token_fail_on_the_wire` |
+| **Code interception defense**: a stolen code without the verifier is REFUSED by the IdP (400, S256 recomputation) — the RFC 7636 guarantee exercised on the wire | same test |
+| Tampered id_token (payload char flipped) fails signature verification; unknown-issuer config fails claims verification | same test |
+| Expired id_token refused immediately (leeway=0, no clock-slop forgiveness) | `expired_id_token_is_refused_immediately` |
+
+### 3. Backup/Restore CLI (ADR-043 §5)
+
+`mcp-cli` grows `lbap iam backup --db --out`, `lbap iam restore --db
+--in`, `lbap iam verify --db` — local operations over the SQLite
+control-plane database. The CLI test drives the exact `execute()`
+dispatch path: backup writes a non-empty snapshot, restore into a
+fresh DB reports per-table counts and re-verifies the chain, verify
+prints the 64-hex chain head, and credentials work after the
+roundtrip (`iam_backup_restore_verify_via_cli_payload`).
+
+### 4. Honest scope boundary (ADR-043 §6)
+
+The IAM plane ships as a library + CLI; HTTP session middleware for
+the REST surface wires in with M4-05 packaging. Audit is tamper-
+EVIDENT (rewriting the whole chain consistently is possible for a
+DB-write attacker; off-box export is the mitigation, provided).
+OIDC state/verifier are per-attempt in memory — a production browser
+flow stores them in a short-lived cookie, decided at M4-05 wiring.

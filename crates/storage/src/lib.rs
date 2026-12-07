@@ -7,6 +7,7 @@ pub mod approvals;
 pub mod artifacts;
 pub mod engine;
 pub mod events;
+pub mod iam;
 pub mod migrations;
 pub mod profiles;
 pub mod queue;
@@ -42,6 +43,12 @@ pub mod zdr;
 pub use artifacts::{default_store_root, ArtifactError, ArtifactStore};
 pub use engine::{Db, StorageError};
 pub use events::EventStore;
+pub use iam::{
+    can, generate_api_token, hash_password, require_scope, token_hash, token_scopes_allows,
+    validate_scope, verify_password, ApiTokenRow, AuditRow, IamError, IamSnapshot, IamStore,
+    MembershipRow, Permission, RestoreReport, TeamRow as IamTeamRow, UsageRow, UserRow,
+    GENESIS_HASH, ROLE_ADMIN, ROLE_MEMBER, ROLE_OWNER, ROLE_VIEWER, USER_ACTIVE, USER_DISABLED,
+};
 pub use migrations::MIGRATIONS;
 pub use profiles::{ChromeKind, ProfileRow, ProfileSessionRow, ProfileStore, LOCAL_CHROME_WARNING};
 pub use runs::{Created, RunRow, RunStore};

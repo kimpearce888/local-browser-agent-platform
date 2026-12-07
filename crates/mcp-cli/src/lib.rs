@@ -188,7 +188,39 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum IamCmd {
+    /// Snapshot the whole IAM plane (users/teams/memberships/tokens/audit) to JSON.
+    Backup {
+        /// Path to the SQLite control-plane database.
+        #[arg(long)]
+        db: String,
+        /// Output snapshot file (pretty JSON).
+        #[arg(long)]
+        out: String,
+    },
+    /// Restore a snapshot into a database; the audit chain is RE-VERIFIED.
+    Restore {
+        #[arg(long)]
+        db: String,
+        #[arg(long)]
+        input: String,
+    },
+    /// Recompute the audit hash chain over the whole log.
+    Verify {
+        #[arg(long)]
+        db: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Command {
+    /// IAM plane (M4-03, ADR-043): backup/restore/verify the
+    /// identity database locally (SQLite path) — audit chain is
+    /// re-verified on restore, never silently trusted.
+    Iam {
+        #[command(subcommand)]
+        cmd: IamCmd,
+    },
     /// Workspace/agent TODO status (local file, no server needed).
     Status,
     /// Protocol/build metadata (local, no server needed).
@@ -544,8 +576,47 @@ fn read_file(path: &str) -> Result<String, CliError> {
 
 /// Dispatch one command against the API; returns the JSON document.
 /// Local commands (status/version) never touch the network.
+/// Local IAM plane operations (ADR-043 §5): no server round-trip.
+fn iam_payload(cmd: &IamCmd) -> Result<Value, CliError> {
+    match cmd {
+        IamCmd::Backup { db, out } => {
+            let database = storage::Db::open(std::path::Path::new(db))
+                .map_err(|e| CliError::Usage(format!("open {db}: {e}")))?;
+            let bytes = iam::backup_to_path(&database, std::path::Path::new(out))
+                .map_err(|e| CliError::Usage(format!("backup: {e}")))?;
+            Ok(json!({ "ok": true, "op": "backup", "db": db, "out": out, "bytes": bytes }))
+        }
+        IamCmd::Restore { db, input } => {
+            let database = storage::Db::open(std::path::Path::new(db))
+                .map_err(|e| CliError::Usage(format!("open {db}: {e}")))?;
+            let summary = iam::restore_from_path(&database, std::path::Path::new(input))
+                .map_err(|e| CliError::Usage(format!("restore: {e}")))?;
+            Ok(serde_json::to_value(&summary)
+                .map(|mut v| {
+                    v["ok"] = json!(true);
+                    v["op"] = json!("restore");
+                    v
+                })
+                .map_err(|e| CliError::Usage(format!("summary: {e}")))?)
+        }
+        IamCmd::Verify { db } => {
+            let database = storage::Db::open(std::path::Path::new(db))
+                .map_err(|e| CliError::Usage(format!("open {db}: {e}")))?;
+            match storage::iam::IamStore::verify_audit_chain(&database) {
+                Ok(head) => {
+                    Ok(json!({ "ok": true, "op": "verify", "db": db, "chain_head": head.hash }))
+                }
+                Err(e) => {
+                    Ok(json!({ "ok": false, "op": "verify", "db": db, "error": e.to_string() }))
+                }
+            }
+        }
+    }
+}
+
 pub fn execute(client: &ApiClient, command: &Command) -> Result<Value, CliError> {
     match command {
+        Command::Iam { cmd } => iam_payload(cmd),
         Command::Status => {
             let root = std::env::var("LBAP_ROOT")
                 .map(std::path::PathBuf::from)
@@ -907,6 +978,72 @@ pub mod mcp;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iam_backup_restore_verify_roundtrip_via_cli_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cp.db");
+        let backup_path = dir.path().join("iam-snapshot.json");
+        // Seed a live IAM plane: user + password + team + audit rows.
+        let db = storage::Db::open(&db_path).unwrap();
+        let owner =
+            storage::iam::IamStore::create_user(&db, "o@x", "O", Some("pw"), false).unwrap();
+        let team = storage::iam::IamStore::create_team(&db, "cli-team").unwrap();
+        storage::iam::IamStore::add_member(&db, &team.id, &owner.id, storage::iam::ROLE_OWNER)
+            .unwrap();
+        storage::iam::IamStore::audit(&db, Some(&owner.id), None, "cli.seed", "r1", "{}").unwrap();
+
+        // BACKUP (local op, no server).
+        let doc = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Backup {
+                    db: db_path.display().to_string(),
+                    out: backup_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(doc["ok"], json!(true));
+        assert!(
+            backup_path.metadata().unwrap().len() > 0,
+            "snapshot written"
+        );
+
+        // RESTORE into a FRESH database; the chain re-verification runs
+        // inside restore and would REFUSE a tampered snapshot.
+        let fresh_path = dir.path().join("fresh.db");
+        let doc = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Restore {
+                    db: fresh_path.display().to_string(),
+                    input: backup_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(doc["ok"], json!(true));
+        assert_eq!(doc["users"], json!(1));
+        assert_eq!(doc["audit_rows"], json!(1));
+
+        // VERIFY recomputes the chain on the restored database.
+        let doc = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Verify {
+                    db: fresh_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(doc["ok"], json!(true));
+        assert!(doc["chain_head"].as_str().unwrap().len() == 64, "{doc}");
+
+        // Credentials survive the roundtrip (login works on the restore).
+        let fresh = storage::Db::open(&fresh_path).unwrap();
+        assert!(storage::iam::IamStore::login_password(&fresh, "o@x", "pw").is_ok());
+    }
 
     #[test]
     fn eras_expose_spec_versions() {

@@ -19,6 +19,8 @@ name = "mcp-cli"
 path = "src/mcp_main.rs"
 
 [dependencies]
+iam = { path = "../iam" }
+storage = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 serde_json = { workspace = true }
 rmcp = { workspace = true }
