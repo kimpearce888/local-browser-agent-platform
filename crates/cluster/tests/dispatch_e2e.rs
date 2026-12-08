@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cluster::pb::{
     cluster_coordinator_client::ClusterCoordinatorClient, DrainRequest, EnrollRequest,
-    ReportRequest, WatchRequest,
+    FenceRequest, ReportRequest, WatchRequest,
 };
 use cluster::{client_identity, server_identity, CoordinatorState, IdentityPem};
 use core_domain::LbapId;
@@ -576,4 +576,117 @@ async fn expired_claim_requeues_and_old_fence_dies() {
         .await
         .expect("new fence reports completed");
     assert_eq!(run_state(&pg, &run).await, "completed");
+}
+
+// ADR-052: the run-level watchdog (the ADR-049 §3 follow-up). A
+// heartbeating `running` worker survives; a dead one is interrupted
+// (PSD §4 `running -> interrupted`), its lease is deleted in the same
+// tx, and its old fence can no longer touch the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn running_watchdog_heartbeat_survives_death_is_interrupted() {
+    let Some(_) = pg_url() else {
+        eprintln!("skip: LBAP_TEST_PG_URL not set");
+        return;
+    };
+    let _lock = test_lock().await;
+    let pg = open_pg().await;
+    let issued = mint_all(&["w1"]);
+    // Tiny claim TTL + fast loop: both watchdog branches are REAL here.
+    let (endpoint, _server) =
+        spawn_coordinator(pg.clone(), &issued, 150, Duration::from_millis(40)).await;
+    let mut client = cluster::connect(endpoint, worker_client(&issued, "w1"))
+        .await
+        .expect("dial");
+    let worker_id = enroll_with(&pg, &mut client, "w1").await;
+    let mut stream = client
+        .watch_dispatches(WatchRequest {
+            worker_id: worker_id.clone(),
+        })
+        .await
+        .expect("watch")
+        .into_inner();
+
+    let run = queue_run(&pg, "watchdog probe").await;
+    let run_id = run.to_string();
+    let a = next_assignment(&mut stream, "claim").await;
+    assert_eq!(a.run_id, run_id);
+    let fence = a.fence;
+    client
+        .report_dispatch(ReportRequest {
+            run_id: run_id.clone(),
+            worker_id: worker_id.clone(),
+            fence,
+            outcome: "running".into(),
+        })
+        .await
+        .expect("running");
+
+    // ALIVE: one heartbeat renews the run lease through the EXISTING
+    // generic RenewLease wire call (no new RPC, fence NOT bumped);
+    // several watchdog ticks later the run is STILL running.
+    let renewed = client
+        .renew_lease(FenceRequest {
+            resource: format!("run:{run_id}"),
+            worker_id: worker_id.clone(),
+            fence,
+            ttl_ms: 1_000,
+        })
+        .await
+        .expect("renew")
+        .into_inner();
+    assert_eq!(renewed.fence, fence, "renewal keeps the fence");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        run_state(&pg, &run).await,
+        "running",
+        "heartbeat keeps the run alive past the claim TTL"
+    );
+
+    // DEAD: no more heartbeats. The lease expires and the watchdog
+    // interrupts the run and deletes the lease.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        run_state(&pg, &run).await,
+        "interrupted",
+        "expired running lease -> interrupted (PSD §4)"
+    );
+    let lease_gone = tokio::task::spawn_blocking({
+        let pg = pg.clone();
+        let resource = format!("run:{run_id}");
+        move || {
+            storage_pg::PgStore::with_client_err(&pg, move |c| {
+                Box::pin(async move {
+                    let n: i64 = c
+                        .query_one(
+                            "SELECT COUNT(*) FROM cluster_leases WHERE resource = $1",
+                            &[&resource],
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .try_get(0)
+                        .map_err(|e| e.to_string())?;
+                    Ok::<_, String>(n)
+                })
+            })
+            .expect("lease count")
+        }
+    })
+    .await
+    .expect("join");
+    assert_eq!(lease_gone, 0, "the watchdog deleted the lease in-tx");
+
+    // The DEAD worker's old fence can no longer touch the run: the
+    // terminal report is Aborted and the run stays interrupted
+    // (terminal states absorb nothing).
+    let err = client
+        .report_dispatch(ReportRequest {
+            run_id: run_id.clone(),
+            worker_id: worker_id.clone(),
+            fence,
+            outcome: "completed".into(),
+        })
+        .await
+        .expect_err("old fence after watchdog reclaim must fail");
+    assert_eq!(status_code(&err), "Aborted");
+    assert_eq!(run_state(&pg, &run).await, "interrupted");
 }

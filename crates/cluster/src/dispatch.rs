@@ -104,12 +104,14 @@ impl DispatchHub {
             .remove(worker_id);
     }
 
-    /// One supervision tick: requeue expired claims, then push claims
-    /// to idle subscribers. Returns (requeued, dispatched) counts —
-    /// observable for tests and logs.
-    pub fn tick(&self) -> (usize, usize) {
+    /// One supervision tick: requeue expired provisioning claims,
+    /// reclaim expired `running` claims (run-level watchdog,
+    /// ADR-052), then push claims to idle subscribers. Returns
+    /// (requeued, recovered, dispatched) — observable for tests and
+    /// logs.
+    pub fn tick(&self) -> (usize, usize, usize) {
         let now = chrono::Utc::now().timestamp_millis();
-        // 1) Requeue expired provisioning claims. SAFE by fences: the
+        // 1a) Requeue expired provisioning claims. SAFE by fences: the
         //    run returns to `queued`; the old worker's report quotes
         //    the OLD fence and is rejected as StaleFence. Only the
         //    fence-verified holder's claim can be requeued.
@@ -137,6 +139,49 @@ impl DispatchHub {
                 .lock()
                 .expect("busy mutex poisoned")
                 .remove(&worker_id);
+        }
+        // 1b) The run-level watchdog (ADR-052): a claim that reported
+        //    `running` and whose hub snapshot expired goes through
+        //    `reclaim_expired_running` — the DB lease is the single
+        //    truth. Ok(false) = the worker heartbeated (lease renewed
+        //    via RenewLease, hub refreshed by the hook): the claim
+        //    stays. Ok(true) = the run was interrupted and the lease
+        //    deleted: settle. StaleFence = the lease moved on or is
+        //    gone: the routing entry is meaningless, settle. Other
+        //    errors (e.g. a PG hiccup): keep the entry, retry next
+        //    tick — never a silent drop.
+        let mut recovered = 0;
+        let running_expired: Vec<(String, BusyClaim)> = self
+            .busy
+            .lock()
+            .expect("busy mutex poisoned")
+            .iter()
+            .filter(|(_, b)| b.expires_at <= now && b.running_reported)
+            .map(|(w, b)| (w.clone(), b.clone()))
+            .collect();
+        for (worker_id, claim) in running_expired {
+            match storage_pg::cluster::ClusterStore::reclaim_expired_running(
+                &self.pg,
+                &claim.run_id,
+                &worker_id,
+                claim.fence,
+            ) {
+                Ok(true) => {
+                    recovered += 1;
+                    self.busy
+                        .lock()
+                        .expect("busy mutex poisoned")
+                        .remove(&worker_id);
+                }
+                Ok(false) => {}
+                Err(storage_pg::cluster::ClusterError::StaleFence { .. }) => {
+                    self.busy
+                        .lock()
+                        .expect("busy mutex poisoned")
+                        .remove(&worker_id);
+                }
+                Err(_) => {}
+            }
         }
         // 2) Dispatch to idle subscribers (one claim per idle worker).
         let mut dispatched = 0;
@@ -210,7 +255,7 @@ impl DispatchHub {
                 }
             }
         }
-        (requeued, dispatched)
+        (requeued, recovered, dispatched)
     }
 
     /// The worker reported `running`: the claim becomes long-lived
@@ -223,6 +268,24 @@ impl DispatchHub {
             .get_mut(worker_id)
         {
             b.running_reported = true;
+        }
+    }
+
+    /// The generic `RenewLease` RPC renewed a `run:<id>` lease
+    /// (ADR-052 §4): refresh the hub's routing snapshot so the
+    /// watchdog tick only probes claims whose snapshot ALSO expired.
+    /// The DB lease stays the single truth — a missed refresh just
+    /// costs one probe, never a wrong reclaim.
+    pub fn refresh_running(&self, worker_id: &str, expires_at: i64) {
+        if let Some(b) = self
+            .busy
+            .lock()
+            .expect("busy mutex poisoned")
+            .get_mut(worker_id)
+        {
+            if b.running_reported {
+                b.expires_at = expires_at;
+            }
         }
     }
 }

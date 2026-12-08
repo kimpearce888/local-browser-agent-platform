@@ -154,6 +154,10 @@ impl ClusterCoordinator for ClusterCoordinatorSvc {
         if req.ttl_ms <= 0 {
             return Err(Status::invalid_argument("ttl_ms must be positive"));
         }
+        // ADR-052 §4: kept out of the spawn_blocking closure — the
+        // renewed-RUN-lease heartbeat hook below needs them.
+        let renew_worker = req.worker_id.clone();
+        let renew_is_run_lease = req.resource.starts_with("run:");
         let pg = self.state.pg.clone();
         let lease = tokio::task::spawn_blocking(move || {
             ClusterStore::renew_lease(&pg, &req.resource, &req.worker_id, req.fence, req.ttl_ms)
@@ -161,6 +165,16 @@ impl ClusterCoordinator for ClusterCoordinatorSvc {
         .await
         .map_err(|e| Status::internal(format!("join: {e}")))?
         .map_err(|e| status_from(&e))?;
+        // A renewed RUN lease is a heartbeat — refresh the hub's
+        // routing snapshot so the watchdog tick only probes claims
+        // whose snapshot also expired. The DB lease stays the single
+        // truth; this hook is a pure optimization. (Only a successful
+        // renew reaches this line; a stale busy entry is a harmless
+        // no-op refresh.)
+        if renew_is_run_lease {
+            let expires = lease.expires_at;
+            self.state.hub.refresh_running(&renew_worker, expires);
+        }
         Ok(Response::new(lease_reply(lease)))
     }
 

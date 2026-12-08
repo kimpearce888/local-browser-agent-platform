@@ -694,3 +694,11 @@
    PATH for BOTH pytest packaging skips and release_gate.py:
    export PATH="$HOME/.cargo/bin:$PATH" first (uv does not inherit
    login-shell env).
+
+## M6-01 watchdog additions (ADR-052, verified 2026-12-08)
+
+- `DispatchHub::tick()` returns `(requeued, recovered, dispatched)` — update any caller that destructured the old 2-tuple; spawn_loop ignores it.
+- The watchdog's ONLY truth is the DB lease: `reclaim_expired_running` re-verifies owner+fence+unreleased+EXPIRED inside its own tx. The hub busy-set `expires_at` is a routing hint refreshed by the `RenewLease` `run:` hook — never trust it for the reclaim decision.
+- `LeaseRow` has exactly 4 fields (resource/owner/fence/expires_at); the wire `LeaseReply` exposes `expires_at_ms`. Renewal never bumps the fence — claim-time-quoted reports remain valid across heartbeats.
+- Watchdog e2e timing that is proven stable on this runner: claim_ttl 150ms, loop 40ms, renew ttl 1000ms, alive-leg sleep 700ms, dead-leg sleep 800ms.
+- `with_client_err` ad-hoc test queries: the closure's `E` is the FINAL error type (use `String` + `.map_err(|e| e.to_string())?` inside).
