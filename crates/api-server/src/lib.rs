@@ -22,6 +22,7 @@ pub mod approvals;
 pub mod attach;
 pub mod canary_boot;
 pub mod challenge;
+mod iam_auth;
 pub mod queries;
 pub mod schedules;
 pub mod secrets;
@@ -123,7 +124,25 @@ pub async fn serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
 /// alive while exercising the real HTTP surface). Same control-plane
 /// router as `serve`, minus the tracing init.
 pub async fn spawn_serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
-    let app = match control_plane_router() {
+    let iam_required = std::env::var("LBAP_IAM_REQUIRED")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    spawn_serve_with(
+        addr,
+        queries::ControlPlaneConfig::from_env().data_root,
+        iam_required,
+    )
+    .await
+}
+
+/// `spawn_serve` with an explicit data root and IAM mode — the
+/// integration-test seam that avoids env races (ADR-047 §4).
+pub async fn spawn_serve_with(
+    addr: SocketAddr,
+    data_root: std::path::PathBuf,
+    iam_required: bool,
+) -> Result<SocketAddr, std::io::Error> {
+    let app = match control_plane_router_in(data_root, iam_required) {
         Ok(app) => app,
         Err(e) => {
             eprintln!("control plane unavailable: {e}");
@@ -139,9 +158,24 @@ pub async fn spawn_serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error>
 }
 
 /// Open the control-plane Db, apply migrations, resolve config from env,
-/// and build the full router (queries + viewer bridge).
+/// and build the full router (queries + viewer bridge). IAM enforcement
+/// follows `LBAP_IAM_REQUIRED` (default OFF — ADR-047 §1).
 fn control_plane_router() -> Result<Router, String> {
-    let data_root = queries::ControlPlaneConfig::from_env().data_root;
+    let iam_required = std::env::var("LBAP_IAM_REQUIRED")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    control_plane_router_in(
+        queries::ControlPlaneConfig::from_env().data_root,
+        iam_required,
+    )
+}
+
+/// Explicit-argument variant (ADR-047 §4): tests and embedders build
+/// the router WITHOUT env races, on a chosen data root.
+pub fn control_plane_router_in(
+    data_root: std::path::PathBuf,
+    iam_required: bool,
+) -> Result<Router, String> {
     std::fs::create_dir_all(&data_root)
         .map_err(|e| format!("data root {}: {e}", data_root.display()))?;
     let db =
@@ -158,6 +192,7 @@ fn control_plane_router() -> Result<Router, String> {
     }
     let browser_rt = crate::v4b::BrowserRuntimeState::from_config(&config);
     let state = Arc::new(queries::ControlPlaneState {
+        iam_required,
         db,
         config,
         meta: ServerMeta::current(),

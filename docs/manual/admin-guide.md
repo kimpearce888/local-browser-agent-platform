@@ -32,13 +32,29 @@ Environment variables are the single configuration plane:
 | `LBAP_MAX_AUTO_PAYMENT_CENTS` | payment threshold; absent = every payment needs a human |
 | `LBAP_APPROVAL_ALLOW_DOMAINS` | comma-separated suffix-anchored allow list for navigate/form-submit AND payment targets |
 | `LBAP_BIND` | api-server bind address (default loopback) |
+| `LBAP_IAM_REQUIRED` | `1` enforces bearer-token auth on every non-public route (ADR-047); default OFF keeps the local UI/SDK behavior. The `/api/v1/iam/*` management surface is ALWAYS enforced (platform-admin tokens only) |
 | `LBAP_HOST_WORKER_BIN` | python interpreter used to spawn the worker |
 
 Fail-closed rules the operator should know: an empty allow list means
 EVERY navigation and payment needs a human; `LBAP_MAX_AUTO_PAYMENT_CENTS=0`
 keeps even one-cent payments behind a grant.
 
-## Identity and access (M4-03 IAM)
+## Identity and access (M4-03 IAM / M5-01 REST auth)
+
+- REST auth (ADR-047): start the server with `LBAP_IAM_REQUIRED=1`
+  and every API call needs `Authorization: Bearer lbap_...`. Scopes
+  are per-route-family (`runs:write`, `sessions:read`, ...); unknown
+  routes fail closed. The management surface — create users
+  (`POST /api/v1/iam/users`), mint tokens (`POST /api/v1/iam/tokens`),
+  whoami (`GET /api/v1/iam/me`), audit verify
+  (`GET /api/v1/iam/audit/verify`) — is ALWAYS enforced and needs a
+  platform-admin token. Every authorize decision lands in the audit
+  chain, refusals included.
+- Bootstrap order on a fresh install: `lbap iam init --db <path>
+  --admin-email <you>` (platform admin + one-time password), then
+  mint a token (`lbap iam` CLI or `POST /api/v1/iam/tokens` with the
+  admin bootstrap) before enabling `LBAP_IAM_REQUIRED=1` — otherwise
+  you lock yourself out of your own server.
 
 - Multi-user IAM with scoped tokens: issue per-user tokens with
   minimal scopes; tokens are capability-checked at the CDP gateway

@@ -156,6 +156,10 @@ pub struct ControlPlaneState {
     pub browser_rt: crate::v4b::BrowserRuntimeState,
     /// M3-03b (ADR-036): lazily-opened secrets vault handle.
     pub secrets: crate::secrets::SecretsHandle,
+    /// M5-01 (ADR-047): when true, the IAM auth middleware enforces
+    /// bearer-token auth on every non-public route. The /api/v1/iam
+    /// management surface is ALWAYS enforced regardless of this flag.
+    pub iam_required: bool,
 }
 
 /// Build the full read-model router and merge it over the base router,
@@ -198,7 +202,18 @@ pub fn build_router(
         .merge(crate::zdr::router().with_state(state.clone()))
         .merge(crate::workflows::router().with_state(state.clone()))
         .merge(crate::schedules::router().with_state(state.clone()))
-        .merge(crate::teams::router().with_state(state))
+        .merge(crate::teams::router().with_state(state.clone()))
+        // M5-01 (ADR-047): the IAM management surface rides the same
+        // trunk so the auth middleware below covers it too.
+        .merge(crate::iam_auth::management_router().with_state(state.clone()))
+        // ONE middleware over EVERYTHING (M5-01, ADR-047): bearer-token
+        // gate, opt-in via state.iam_required, admin surface always on,
+        // public routes exempt inside the middleware. The layer applies
+        // to all routes merged above it.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::iam_auth::authorize,
+        ))
 }
 
 // ------------------------------------------------------------- diagnostics
@@ -672,6 +687,7 @@ mod tests {
         };
         (
             Arc::new(ControlPlaneState {
+                iam_required: false,
                 db: Arc::new(db),
                 browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
@@ -728,6 +744,7 @@ mod tests {
             egress_proxy_enabled: false,
         };
         let state = Arc::new(ControlPlaneState {
+            iam_required: false,
             db: Arc::new(db),
             browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
             config,
@@ -796,6 +813,7 @@ mod tests {
             // Reuse the same tempdir but a distinct worker dir.
             config.worker_dir = Some(dir.path().join("host_worker"));
             let doc = diagnostics_payload(&ControlPlaneState {
+                iam_required: false,
                 db: Arc::clone(&state.db),
                 browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
