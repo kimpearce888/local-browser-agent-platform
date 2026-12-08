@@ -189,6 +189,22 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum IamCmd {
+    /// Bootstrap an EMPTY identity database (M4-06, ADR-046): create
+    /// the schema, a platform-admin user with a ONE-TIME password
+    /// (printed to stdout exactly once), and the genesis audit entry.
+    /// Restore refuses an empty audit chain by design (ADR-043),
+    /// so a clean install needs this before its first backup.
+    Init {
+        /// SQLite path of the identity database.
+        #[arg(long)]
+        db: String,
+        /// The bootstrap admin's email.
+        #[arg(long)]
+        admin_email: String,
+        /// Display name (defaults to the email).
+        #[arg(long)]
+        display_name: Option<String>,
+    },
     /// Snapshot the whole IAM plane (users/teams/memberships/tokens/audit) to JSON.
     Backup {
         /// Path to the SQLite control-plane database.
@@ -579,6 +595,50 @@ fn read_file(path: &str) -> Result<String, CliError> {
 /// Local IAM plane operations (ADR-043 §5): no server round-trip.
 fn iam_payload(cmd: &IamCmd) -> Result<Value, CliError> {
     match cmd {
+        IamCmd::Init {
+            db,
+            admin_email,
+            display_name,
+        } => {
+            let database = storage::Db::open(std::path::Path::new(db))
+                .map_err(|e| CliError::Usage(format!("open {db}: {e}")))?;
+            // One-time bootstrap password from the CSPRNG token
+            // generator (32 chars; the operator rotates it on first
+            // login). Printed ONCE here, never stored in plaintext.
+            let temp_password = storage::iam::generate_api_token();
+            let user = storage::iam::IamStore::create_user(
+                &database,
+                admin_email,
+                display_name.as_deref().unwrap_or(admin_email),
+                Some(&temp_password),
+                true, // platform admin — the bootstrap account
+            )
+            .map_err(|e| CliError::Usage(format!("create user: {e}")))?;
+            // Genesis audit entry — an empty audit chain is refused by
+            // verify AND restore, so init writes the first entry.
+            let detail = serde_json::json!({
+                "action": "iam.init",
+                "admin_user_id": user.id,
+                "admin_email": admin_email,
+            });
+            storage::iam::IamStore::audit(
+                &database,
+                Some(&user.id),
+                None,
+                "iam.init",
+                &format!("user:{}", user.id),
+                &detail.to_string(),
+            )
+            .map_err(|e| CliError::Usage(format!("audit: {e}")))?;
+            Ok(json!({
+                "ok": true,
+                "op": "init",
+                "db": db,
+                "admin_user_id": user.id,
+                "admin_email": admin_email,
+                "temp_password": temp_password,
+            }))
+        }
         IamCmd::Backup { db, out } => {
             let database = storage::Db::open(std::path::Path::new(db))
                 .map_err(|e| CliError::Usage(format!("open {db}: {e}")))?;
@@ -978,6 +1038,100 @@ pub mod mcp;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M4-06 (ADR-046 §2): the clean-install bootstrap — `iam init`
+    /// creates a platform admin + the GENESIS audit entry, and the
+    /// resulting store backs up / restores / verifies end to end
+    /// through the CLI payload path (restore refuses an empty chain,
+    /// so init is the operator's required first step).
+    #[test]
+    fn iam_init_bootstraps_a_restorable_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("fresh-install.db");
+        let backup_path = dir.path().join("snapshot.json");
+
+        // INIT (local op): platform admin with a one-time password +
+        // the genesis audit entry that makes the chain non-empty.
+        let doc = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Init {
+                    db: db_path.display().to_string(),
+                    admin_email: "root@lbap.local".to_string(),
+                    display_name: None,
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(doc["ok"], json!(true), "{doc}");
+        assert_eq!(doc["op"], json!("init"));
+        let temp_password = doc["temp_password"]
+            .as_str()
+            .expect("one-time password printed");
+        assert!(!temp_password.is_empty());
+        // The password is NOT echoed anywhere else in the document.
+        let dumped = doc.to_string();
+        assert_eq!(
+            dumped.matches(temp_password).count(),
+            1,
+            "password printed exactly once"
+        );
+
+        // The genesis entry makes the chain verifiable immediately.
+        let verify = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Verify {
+                    db: db_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(verify["ok"], json!(true), "{verify}");
+
+        // BACKUP -> RESTORE into a brand-new file -> VERIFY again.
+        let backup = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Backup {
+                    db: db_path.display().to_string(),
+                    out: backup_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(backup["ok"], json!(true));
+        let restored_path = dir.path().join("restored.db");
+        let restore = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Restore {
+                    db: restored_path.display().to_string(),
+                    input: backup_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(restore["ok"], json!(true), "{restore}");
+        let verify2 = execute(
+            &ApiClient::new("http://127.0.0.1:1"),
+            &Command::Iam {
+                cmd: IamCmd::Verify {
+                    db: restored_path.display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(verify2["ok"], json!(true), "{verify2}");
+
+        // The restored store actually CONTAINS the bootstrap admin
+        // (restore is not just an accepted file move).
+        let db = storage::Db::open(&restored_path).unwrap();
+        let user = storage::iam::IamStore::get_user_by_email(&db, "root@lbap.local")
+            .unwrap()
+            .expect("bootstrap admin restored");
+        assert!(user.password_hash.is_some());
+    }
 
     #[test]
     fn iam_backup_restore_verify_roundtrip_via_cli_payload() {

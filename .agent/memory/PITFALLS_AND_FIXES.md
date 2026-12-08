@@ -587,3 +587,19 @@
    scripts/dev_pg.py BLOCKS when not backgrounded — use
    `(python3 scripts/dev_pg.py > log 2>&1 &)` then sleep, and pkill
    -f dev_pg afterwards.
+
+26. **M4-06 pitfalls**: (a) `iam restore` REFUSES an empty audit
+   chain (ADR-043 fail-closed) — a clean install cannot backup/
+   restore until bootstrapped; added `lbap iam init` (platform admin
+   with one-time CSPRNG password + genesis audit entry) as the
+   operator bootstrap, with a full CLI-payload roundtrip test.
+   (b) clippy doc_lazy_continuation: a `//!` line STARTING with
+   '+'/'-'/'*' is parsed as a markdown LIST ITEM continuation —
+   avoid "+ SHA-256" at line start in doc comments. (c) inserting a
+   new #[test] before an anchor function can STEAL the anchor's
+   #[test] attribute (duplicated-attr + dead-code errors) — always
+   read the insertion point first. (d) the release profile costs
+   ~5G of the 9.9G sandbox disk — purge target/release after the
+   gate has produced its artifacts. (e) benchmark floors must be
+   PROFILE-calibrated (debug ~74k ops/s vs release floor 100k) or
+   the gate fails on debug builds.

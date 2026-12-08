@@ -290,4 +290,4 @@ def test_manual_docs_complete_and_grounded():
 def test_workspace_version_is_packaged_consistently():
     with (REPO / "Cargo.toml").open("rb") as fh:
         version = tomllib.load(fh)["workspace"]["package"]["version"]
-    assert version == "0.1.0", "M4-06 tags v1.0.0 — bump here together"
+    assert version == "1.0.0", "the M4-06 release tag is v1.0.0 — bump together"
