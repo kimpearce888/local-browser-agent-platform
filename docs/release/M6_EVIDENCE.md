@@ -91,3 +91,25 @@ Verified at this commit: `cargo test -p api-server --lib` -> 33/0
 THREE consecutive runs (the race window made the failure rare, so
 the repeated clean runs are the regression evidence); clippy 0,
 fmt clean. RELEASE GATE: ALL 6 STEPS PASSED (rerun after ADR-053).
+
+## M6-04 — Wire-level e2e for the legacy 2025-11-25 MCP era (ADR-055)
+
+PSD §3.5's Dual-Era requirement had wire proof only for the
+2026-07-28 era; the legacy era (rmcp `legacy_session_mode`) had
+unit tests only. A native-HTTP test now behaves exactly like a real
+2025-11-25 client against the SAME real server binary:
+
+- `initialize` with `protocolVersion` in the BODY -> `Mcp-Session-Id`
+  issued + legacy version echoed;
+- `notifications/initialized` + `tools/list` under the session ->
+  the REAL registry (contains `lbap_create_run`);
+- `tools/call lbap_create_run` under the session -> the run is
+  REALLY created (`structuredContent.status == "queued"`);
+- the same call WITHOUT the session header is refused (non-200);
+- body parsing tolerates JSON and SSE framing (the contract is the
+  JSON-RPC content).
+
+Verified at this commit: `cargo test -p mcp-cli --test mcp_e2e` ->
+**10 passed, 0 failed** (the stateless-era tests in the same binary
+double as the coexistence regression: one server, two eras, both
+green).

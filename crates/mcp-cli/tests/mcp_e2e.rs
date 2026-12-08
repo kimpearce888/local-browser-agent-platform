@@ -451,3 +451,131 @@ fn command_for_rejects_wrong_argument_types() {
         .unwrap_or("")
         .contains("missing required argument 'id'"));
 }
+
+// ---- 3. legacy 2025-11-25 wire e2e (ADR-055, M6-04) --------------------------
+//
+// PSD §3.5's second era had unit tests only. This behaves like a real
+// 2025-11-25 client over native HTTP: session header issued on
+// initialize, every follow-up carries it, tools run through the REAL
+// control plane, and a session-less follow-up is refused.
+
+/// POST that returns the raw pieces the legacy handshake needs: status,
+/// the `Mcp-Session-Id` response header, and the body TEXT (the reply
+/// may be JSON or an SSE stream — the JSON-RPC content is the contract).
+fn post_raw(body: serde_json::Value, session: Option<&str>) -> (u16, Option<String>, String) {
+    let client = reqwest::blocking::Client::new();
+    let mut builder = client
+        .post(mcp_http_url())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {MCP_HTTP_TOKEN}"))
+        .json(&body);
+    if let Some(s) = session {
+        builder = builder.header("Mcp-Session-Id", s);
+    }
+    let response = builder.send().expect("http");
+    let status = response.status().as_u16();
+    let session_header = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    (status, session_header, response.text().expect("body text"))
+}
+
+/// The reply body may be plain JSON or SSE-framed (`data: {json}` lines).
+/// Return the FIRST JSON-RPC object either way — the contract is the
+/// JSON-RPC content, never the framing.
+fn rpc_payload(body_text: &str) -> serde_json::Value {
+    if let Ok(doc) = serde_json::from_str::<serde_json::Value>(body_text) {
+        return doc;
+    }
+    for line in body_text.lines() {
+        let line = line.trim();
+        if let Some(data) = line.strip_prefix("data:") {
+            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(data.trim()) {
+                return doc;
+            }
+        }
+    }
+    panic!("no JSON-RPC payload in body: {body_text:.200}");
+}
+
+#[test]
+fn legacy_2025_client_gets_sessions_and_drives_tools() {
+    // (1) Handshake: protocolVersion in the BODY (legacy clients do not
+    //     send the stateless MCP-Protocol-Version header).
+    let (status, session, body_text) = post_raw(
+        serde_json::json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{
+                "protocolVersion":"2025-11-25",
+                "capabilities":{},
+                "clientInfo":{"name":"legacy-wire-e2e","version":"0"}
+            }
+        }),
+        None,
+    );
+    assert_eq!(status, 200, "{body_text:.400}");
+    let session = session.expect("legacy initialize MUST issue Mcp-Session-Id");
+    let doc = rpc_payload(&body_text);
+    assert_eq!(
+        doc["result"]["protocolVersion"], "2025-11-25",
+        "the server must echo the negotiated legacy version: {doc}"
+    );
+
+    // (2) Initialized notification under the session.
+    let (status, _, body_text) = post_raw(
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        Some(&session),
+    );
+    assert!(
+        (200..300).contains(&status),
+        "initialized notification: {status} {body_text:.200}"
+    );
+
+    // (3) tools/list under the session -> the REAL registry.
+    let (status, _, body_text) = post_raw(
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        Some(&session),
+    );
+    assert_eq!(status, 200, "{body_text:.400}");
+    let doc = rpc_payload(&body_text);
+    let names: Vec<&str> = doc["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"lbap_create_run"), "{names:?}");
+
+    // (4) tools/call under the session REALLY creates a run.
+    let (status, _, body_text) = post_raw(
+        serde_json::json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"lbap_create_run","arguments":{"task":"legacy wire e2e run"}}
+        }),
+        Some(&session),
+    );
+    assert_eq!(status, 200, "{body_text:.400}");
+    let doc = rpc_payload(&body_text);
+    assert_eq!(
+        doc["result"]["structuredContent"]["status"], "queued",
+        "{doc}"
+    );
+    record_mcp_run(
+        doc["result"]["structuredContent"]["id"]
+            .as_str()
+            .unwrap_or(""),
+    );
+
+    // (5) Sessions are NOT optional on the legacy path.
+    let (status, _, body_text) = post_raw(
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
+        None,
+    );
+    assert_ne!(
+        status, 200,
+        "a session-less legacy follow-up must be refused: {status} {body_text:.200}"
+    );
+}
