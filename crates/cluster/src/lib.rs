@@ -14,18 +14,21 @@ pub mod pb {
     tonic::include_proto!("lbap.cluster.v1");
 }
 
+pub mod dispatch;
 pub mod tls;
 
 pub use tls::{client_identity, server_identity, ClientIdentity, IdentityPem, ServerIdentity};
 
 use std::sync::Arc;
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 
 use pb::cluster_coordinator_server::ClusterCoordinator;
 use pb::{
     DrainReply, DrainRequest, Empty, EnrollReply, EnrollRequest, FenceReply, FenceRequest,
-    HeartbeatReply, HeartbeatRequest, LeaseReply, LeaseRequest, ReleaseRequest,
+    HeartbeatReply, HeartbeatRequest, LeaseReply, LeaseRequest, ReleaseRequest, ReportRequest,
+    WatchRequest,
 };
 use storage_pg::cluster::{ClusterError, ClusterStore, LeaseRow};
 use storage_pg::PgStore;
@@ -60,6 +63,17 @@ fn lease_reply(l: LeaseRow) -> LeaseReply {
 #[derive(Clone)]
 pub struct CoordinatorState {
     pub pg: Arc<PgStore>,
+    /// The run-dispatch supervisor (ADR-049). The gRPC server never
+    /// supervises secretly — the deployer spawns `dispatch::spawn_loop`
+    /// with its own interval.
+    pub hub: Arc<dispatch::DispatchHub>,
+}
+
+impl CoordinatorState {
+    pub fn new(pg: Arc<PgStore>, claim_ttl_ms: i64) -> Self {
+        let hub = Arc::new(dispatch::DispatchHub::new(Arc::clone(&pg), claim_ttl_ms));
+        Self { pg, hub }
+    }
 }
 
 pub struct ClusterCoordinatorSvc {
@@ -202,6 +216,75 @@ impl ClusterCoordinator for ClusterCoordinatorSvc {
             .await
             .map_err(|e| Status::internal(format!("join: {e}")))?
             .map_err(|e| status_from(&e))?;
+        Ok(Response::new(Empty {}))
+    }
+
+    type WatchDispatchesStream = ReceiverStream<Result<pb::DispatchAssignment, Status>>;
+
+    /// Subscribe a worker to dispatch assignments (ADR-049 §1). The
+    /// worker must EXIST (mTLS authenticates the channel; this checks
+    /// enrollment). An unknown worker is refused; a draining/drained
+    /// worker may subscribe but `claim_next_run` will never serve it.
+    async fn watch_dispatches(
+        &self,
+        request: Request<WatchRequest>,
+    ) -> Result<Response<Self::WatchDispatchesStream>, Status> {
+        let worker_id = request.into_inner().worker_id;
+        if worker_id.is_empty() {
+            return Err(Status::invalid_argument("worker_id is required"));
+        }
+        let pg = self.state.pg.clone();
+        let id_for_check = worker_id.clone();
+        let known =
+            tokio::task::spawn_blocking(move || ClusterStore::get_worker(&pg, &id_for_check))
+                .await
+                .map_err(|e| Status::internal(format!("join: {e}")))?
+                .map_err(|e| status_from(&e))?;
+        if known.is_none() {
+            return Err(Status::not_found("unknown worker — enroll first"));
+        }
+        let rx = self.state.hub.subscribe(&worker_id);
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    /// A fence-quoted dispatch report (ADR-049 §4). The lease gate in
+    /// `apply_dispatch_result` is the ONLY truth: a stale/forged fence
+    /// is `aborted` and the run row is untouched. `running` keeps the
+    /// claim long-lived; terminal outcomes settle the busy entry.
+    async fn report_dispatch(
+        &self,
+        request: Request<ReportRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        let req = request.into_inner();
+        if req.run_id.is_empty() || req.worker_id.is_empty() {
+            return Err(Status::invalid_argument(
+                "run_id and worker_id are required",
+            ));
+        }
+        if !matches!(req.outcome.as_str(), "running" | "completed" | "failed") {
+            return Err(Status::invalid_argument(
+                "outcome must be running | completed | failed",
+            ));
+        }
+        let pg = self.state.pg.clone();
+        let worker_for_store = req.worker_id.clone();
+        let status = tokio::task::spawn_blocking(move || {
+            ClusterStore::apply_dispatch_result(
+                &pg,
+                &req.run_id,
+                &worker_for_store,
+                req.fence,
+                &req.outcome,
+            )
+        })
+        .await
+        .map_err(|e| Status::internal(format!("join: {e}")))?
+        .map_err(|e| status_from(&e))?;
+        if status == "running" {
+            self.state.hub.mark_running(&req.worker_id);
+        } else {
+            self.state.hub.settle_busy(&req.worker_id);
+        }
         Ok(Response::new(Empty {}))
     }
 }

@@ -40,6 +40,24 @@ pub struct LeaseRow {
     pub expires_at: i64,
 }
 
+/// A dispatch claim (ADR-049): the run was atomically flipped
+/// `queued -> provisioning` and a fence lease minted on `run:<id>` in
+/// the SAME transaction — crash-safe by construction.
+#[derive(Debug, Clone)]
+pub struct Claim {
+    pub run_id: String,
+    pub task: Option<String>,
+    pub resource: String,
+    pub fence: i64,
+    pub expires_at: i64,
+}
+
+/// The lease resource for a run dispatch.
+#[must_use]
+pub fn run_resource(run_id: &str) -> String {
+    format!("run:{run_id}")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
     #[error("enrollment token invalid, already used, or expired")]
@@ -482,6 +500,302 @@ impl ClusterStore {
                     .await
                     .map_err(ClusterError::from)?;
                 row.as_ref().map(lease_from_row).transpose()
+            })
+        })
+    }
+    /// Claim the next queued run for `worker_id` (ADR-049 §2): ONE
+    /// transaction — `SELECT ... FOR UPDATE SKIP LOCKED` picks the
+    /// oldest queued run, flips it to `provisioning`, and mints the
+    /// per-resource monotonic fence lease on `run:<id>` (reusing
+    /// `acquire_lease`'s active-worker rule). Empty queue -> `None`.
+    pub fn claim_next_run(
+        db: &PgStore,
+        worker_id: &str,
+        ttl_ms: i64,
+    ) -> Result<Option<Claim>, ClusterError> {
+        let worker = worker_id.to_string();
+        let now = now_ms();
+        let expires = now + ttl_ms;
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.batch_execute("BEGIN").await.map_err(ClusterError::from)?;
+                let picked: Option<(String, Option<String>)> = c
+                    .query_opt(
+                        "SELECT id, task FROM runs
+                         WHERE run_status = 'queued'
+                         ORDER BY created_at
+                         LIMIT 1
+                         FOR UPDATE SKIP LOCKED",
+                        &[],
+                    )
+                    .await
+                    .map_err(ClusterError::from)?
+                    .map(|r| {
+                        Ok::<_, ClusterError>((
+                            r.try_get(0).map_err(ClusterError::from)?,
+                            r.try_get(1).map_err(ClusterError::from)?,
+                        ))
+                    })
+                    .transpose()?;
+                let Some((run_id, task)) = picked else {
+                    c.batch_execute("COMMIT")
+                        .await
+                        .map_err(ClusterError::from)?;
+                    return Ok(None);
+                };
+                let resource = run_resource(&run_id);
+                // Owner must be ACTIVE (reuse acquire_lease's rule).
+                let owner_status: Option<String> = c
+                    .query_opt(
+                        "SELECT status FROM cluster_workers WHERE id = $1",
+                        &[&worker],
+                    )
+                    .await
+                    .map_err(ClusterError::from)?
+                    .map(|r| r.try_get(0).map_err(ClusterError::from))
+                    .transpose()?;
+                if owner_status.as_deref() != Some(WORKER_ACTIVE) {
+                    let _ = c.batch_execute("ROLLBACK").await;
+                    return Err(ClusterError::WorkerState(worker));
+                }
+                // Flip the state INSIDE the claim transaction.
+                let now_rfc = chrono::Utc::now().to_rfc3339();
+                c.execute(
+                    "UPDATE runs SET run_status = 'provisioning', updated_at = $1 WHERE id = $2",
+                    &[&now_rfc, &run_id],
+                )
+                .await
+                .map_err(ClusterError::from)?;
+                // Mint the fence lease: fresh resource -> INSERT;
+                // released/expired -> re-mint with a bumped fence;
+                // a LIVE lease on a queued run is an invariant breach.
+                let existing = c
+                    .query_opt(
+                        "SELECT owner, fence, expires_at, released_at
+                         FROM cluster_leases WHERE resource = $1",
+                        &[&resource],
+                    )
+                    .await
+                    .map_err(ClusterError::from)?;
+                let fence = match existing {
+                    None => {
+                        let row = c
+                            .query_one(
+                                "INSERT INTO cluster_leases (resource, owner, fence, expires_at)
+                                 VALUES ($1, $2, nextval('cluster_fence_seq'), $3)
+                                 RETURNING fence",
+                                &[&resource, &worker, &expires],
+                            )
+                            .await
+                            .map_err(ClusterError::from)?;
+                        row.try_get(0).map_err(ClusterError::from)?
+                    }
+                    Some(row) => {
+                        let (_owner, _fence, old_expires, released): (
+                            String,
+                            i64,
+                            i64,
+                            Option<i64>,
+                        ) = (
+                            row.try_get(0).map_err(ClusterError::from)?,
+                            row.try_get(1).map_err(ClusterError::from)?,
+                            row.try_get(2).map_err(ClusterError::from)?,
+                            row.try_get(3).map_err(ClusterError::from)?,
+                        );
+                        if released.is_none() && old_expires > now {
+                            let _ = c.batch_execute("ROLLBACK").await;
+                            return Err(ClusterError::InUse(resource));
+                        }
+                        let row = c
+                            .query_one(
+                                "UPDATE cluster_leases
+                                 SET owner = $2, fence = nextval('cluster_fence_seq'),
+                                     expires_at = $3, released_at = NULL
+                                 WHERE resource = $1
+                                 RETURNING fence",
+                                &[&resource, &worker, &expires],
+                            )
+                            .await
+                            .map_err(ClusterError::from)?;
+                        row.try_get(0).map_err(ClusterError::from)?
+                    }
+                };
+                c.batch_execute("COMMIT")
+                    .await
+                    .map_err(ClusterError::from)?;
+                Ok(Some(Claim {
+                    run_id,
+                    task,
+                    resource,
+                    fence,
+                    expires_at: expires,
+                }))
+            })
+        })
+    }
+
+    /// Requeue a STALE claim (ADR-049 §3): only the fence-verified
+    /// holder's expired claim on a STILL-PROVISIONING run may flip it
+    /// back to `queued` (and drop the lease). A run already reported
+    /// `running` is NEVER requeued — mid-run liveness is out of scope
+    /// (ADR-049 §3 known limit).
+    pub fn requeue_stale_claim(
+        db: &PgStore,
+        run_id: &str,
+        worker_id: &str,
+        fence: i64,
+    ) -> Result<(), ClusterError> {
+        let resource = run_resource(run_id);
+        let run = run_id.to_string();
+        let worker = worker_id.to_string();
+        let now = now_ms();
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.batch_execute("BEGIN").await.map_err(ClusterError::from)?;
+                let lease = c
+                    .query_opt(
+                        "SELECT owner, fence, expires_at, released_at
+                         FROM cluster_leases WHERE resource = $1",
+                        &[&resource],
+                    )
+                    .await
+                    .map_err(ClusterError::from)?;
+                let valid_expired = matches!(
+                    lease.map(|r| (
+                        r.try_get::<_, String>(0),
+                        r.try_get::<_, i64>(1),
+                        r.try_get::<_, i64>(2),
+                        r.try_get::<_, Option<i64>>(3)
+                    )),
+                    Some((Ok(o), Ok(f), Ok(ex), Ok(rel)))
+                        if o == worker && f == fence && rel.is_none() && ex <= now
+                );
+                if !valid_expired {
+                    let _ = c.batch_execute("ROLLBACK").await;
+                    return Err(ClusterError::StaleFence { resource, fence });
+                }
+                let status: String = c
+                    .query_one("SELECT run_status FROM runs WHERE id = $1", &[&run])
+                    .await
+                    .map_err(ClusterError::from)?
+                    .try_get(0)
+                    .map_err(ClusterError::from)?;
+                if status != "provisioning" {
+                    let _ = c.batch_execute("ROLLBACK").await;
+                    return Err(ClusterError::InUse(format!(
+                        "run {run} is {status}; only provisioning claims requeue"
+                    )));
+                }
+                let now_rfc = chrono::Utc::now().to_rfc3339();
+                c.execute(
+                    "UPDATE runs SET run_status = 'queued', is_done = 0, updated_at = $1 WHERE id = $2",
+                    &[&now_rfc, &run],
+                )
+                .await
+                .map_err(ClusterError::from)?;
+                c.execute("DELETE FROM cluster_leases WHERE resource = $1", &[&resource])
+                    .await
+                    .map_err(ClusterError::from)?;
+                c.batch_execute("COMMIT").await.map_err(ClusterError::from)?;
+                Ok(())
+            })
+        })
+    }
+
+    /// Apply a fence-quoted dispatch report (ADR-049 §4): the lease
+    /// must STILL be held by `worker_id` at `fence` (unreleased, not
+    /// expired), then the graph-checked transition applies — `running`
+    /// from provisioning; `completed`/`failed` from provisioning or
+    /// running. Terminal outcomes delete the lease in the SAME
+    /// transaction (no zombie lease can fence-block a re-run).
+    pub fn apply_dispatch_result(
+        db: &PgStore,
+        run_id: &str,
+        worker_id: &str,
+        fence: i64,
+        outcome: &str,
+    ) -> Result<String, ClusterError> {
+        let resource = run_resource(run_id);
+        let run = run_id.to_string();
+        let worker = worker_id.to_string();
+        let outcome = outcome.to_string();
+        let now = now_ms();
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.batch_execute("BEGIN").await.map_err(ClusterError::from)?;
+                let lease = c
+                    .query_opt(
+                        "SELECT owner, fence, expires_at, released_at
+                         FROM cluster_leases WHERE resource = $1",
+                        &[&resource],
+                    )
+                    .await
+                    .map_err(ClusterError::from)?;
+                let valid = matches!(
+                    lease.map(|r| (
+                        r.try_get::<_, String>(0),
+                        r.try_get::<_, i64>(1),
+                        r.try_get::<_, i64>(2),
+                        r.try_get::<_, Option<i64>>(3)
+                    )),
+                    Some((Ok(o), Ok(f), Ok(ex), Ok(rel)))
+                        if o == worker && f == fence && rel.is_none() && ex > now
+                );
+                if !valid {
+                    let _ = c.batch_execute("ROLLBACK").await;
+                    return Err(ClusterError::StaleFence { resource, fence });
+                }
+                let status: String = c
+                    .query_one("SELECT run_status FROM runs WHERE id = $1", &[&run])
+                    .await
+                    .map_err(ClusterError::from)?
+                    .try_get(0)
+                    .map_err(ClusterError::from)?;
+                let mut state = match status.parse::<core_domain::RunState>() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = c.batch_execute("ROLLBACK").await;
+                        return Err(ClusterError::InUse(format!("run {run}: {e}")));
+                    }
+                };
+                let next = match outcome.as_str() {
+                    "running" => core_domain::RunState::Running,
+                    "completed" => core_domain::RunState::Completed,
+                    "failed" => core_domain::RunState::Failed,
+                    other => {
+                        let _ = c.batch_execute("ROLLBACK").await;
+                        return Err(ClusterError::InUse(format!(
+                            "outcome '{other}' is not a dispatch report"
+                        )));
+                    }
+                };
+                if state.transition(next).is_err() {
+                    let _ = c.batch_execute("ROLLBACK").await;
+                    return Err(ClusterError::InUse(format!(
+                        "run {run}: {status} -> {outcome} is not a legal transition"
+                    )));
+                }
+                let is_done = i64::from(state.is_terminal());
+                let new_status = state.to_string();
+                let now_rfc = chrono::Utc::now().to_rfc3339();
+                c.execute(
+                    "UPDATE runs SET run_status = $1, is_done = $2, updated_at = $3 WHERE id = $4",
+                    &[&new_status, &is_done, &now_rfc, &run],
+                )
+                .await
+                .map_err(ClusterError::from)?;
+                if is_done == 1 {
+                    c.execute(
+                        "DELETE FROM cluster_leases WHERE resource = $1",
+                        &[&resource],
+                    )
+                    .await
+                    .map_err(ClusterError::from)?;
+                }
+                c.batch_execute("COMMIT")
+                    .await
+                    .map_err(ClusterError::from)?;
+                Ok(new_status)
             })
         })
     }

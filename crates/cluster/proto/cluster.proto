@@ -59,6 +59,29 @@ message DrainReply {
   string status = 1;
 }
 
+// ---- Run dispatch (ADR-049): pull-with-push-delivery on the same
+// mTLS lease plane. The supervisor claims a queued run (ONE
+// transaction: queued->provisioning + fence lease) and pushes the
+// assignment to the subscribed worker; every worker effect quotes the
+// claim's fence, and reports are rejected with `aborted` when the
+// fence is stale (ADR-042's crash rule).
+message WatchRequest {
+  string worker_id = 1;
+}
+message DispatchAssignment {
+  string run_id = 1;
+  string resource = 2;   // "run:<id>"
+  string task = 3;
+  int64 fence = 4;
+  int64 expires_at_ms = 5;
+}
+message ReportRequest {
+  string run_id = 1;
+  string worker_id = 2;
+  int64 fence = 3;
+  string outcome = 4; // "running" | "completed" | "failed"
+}
+
 service ClusterCoordinator {
   rpc Enroll(EnrollRequest) returns (EnrollReply);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatReply);
@@ -68,4 +91,6 @@ service ClusterCoordinator {
   rpc GuardFence(ReleaseRequest) returns (FenceReply);
   rpc Drain(DrainRequest) returns (DrainReply);
   rpc DrainComplete(DrainRequest) returns (Empty);
+  rpc WatchDispatches(WatchRequest) returns (stream DispatchAssignment);
+  rpc ReportDispatch(ReportRequest) returns (Empty);
 }

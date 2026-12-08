@@ -101,9 +101,7 @@ async fn spawn_coordinator(
     let identity = server_identity(issued.server.clone(), &issued.ca_pem);
     let handle = cluster::serve_bound(
         listener,
-        CoordinatorState {
-            pg: std::sync::Arc::new(pg),
-        },
+        CoordinatorState::new(std::sync::Arc::new(pg), 10_000),
         identity,
     )
     .await

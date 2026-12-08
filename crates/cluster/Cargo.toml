@@ -7,6 +7,7 @@ license.workspace = true
 description = "LBAP v5.0 cluster coordinator + worker transport: tonic gRPC over mTLS, fencing-token leases (M4-02, ADR-042)."
 
 [dependencies]
+chrono = { workspace = true }
 core-domain = { workspace = true }
 storage = { workspace = true }
 storage-pg = { workspace = true }

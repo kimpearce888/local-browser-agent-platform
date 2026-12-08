@@ -135,3 +135,72 @@ cargo test --workspace 479 passed / 0 failed; pytest 110 passed /
 PATH — all green); ruff clean; PG IAM parity 5/0 on real PostgreSQL 16;
 clippy --workspace --all-targets -D warnings = 0; fmt clean;
 agent_status --strict PASS.
+
+## M5-03: run-dispatch supervisor wiring (ADR-0049; pays DEBT-03 from ADR-042)
+
+ADR-042 recorded: "Run DISPATCH (coordinator picks a worker and streams
+run events) lands … where the supervisor calls `AcquireLease` before
+any run starts." The coordinator had transport, leases, fences — and
+nothing dispatched a queued run. This release closes that gap ON the
+existing plane: same mTLS gRPC service, same fence discipline, no new
+trust domain.
+
+### What shipped
+
+- `cluster.proto` (`lbap.cluster.v1`): `WatchDispatches(WatchRequest)
+  returns (stream DispatchAssignment)` + `ReportDispatch(ReportRequest)
+  returns (Empty)` — assignment = {run_id, task, resource:"run:<id>",
+  fence, expires_at_ms}; outcome ∈ {running, completed, failed}.
+- `storage_pg::cluster`:
+  - `claim_next_run` — ONE transaction: oldest queued run
+    (`FOR UPDATE SKIP LOCKED` — concurrent supervisors safe) flips to
+    `provisioning` and mints the per-resource monotonic fence lease on
+    `run:<id>` (active-worker rule reused from `acquire_lease`). Crash
+    between pick and assign cannot double-dispatch: state flip and
+    lease commit atomically.
+  - `apply_dispatch_result` — the lease gate IS the truth: owner +
+    fence + unreleased + unexpired, then the graph-checked transition
+    (running from provisioning; completed/failed from provisioning or
+    running). Terminal outcomes DELETE the lease in the same tx.
+  - `requeue_stale_claim` — only a fence-verified EXPIRED claim on a
+    still-provisioning run may flip back to `queued` (lease dropped).
+- `cluster::dispatch::DispatchHub` — subscriber registry (watch
+  handler fills it; dead mailboxes are pruned by the tick), busy set
+  (no double-push; `running`-reported claims wait for the TERMINAL
+  report and are NEVER requeued), and an EXPLICIT `spawn_loop(interval)`
+  — the gRPC server never supervises secretly. Requeue is safe by
+  fences: the old worker's late report quotes the old fence and is
+  rejected as `aborted`.
+- Honest known limit (ADR-049 §3): a worker that reported `running`
+  and died leaves its run in `running` — mid-run liveness is future
+  work; the provisioning phase (every dispatch decision) is covered.
+
+### Real verification (crates/cluster/tests/dispatch_e2e.rs, 5/0)
+
+REAL PostgreSQL + REAL mTLS loopback (ADR-042 harness: rcgen CA,
+per-worker client identities, `serve_bound` on 127.0.0.1:0):
+
+- assignment push with a LIVE fence (GuardFence confirms), then
+  fence-quoted `running` → `completed`; the terminal report deletes
+  the lease; a REPLAY of the same report is `aborted` (duplicate
+  side-effect guard, end to end).
+- wrong fence → `aborted`, run untouched; the correct fence still
+  gates afterwards.
+- two workers, two queued runs → distinct assignments, no run handed
+  to two workers, both rows atomically in `provisioning`.
+- drained worker: subscribed but starves (active-worker rule), the
+  queued run survives intact.
+- expired claim (TTL 120 ms, loop 40 ms): run auto-requeues with a
+  strictly newer fence; the OLD fence's late report dies as `aborted`;
+  the NEW fence runs the full cycle to `completed`.
+- process-global async test lock serializes `migrate()` (concurrent
+  CREATE TABLE races pg_type — the storage-pg suites' pattern, in its
+  tokio-safe form).
+
+### Gates at this commit
+
+cargo test --workspace 484 passed / 0 failed (with a real PostgreSQL
+URL exported, so every PG-gated suite runs for real); pytest 110 passed;
+ruff clean; PG parity suites 16 passed / 0 failed (iam + pg_parity +
+cluster_parity); clippy --workspace --all-targets -D warnings = 0;
+fmt clean; agent_status --strict PASS.

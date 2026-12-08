@@ -638,3 +638,23 @@
    continuation lines of doc list items need 2-space indent, not
    alignment padding. (f) probe/Client closures capturing &str must
    .to_string() before the move (borrowed data escapes).
+
+29. **M5-03 pitfalls**: (a) inserting fns by text-anchor AFTER a fn
+   whose closing `}` also matches the impl's closing pattern silently
+   puts them OUTSIDE the impl — verify placement with
+   `grep -n "pub fn" | tail` vs the impl brace before compiling; a
+   re-anchor repair run then DOUBLED them (delete the stray copy at
+   its mangled 2-space-indent signature). (b) tonic server-streaming
+   RPCs require Item = Result<T, Status> — push Ok(..) into the
+   channel at the source, not a stream-map at the handler. (c) tokio
+   1.54 OnceCell::get_or_init is ASYNC; for a process-global test
+   lock use std::sync::OnceLock<tokio::sync::Mutex<()>> (get_or_init
+   sync, .lock().await for the guard held across awaits). (d) 5
+   parallel #[tokio::test]s calling migrate() race CREATE TABLE
+   against pg_type_typname_nsp_index — serialize with the lock.
+   (e) clippy let_underscore_future: `let _ = future;` is banned —
+   await the ROLLBACKs inside error paths via explicit match, not
+   sync closures. (f) LbapId has no FromStr — carry the id value,
+   .to_string() only at string boundaries; Created<T> accessor is
+   .record. (g) queue_run-style helpers returning LbapId vs String:
+   pick ONE per test file and convert once.
