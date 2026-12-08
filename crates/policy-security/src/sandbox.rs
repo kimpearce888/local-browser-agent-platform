@@ -122,15 +122,22 @@ impl Helpers {
     /// Probe the host. The `unshare` leg runs a REAL
     /// `unshare -Ur true` (5s timeout) — a binary on PATH that cannot
     /// actually create a userns (seccomp, old kernel) must not count.
+    /// The `netd` leg performs a REAL authenticated handshake (2s
+    /// timeout, ADR-048 §3) — a socket FILE alone must not count
+    /// either; only a live `lbap.netd.v1` answer does.
     #[must_use]
     pub fn probe() -> Self {
+        let netd_socket = std::env::var("LBAP_NETD_SOCKET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| PathBuf::from(s.trim()));
+        let netd = netd_socket
+            .map(|p| crate::netd::probe(&p, std::env::var("LBAP_NETD_TOKEN").ok().as_deref()))
+            .unwrap_or(false);
         Self {
             bwrap: on_path("bwrap"),
             unshare_userns: on_path("unshare") && unshare_userns_works(),
-            netd: std::env::var("LBAP_NETD_SOCKET")
-                .ok()
-                .map(|s| PathBuf::from(s.trim()))
-                .is_some_and(|p| p.exists()),
+            netd,
         }
     }
 

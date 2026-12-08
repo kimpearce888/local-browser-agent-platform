@@ -6,6 +6,7 @@
 pub mod approvals;
 pub mod egress;
 pub mod gateway;
+pub mod netd;
 pub mod payments;
 pub mod sandbox;
 pub mod tls_relay;

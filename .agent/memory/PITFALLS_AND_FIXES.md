@@ -622,3 +622,19 @@
    the NEXT line's indentation. (g) clippy asserts: no
    assert_eq!(bool literal) (use assert!), no unnecessary
    .to_string() before &str params.
+
+28. **M5-02 pitfalls**: (a) an echo/relay test must read EXACTLY
+   payload.len() bytes — hand-counting a 20-char literal as 19 costs
+   a silent half-message; derive lengths from the payload slice. (b)
+   `tempfile::tempdir()` as an expression (`tempdir().unwrap().path()
+   .join(x)`) drops the guard IMMEDIATELY — every later write into it
+   is ENOENT; bind the guard first. (c) BufReader.lines().next() on a
+   TRY_CLONE of a unix stream is safe only because auth and connect
+   frames are separated by the handshake round-trip — never rely on
+   that for arbitrary back-to-back frames (one relay per connection
+   sidesteps it entirely). (d) a ConnPolicy that owns the Arc<AtomicUsize>
+   counter must be given a CLONE — the server half keeps its own for
+   open/close accounting. (e) clippy doc_overindented_list_items:
+   continuation lines of doc list items need 2-space indent, not
+   alignment padding. (f) probe/Client closures capturing &str must
+   .to_string() before the move (borrowed data escapes).
