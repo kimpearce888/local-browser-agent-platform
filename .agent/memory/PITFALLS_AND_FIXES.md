@@ -603,3 +603,22 @@
    gate has produced its artifacts. (e) benchmark floors must be
    PROFILE-calibrated (debug ~74k ops/s vs release floor 100k) or
    the gate fails on debug builds.
+
+27. **M5-01 pitfalls**: (a) axum 0.8 Json extraction in a plain
+   handler fn: `axum::Json::<T>::from_request(req, &())` requires
+   `axum::extract::FromRequest` IN SCOPE — the method isn't inherent.
+   (b) IamError::TokenRejected(String) covers BOTH invalid-token and
+   scope-denial; the scope message is a stable contract ('scope <s>
+   not granted') — the api-server maps on substring to 401/403. (c)
+   /api/v1/iam/me under the admin prefix: decided it is self-service
+   (generic api:read) — the minting convention is that client tokens
+   carry api:read; without it whoami 403s. (d) merging a Router<S>
+   into a GROUNDED trunk needs .with_state(state.clone()) first;
+   never end a builder with .with_state after the state was consumed
+   by a merge. (e) middleware response bodies must carry the SAME
+   typed reason written to audit (asserted in tests). (f) adding a
+   field to ControlPlaneState = patch ~17 constructor sites incl.
+   tests (v4_compat.rs 14, m1_gate.rs 1); regex-patch by capturing
+   the NEXT line's indentation. (g) clippy asserts: no
+   assert_eq!(bool literal) (use assert!), no unnecessary
+   .to_string() before &str params.
