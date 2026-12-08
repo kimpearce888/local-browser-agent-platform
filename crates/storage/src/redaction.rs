@@ -13,7 +13,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use secrets_vault::CanaryRedactor;
+// Re-export: `install`/`redactor` expose this type, so callers of the
+// redaction API must be able to name it without depending on the vault.
+pub use secrets_vault::CanaryRedactor;
 
 static GLOBAL: OnceLock<RwLock<Option<Arc<CanaryRedactor>>>> = OnceLock::new();
 static INSTALLS: AtomicUsize = AtomicUsize::new(0);

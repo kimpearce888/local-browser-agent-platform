@@ -12,6 +12,7 @@
 pub mod cdp;
 pub mod chromium;
 pub mod control_lease;
+pub mod har;
 pub mod input_dispatch;
 pub mod native_window;
 pub mod nss;

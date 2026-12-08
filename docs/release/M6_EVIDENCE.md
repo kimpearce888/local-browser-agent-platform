@@ -113,3 +113,47 @@ Verified at this commit: `cargo test -p mcp-cli --test mcp_e2e` ->
 **10 passed, 0 failed** (the stateless-era tests in the same binary
 double as the coexistence regression: one server, two eras, both
 green).
+
+## M6-05 — HAR 1.2 Network Collector (ADR-056)
+
+PSD §3.3 fan-out #3 ("HAR 1.2 Network Collector (redacts
+Authorization, Cookie, Set-Cookie, Proxy-Authorization, and secret
+canary values before persistence)") — paid the ADR-0036 §7 deferral
+("when those surfaces land they MUST route through
+storage::redaction::scrub") and the M3-03 TODO note.
+
+- `browser-runtime::har::HarCollector` consumes the EXISTING gateway
+  event broadcast (`Network.requestWillBeSent` /
+  `responseReceived` / `loadingFailed`); entries keyed by requestId;
+  an UNMATCHED failure becomes a standalone failed entry (forensics,
+  never silently dropped).
+- Redaction BEFORE serialization: the four credential header classes
+  (both directions, case-insensitive) become `[REDACTED]` with the
+  NAME kept; HAR cookies arrays export `[]`; surviving header
+  values, the URL and every query-string value route through
+  `storage::redaction::scrub` (canaries -> `[REDACTED:lbap-canary]`;
+  no redactor installed = honest no-op).
+- HAR 1.2 envelope (log.version 1.2, creator, required
+  request/response/cache/timings fields; sizes -1 = unknown, never
+  invented); `write_to` = tmp + rename atomic.
+- Honest scope note: per-session collector ownership (start/stop at
+  the supervisor layer + artifact-ledger registration) is NOT in
+  this atomic task; the collector is ready to be owned by whatever
+  session lifecycle lands it.
+- Also fixed: `storage::redaction` now re-exports `CanaryRedactor`
+  (its `install`/`redactor` signatures already expose the type —
+  callers needed the name without a vault dependency).
+
+Tests (12): 11 unit (credential headers lose values both directions
+with no credential substring in the document; canary scrub across
+URL/query/header; cookies arrays empty; loadingFailed status-0 with
+error text; standalone failure entry; unmatched request kept;
+monotonic timestamp wait diff; wallTime -> RFC 3339 incl. leap-day;
+unknown methods ignored; atomic write round-trip; HAR 1.2 required
+fields) + 1 REAL gateway-broadcast e2e (mock socket emits the three
+Network frames on the wire; collector collapses request+response
+into one entry, standalone failure entry, 201 status, 400 ms wait,
+credential/canary substrings absent from the whole document).
+Gates: fmt clean / clippy 0 / RUST workspace green (PG-backed) /
+pytest 110-0 / ruff / strict PASS / UI 18-0 + lint + typecheck +
+build.

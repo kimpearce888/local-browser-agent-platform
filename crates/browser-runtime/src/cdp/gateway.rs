@@ -798,4 +798,90 @@ mod tests {
         };
         assert!(url.contains("169.254.169.254"));
     }
+    #[tokio::test]
+    async fn har_collector_gathers_from_the_real_event_broadcast() {
+        // M6-05 (ADR-056): the collector consumes the SAME broadcast the
+        // other fan-outs use — real mock socket, real wire frames.
+        let (mock, gateway) = connected_gateway().await;
+        let system = gateway.system_sender();
+        let mut events = system.subscribe_events();
+
+        let mut har = crate::har::HarCollector::new();
+        let har_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+                    .await
+                    .expect("event arrives in time")
+                    .expect("broadcast ok");
+                har.observe(&event);
+            }
+            har
+        });
+
+        // Request with a credential header -> response -> an unrelated
+        // failure, exactly as the browser emits them.
+        mock.perform(MockAction::Emit(
+            json!({
+                "method": "Network.requestWillBeSent",
+                "sessionId": "S-1",
+                "params": {
+                    "requestId": "R-7",
+                    "timestamp": 10.0,
+                    "wallTime": 1_700_000_000.0,
+                    "request": {"url": "https://h.example/wire", "method": "POST",
+                                "headers": {"Authorization": "Bearer wire-secret", "X-Ok": "yes"}}
+                }
+            })
+            .to_string(),
+        ))
+        .await;
+        mock.perform(MockAction::Emit(
+            json!({
+                "method": "Network.responseReceived",
+                "sessionId": "S-1",
+                "params": {
+                    "requestId": "R-7",
+                    "timestamp": 10.4,
+                    "response": {"status": 201, "statusText": "Created",
+                                 "mimeType": "application/json",
+                                 "headers": {"Set-Cookie": "w=1"}}
+                }
+            })
+            .to_string(),
+        ))
+        .await;
+        mock.perform(MockAction::Emit(
+            json!({
+                "method": "Network.loadingFailed",
+                "sessionId": "S-1",
+                "params": {"requestId": "R-9", "errorText": "net::ERR_TIMED_OUT", "type": "Fetch"}
+            })
+            .to_string(),
+        ))
+        .await;
+
+        let har = har_task.await.expect("collector task");
+        // Three events, TWO entries: request+response collapse into the
+        // R-7 entry (keyed by requestId), the unmatched R-9 failure
+        // becomes a standalone failed entry.
+        assert_eq!(har.len(), 2, "request collapses, failure stands alone");
+        let doc = har.to_har_value();
+        assert_eq!(doc["log"]["version"], "1.2");
+        let entries = doc["log"]["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["request"]["url"], "https://h.example/wire");
+        assert_eq!(entries[0]["request"]["headers"][0]["value"], "[REDACTED]");
+        assert_eq!(entries[0]["response"]["status"], 201);
+        let time = entries[0]["time"].as_f64().expect("time");
+        assert!((time - 400.0).abs() < 0.001, "f64 timestamp diff: {time}");
+        assert_eq!(entries[1]["response"]["status"], 0);
+        assert_eq!(entries[1]["_error"], "net::ERR_TIMED_OUT");
+        let rendered = doc.to_string();
+        assert!(
+            !rendered.contains("wire-secret"),
+            "credential leaked over the wire path"
+        );
+        assert!(!rendered.contains("w=1"));
+        assert_eq!(mock.problems(), Vec::<String>::new());
+    }
 }
