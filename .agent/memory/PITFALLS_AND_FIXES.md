@@ -678,3 +678,19 @@
    surrounding 10 lines BEFORE compiling. (g) Python heredoc
    patches: triple-quoted strings inside '...' single-quoted
    literals break — use file-based patch scripts (scripts/*.py).
+
+31. **M5-05 pitfalls**: (a) the CI Web Control Plane job silently
+   missed `pnpm lint` for the whole v1.0 life — PSD §5 gate 3 is a
+   FOUR-line command; when a gate is a command LIST, diff the CI job
+   against the list verbatim, term by term. (b) throughput-floor
+   benches (m4_06_bench) flake under parallel builds: the approval
+   hot-path bench dips below its 50k ops/s floor while a
+   release-gate build compiles in the background — run benches on an
+   idle machine; a single FAILED bench is NOT a regression until
+   re-run idle. (c) backgrounded `cargo test` wrappers: a trailing
+   `grep -c PATTERN` with zero matches exits 1 and the harness
+   reports "failed" — append `|| true` to the reporter, and trust
+   the log's own exit marker. (d) a fresh sandbox needs cargo on
+   PATH for BOTH pytest packaging skips and release_gate.py:
+   export PATH="$HOME/.cargo/bin:$PATH" first (uv does not inherit
+   login-shell env).

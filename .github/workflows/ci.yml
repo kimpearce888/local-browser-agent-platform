@@ -148,11 +148,12 @@ jobs:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: ui/pnpm-lock.yaml
-      - name: Install, Typecheck, Test & Build
+      - name: Install, Lint, Typecheck, Test & Build
         if: steps.check.outputs.exists == 'true'
         working-directory: ui
         run: |
           pnpm install --frozen-lockfile
+          pnpm lint
           pnpm typecheck
           pnpm test
           pnpm build

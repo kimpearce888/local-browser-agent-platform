@@ -274,3 +274,57 @@ cargo fmt clean; clippy --workspace --all-targets -D warnings = 0;
 cargo test --workspace 495 passed / 0 failed (real PG URL exported —
 every PG-gated suite runs for real); pytest 110 passed; ruff clean;
 agent_status --strict PASS.
+
+## M5 ACCEPTANCE GATE (ADR-051, M5-05 — PSD §5 door-close for the series)
+
+The M5 series (M5-01..04) is closed the way M3 (M3-08) and M4 (M4-06)
+were closed. Each PSD §5 gate, re-run at this commit:
+
+### Gate 1 — Rust
+- `cargo fmt --all -- --check` -> clean (no output).
+- `cargo clippy --workspace --all-targets -- -D warnings` -> **0
+  errors**.
+- `cargo test --workspace` with `LBAP_TEST_PG_URL` exported (real PG
+  up via scripts/dev_pg.py) -> **all suites passed, 0 failed**
+  (494 tests incl. the ADR-050 SQLite 6/0, PG-parity 3/0 and api-wire
+  5/0 suites). Note: the two throughput-floor benches
+  (m4_06_bench) require an idle machine — the release-gate build was
+  still compiling in the background during one run and the
+  approval hot-path bench dipped below its 50k ops/s floor
+  (36,971); re-run on the idle machine after the gate build
+  finished, within spec.
+- `python3 packaging/release_gate.py` -> **ALL PASS** (v1.0.0
+  release surface regression: debug+release builds, dpkg-deb
+  verified install, smoke, iam init bootstrap, backup/wipe/restore,
+  SBOM == Cargo.lock, THIRD_PARTY_NOTICES drift check).
+
+### Gate 2 — Python host worker
+- `cd python && uv run --frozen pytest` -> **110 passed, 0 failed**
+  (the 6 cargo-dependent packaging tests RUN — toolchain on PATH).
+- `uv run --frozen ruff check .` -> All checks passed.
+
+### Gate 3 — UI (PSD §5's four-line command, verbatim)
+- `pnpm install --frozen-lockfile` -> Done.
+- `pnpm typecheck` -> clean (tsc --noEmit).
+- `pnpm lint` -> clean (eslint .) — **now ALSO enforced in CI** (the
+  Web Control Plane job previously ran typecheck/test/build without
+  the lint step; PSD §5 gate 3 requires all four).
+- `pnpm test` -> **3 files, 18 tests passed** (vitest run).
+- `pnpm build` -> built in 141ms (dist assets emitted).
+
+### Gate 4 — Zero-stub
+- `python3 scripts/agent_status.py --strict` -> **Status check
+  PASSED** (0 forbidden stubs).
+
+### Gate 5 — Evidence
+- This file (accumulated M5-01..04 sections + this gate section),
+  pushed to GitHub with the ADR-051 commit; milestone tags
+  `m3-verified` (M3-08 gate commit 81831ec), `m4-verified` (M4-06
+  v1.0.0 gate commit f339c05) and `m5-verified` (this close-out)
+  pushed alongside.
+
+### Milestone M5 — ACCEPTED
+All five PSD §5 gates green at this commit; the four debt payments
+(M5-01 ADR-047 auth layer, M5-02 ADR-048 netd, M5-03 ADR-049 dispatch
+supervisor, M5-04 ADR-050 IAM flows) stand verified; no recorded
+deferrals remain.
