@@ -31,7 +31,8 @@ fn open_pg() -> (MutexGuard<'static, ()>, PgStore) {
     pg.with_client(|c| {
         Box::pin(async move {
             c.batch_execute(
-                "TRUNCATE iam_audit_log, iam_usage_ledger, iam_budgets, iam_api_tokens,
+                "TRUNCATE iam_rate_limits, iam_password_resets, iam_email_verifications,
+                         iam_audit_log, iam_usage_ledger, iam_budgets, iam_api_tokens,
                          iam_memberships, iam_teams, iam_users;
                  ALTER SEQUENCE iam_audit_log_seq_seq RESTART WITH 1;",
             )

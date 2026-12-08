@@ -333,8 +333,175 @@ async fn disabled_user_token_refused() {
     );
 }
 
-/// Ensure the config type is exercised so the import isn't dead (the
-/// router path reads the same defaults).
+#[tokio::test]
+async fn adr050_reset_verify_change_over_wire() {
+    let s = spawn(true).await;
+    let dev = IamStore::get_user_by_email(&s.db, "dev@lbap.local")
+        .unwrap()
+        .expect("dev user");
+    let dev_id = dev.id;
+
+    // 1) Admin mints a reset token (iam:admin). The plaintext is
+    //    returned ONCE — the out-of-band contract (ADR-050 §1).
+    let res = s
+        .client
+        .post(format!(
+            "{}/api/v1/iam/users/{dev_id}/password-reset-token",
+            s.base
+        ))
+        .header("authorization", format!("Bearer {}", s.admin_token))
+        .json(&json!({"ttl_ms": 900_000}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED, "mint reset token");
+    let token = res.json::<serde_json::Value>().await.unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2) PUBLIC consumption: no credential, rotates the password.
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/password-reset", s.base))
+        .json(&json!({"token": token, "new_password": "brand-new-pw"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "public consume");
+    assert_eq!(
+        res.json::<serde_json::Value>().await.unwrap()["email"],
+        json!("dev@lbap.local")
+    );
+
+    // 3) Rotation is real: old password dead, new logs in (store side),
+    //    and the dev API token was REVOKED by the reset.
+    assert!(IamStore::login_password(&s.db, "dev@lbap.local", "pw").is_err());
+    assert!(IamStore::login_password(&s.db, "dev@lbap.local", "brand-new-pw").is_ok());
+    let res = s
+        .client
+        .get(format!("{}/api/v1/iam/me", s.base))
+        .header("authorization", format!("Bearer {}", s.read_token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "reset revokes tokens"
+    );
+
+    // 4) Replay: same token -> generic 400 (no validity oracle).
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/password-reset", s.base))
+        .json(&json!({"token": token, "new_password": "again-pw"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 5) Email verification: mint flips to pending; public consume
+    //    flips back (ADR-050 §2).
+    let res = s
+        .client
+        .post(format!(
+            "{}/api/v1/iam/users/{dev_id}/email-verification-token",
+            s.base
+        ))
+        .header("authorization", format!("Bearer {}", s.admin_token))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED, "mint verify token");
+    let vtok = res.json::<serde_json::Value>().await.unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dev2 = IamStore::get_user_by_email(&s.db, "dev@lbap.local")
+        .unwrap()
+        .unwrap();
+    assert!(!dev2.email_verified, "mint flips to pending");
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/email-verify", s.base))
+        .json(&json!({"token": vtok}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let dev3 = IamStore::get_user_by_email(&s.db, "dev@lbap.local")
+        .unwrap()
+        .unwrap();
+    assert!(dev3.email_verified, "consume flips back");
+
+    // 6) Self-service change WITH the old credential (api:write): the
+    //    admin changes their OWN password over the wire.
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/password", s.base))
+        .header("authorization", format!("Bearer {}", s.admin_token))
+        .json(&json!({"old_password": "pw", "new_password": "root-new-pw"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "self-service change");
+    assert!(IamStore::login_password(&s.db, "root@lbap.local", "root-new-pw").is_ok());
+    // Wrong old password -> 401.
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/password", s.base))
+        .header("authorization", format!("Bearer {}", s.admin_token))
+        .json(&json!({"old_password": "totally-wrong", "new_password": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn public_reset_route_rate_limits_to_429() {
+    let s = spawn(true).await;
+    // The GLOBAL password-reset bucket (20/window): 20 garbage
+    // attempts pass as 400 (generic token rejection), attempt 21 is a
+    // REAL 429 with retry guidance (ADR-050 §3).
+    for i in 0..20 {
+        let res = s
+            .client
+            .post(format!("{}/api/v1/iam/password-reset", s.base))
+            .json(&json!({"token": format!("lbap_rst_ghost{i:048}"), "new_password": "x"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "attempt {i}");
+    }
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/password-reset", s.base))
+        .json(&json!({"token": "lbap_rst_ghost21", "new_password": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "attempt 21 is 429"
+    );
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["retry_after_ms"], json!(60_000));
+
+    // The email-verify bucket is separate: still within its window.
+    let res = s
+        .client
+        .post(format!("{}/api/v1/iam/email-verify", s.base))
+        .json(&json!({"token": "lbap_vfy_ghost"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "separate bucket");
+}
+
 #[test]
 fn config_defaults_resolve() {
     let _ = ControlPlaneConfig::from_env();

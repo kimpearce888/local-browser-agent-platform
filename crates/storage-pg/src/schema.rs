@@ -161,4 +161,37 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
              monthly_limit DOUBLE PRECISION NOT NULL
          );",
     ),
+    (
+        5,
+        // DEBT-04 (ADR-050): the PostgreSQL twin of SQLite migration
+        // 13 — password reset + email verification + rate limiting.
+        // email_verified defaults to VERIFIED (admin vouches; no
+        // silent lockout), single-use tokens store only their
+        // SHA-256 hash, rate limits are fixed-window counters.
+        r#"
+        ALTER TABLE iam_users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE;
+
+        CREATE TABLE IF NOT EXISTS iam_password_resets (
+            token_hash TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES iam_users(id),
+            expires_at BIGINT NOT NULL,
+            used_at    BIGINT,
+            created_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_email_verifications (
+            token_hash TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES iam_users(id),
+            expires_at BIGINT NOT NULL,
+            used_at    BIGINT,
+            created_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_rate_limits (
+            bucket       TEXT PRIMARY KEY,
+            window_start BIGINT NOT NULL,
+            count        INTEGER NOT NULL
+        );
+        "#,
+    ),
 ];

@@ -658,3 +658,23 @@
    .to_string() only at string boundaries; Created<T> accessor is
    .record. (g) queue_run-style helpers returning LbapId vs String:
    pick ONE per test file and convert once.
+
+30. **M5-04 pitfalls**: (a) with_client_err's closure error type IS
+   the outer error (Result<T, E>) — an outer
+   .map_err(IamError::from) is a clippy useless-conversion; annotate
+   Ok::<T, IamError> (or bare tail exprs) instead. (b) &str params
+   cannot enter a 'static Box::pin(async move) closure — own them
+   (to_string()) before the closure. (c) PG INTEGER columns are int4:
+   try_get into i32 and widen (i64::from) at the boundary — the
+   parity test catches the mismatch as "cannot convert between Rust
+   i64 and Postgres int4". (d) iam TRUNCATE lists must put the
+   ADR-050 tables (rate_limits, password_resets, email_verifications)
+   BEFORE iam_users — FK references make user-only truncates fail
+   once rows exist. (e) clippy empty_line_after_doc_comments: a
+   doc-comment block followed by a BLANK line (then another item) is
+   banned — attach the next item's doc directly. (f) text-anchor
+   patching across fn boundaries can swallow a signature line (the
+   audit( doc incident) — after each anchor patch, re-grep the
+   surrounding 10 lines BEFORE compiling. (g) Python heredoc
+   patches: triple-quoted strings inside '...' single-quoted
+   literals break — use file-based patch scripts (scripts/*.py).

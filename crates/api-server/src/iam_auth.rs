@@ -26,7 +26,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::queries::ControlPlaneState;
-use storage::iam::{ApiTokenRow, IamStore, UserRow};
+use storage::iam::{
+    ApiTokenRow, IamError, IamStore, UserRow, EMAIL_VERIFY_LIMIT, PASSWORD_RESET_LIMIT,
+    PUBLIC_WINDOW_MS,
+};
 
 /// A request's resolved identity, inserted as a request extension for
 /// downstream handlers (e.g. `/api/v1/iam/me`).
@@ -36,9 +39,16 @@ pub struct AuthedRequest {
     pub user: UserRow,
 }
 
-/// Public routes: no credential, in either mode.
+/// Public routes: no credential, in either mode. ADR-050 adds the
+/// two token-consumption endpoints — the caller of a password reset
+/// is locked out by definition, and email verification happens before
+/// any credential exists for the address. Both are rate-limited and
+/// audited in their handlers.
 fn is_public(path: &str) -> bool {
-    path == "/healthz" || path == "/api/v1/meta"
+    path == "/healthz"
+        || path == "/api/v1/meta"
+        || path == "/api/v1/iam/password-reset"
+        || path == "/api/v1/iam/email-verify"
 }
 
 /// The management surface: ALWAYS enforced, admin-only — EXCEPT
@@ -59,6 +69,11 @@ fn is_admin_surface(path: &str) -> bool {
 pub fn required_scope(method: &Method, path: &str) -> Option<String> {
     if is_public(path) {
         return None;
+    }
+    // ADR-050: the self-service password change is the caller's OWN
+    // credential operation — api:write, not iam:admin.
+    if path == "/api/v1/iam/password" {
+        return Some("api:write".to_string());
     }
     if is_admin_surface(path) {
         return Some("iam:admin".to_string());
@@ -371,6 +386,279 @@ pub async fn me(
     }
 }
 
+/// POST /api/v1/iam/users/{id}/password-reset-token (admin, ADR-050
+/// §1): mint a single-use reset token. The plaintext is returned ONCE
+/// and delivered out-of-band (the enrollment-token contract — no
+/// email infrastructure exists or is claimed).
+pub async fn mint_password_reset_token(
+    State(state): State<Arc<ControlPlaneState>>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+    req: axum::extract::Request,
+) -> Response {
+    let ttl = match axum::Json::<serde_json::Value>::from_request(req, &()).await {
+        Ok(axum::Json(v)) => v.get("ttl_ms").and_then(|x| x.as_i64()).unwrap_or(900_000),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if ttl <= 0 || ttl > 3_600_000 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ttl_ms must be in (0, 3600000]"})),
+        )
+            .into_response();
+    }
+    let _ = IamStore::audit(
+        &state.db,
+        None,
+        None,
+        "iam.password_reset.minted",
+        &format!("user:{user_id}"),
+        &json!({"ttl_ms": ttl}).to_string(),
+    );
+    // NOTE: the middleware's iam.authorize audit already recorded the
+    // ACTOR for this admin call; the minted marker above is the
+    // resource-side trail. The mint itself:
+    match IamStore::mint_password_reset(&state.db, &user_id, ttl) {
+        Ok(token) => (StatusCode::CREATED, Json(json!({"token": token}))).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// POST /api/v1/iam/password-reset (PUBLIC + rate-limited, ADR-050
+/// §1): consume a single-use reset token, rotate the password, and
+/// revoke every API token the user owns. Unknown/used/expired tokens
+/// all answer the same generic 400 — no validity oracle.
+pub async fn password_reset(
+    State(state): State<Arc<ControlPlaneState>>,
+    req: axum::extract::Request,
+) -> Response {
+    let body: serde_json::Value =
+        match axum::Json::<serde_json::Value>::from_request(req, &()).await {
+            Ok(axum::Json(v)) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        };
+    let Some(token) = body.get("token").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "token required"})),
+        )
+            .into_response();
+    };
+    let Some(new_password) = body.get("new_password").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "new_password required"})),
+        )
+            .into_response();
+    };
+    if let Err(e) = IamStore::rate_limit(
+        &state.db,
+        "password-reset",
+        PASSWORD_RESET_LIMIT,
+        PUBLIC_WINDOW_MS,
+    ) {
+        return error_response(&e);
+    }
+    match IamStore::consume_password_reset(&state.db, token, new_password) {
+        Ok(email) => {
+            let _ = IamStore::audit(
+                &state.db,
+                None,
+                None,
+                "iam.password_reset.consumed",
+                &format!("user:{email}"),
+                &json!({"via": "public-route"}).to_string(),
+            );
+            (StatusCode::OK, Json(json!({"email": email}))).into_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+/// POST /api/v1/iam/password (authenticated, api:write, ADR-050 §1):
+/// self-service change WITH the old credential in hand.
+pub async fn change_password(
+    State(state): State<Arc<ControlPlaneState>>,
+    req: axum::extract::Request,
+) -> Response {
+    let Some(authed) = req.extensions().get::<AuthedRequest>().cloned() else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "no identity"})),
+        )
+            .into_response();
+    };
+    let body: serde_json::Value =
+        match axum::Json::<serde_json::Value>::from_request(req, &()).await {
+            Ok(axum::Json(v)) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        };
+    let Some(old_password) = body.get("old_password").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "old_password required"})),
+        )
+            .into_response();
+    };
+    let Some(new_password) = body.get("new_password").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "new_password required"})),
+        )
+            .into_response();
+    };
+    match IamStore::change_password(&state.db, &authed.user.id, old_password, new_password) {
+        Ok(()) => {
+            let _ = IamStore::audit(
+                &state.db,
+                Some(&authed.user.id),
+                Some(&authed.token.id),
+                "iam.password.changed",
+                &format!("user:{}", authed.user.id),
+                "{}",
+            );
+            (StatusCode::OK, Json(json!({"changed": true}))).into_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+/// POST /api/v1/iam/users/{id}/email-verification-token (admin,
+/// ADR-050 §2): flip the user to PENDING (email_verified = false) and
+/// mint the single-use verification token.
+pub async fn mint_email_verification_token(
+    State(state): State<Arc<ControlPlaneState>>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+    req: axum::extract::Request,
+) -> Response {
+    let ttl = match axum::Json::<serde_json::Value>::from_request(req, &()).await {
+        Ok(axum::Json(v)) => v
+            .get("ttl_ms")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(3_600_000),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if ttl <= 0 || ttl > 86_400_000 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ttl_ms must be in (0, 86400000]"})),
+        )
+            .into_response();
+    }
+    match IamStore::mint_email_verification(&state.db, &user_id, ttl) {
+        Ok(token) => {
+            let _ = IamStore::audit(
+                &state.db,
+                None,
+                None,
+                "iam.email_verification.minted",
+                &format!("user:{user_id}"),
+                &json!({"ttl_ms": ttl}).to_string(),
+            );
+            (StatusCode::CREATED, Json(json!({"token": token}))).into_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+/// POST /api/v1/iam/email-verify (PUBLIC + rate-limited, ADR-050 §2):
+/// consume the verification token; email_verified flips to true.
+pub async fn email_verify(
+    State(state): State<Arc<ControlPlaneState>>,
+    req: axum::extract::Request,
+) -> Response {
+    let body: serde_json::Value =
+        match axum::Json::<serde_json::Value>::from_request(req, &()).await {
+            Ok(axum::Json(v)) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        };
+    let Some(token) = body.get("token").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "token required"})),
+        )
+            .into_response();
+    };
+    if let Err(e) = IamStore::rate_limit(
+        &state.db,
+        "email-verify",
+        EMAIL_VERIFY_LIMIT,
+        PUBLIC_WINDOW_MS,
+    ) {
+        return error_response(&e);
+    }
+    match IamStore::consume_email_verification(&state.db, token) {
+        Ok(email) => {
+            let _ = IamStore::audit(
+                &state.db,
+                None,
+                None,
+                "iam.email_verification.consumed",
+                &format!("user:{email}"),
+                &json!({"via": "public-route"}).to_string(),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({"email": email, "verified": true})),
+            )
+                .into_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+/// Honest status mapping (ADR-050 §4): rate limited -> 429; rejected
+/// tokens -> 400 generic; unknown user -> 404; auth failures -> 401;
+/// the rest -> 500.
+fn error_response(e: &IamError) -> Response {
+    let (status, body): (StatusCode, serde_json::Value) = match e {
+        IamError::RateLimited(_) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"error": "rate limit exceeded", "retry_after_ms": PUBLIC_WINDOW_MS}),
+        ),
+        IamError::TokenRejected(_) => (StatusCode::BAD_REQUEST, json!({"error": "token rejected"})),
+        IamError::UnknownUser(_) => (StatusCode::NOT_FOUND, json!({"error": "unknown user"})),
+        IamError::AuthFailed(_) => (
+            StatusCode::UNAUTHORIZED,
+            json!({"error": "authentication failed"}),
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "internal error"}),
+        ),
+    };
+    (status, Json(body)).into_response()
+}
+
 /// GET /api/v1/iam/audit/verify — chain integrity over HTTP (admin).
 pub async fn audit_verify(State(state): State<Arc<ControlPlaneState>>) -> Response {
     match IamStore::verify_audit_chain(&state.db) {
@@ -388,6 +676,23 @@ pub async fn audit_verify(State(state): State<Arc<ControlPlaneState>>) -> Respon
 pub fn management_router() -> axum::Router<Arc<ControlPlaneState>> {
     axum::Router::new()
         .route("/api/v1/iam/users", axum::routing::post(create_user))
+        .route(
+            "/api/v1/iam/users/{id}/password-reset-token",
+            axum::routing::post(mint_password_reset_token),
+        )
+        .route(
+            "/api/v1/iam/password-reset",
+            axum::routing::post(password_reset),
+        )
+        .route("/api/v1/iam/password", axum::routing::post(change_password))
+        .route(
+            "/api/v1/iam/users/{id}/email-verification-token",
+            axum::routing::post(mint_email_verification_token),
+        )
+        .route(
+            "/api/v1/iam/email-verify",
+            axum::routing::post(email_verify),
+        )
         .route("/api/v1/iam/tokens", axum::routing::post(mint_token))
         .route("/api/v1/iam/me", axum::routing::get(me))
         .route("/api/v1/iam/audit/verify", axum::routing::get(audit_verify))

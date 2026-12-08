@@ -436,6 +436,42 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         );
         "#,
     ),
+    (
+        13,
+        // DEBT-04 (ADR-050): password reset + email verification +
+        // rate limiting. `email_verified` defaults to VERIFIED —
+        // today's behavior is exactly "the admin vouches for the
+        // address", so no existing row may be silently locked out;
+        // mint_email_verification is the explicit act of flipping a
+        // user to pending. Reset/verification tokens store only their
+        // SHA-256 hash (single-use, TTL). Rate limits are fixed-window
+        // counters (no background sweeps; windows expire lazily).
+        r#"
+        ALTER TABLE iam_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS iam_password_resets (
+            token_hash TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES iam_users(id),
+            expires_at BIGINT NOT NULL,
+            used_at    BIGINT,
+            created_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_email_verifications (
+            token_hash TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES iam_users(id),
+            expires_at BIGINT NOT NULL,
+            used_at    BIGINT,
+            created_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iam_rate_limits (
+            bucket       TEXT PRIMARY KEY,
+            window_start BIGINT NOT NULL,
+            count        INTEGER NOT NULL
+        );
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

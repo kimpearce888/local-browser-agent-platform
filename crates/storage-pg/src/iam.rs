@@ -13,7 +13,8 @@ use sha2::{Digest, Sha256};
 use std::error::Error as StdError;
 use storage::iam::{
     ApiTokenRow, AuditRow, IamSnapshot, MembershipRow, RestoreReport, TeamRow, UserRow,
-    GENESIS_HASH, ROLE_ADMIN, ROLE_MEMBER, ROLE_OWNER, ROLE_VIEWER, USER_ACTIVE,
+    GENESIS_HASH, LOGIN_LIMIT, LOGIN_WINDOW_MS, ROLE_ADMIN, ROLE_MEMBER, ROLE_OWNER, ROLE_VIEWER,
+    USER_ACTIVE,
 };
 
 pub use storage::iam::{
@@ -128,8 +129,8 @@ impl IamStore {
             Box::pin(async move {
                 c.execute(
                     "INSERT INTO iam_users
-                         (id, email, display_name, password_hash, platform_admin, status, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                         (id, email, display_name, password_hash, platform_admin, status, email_verified, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)",
                     &[&id_c, &email_c, &dn_c, &ph_c, &platform_admin, &USER_ACTIVE, &now],
                 )
                 .await
@@ -148,6 +149,7 @@ impl IamStore {
             password_hash,
             platform_admin,
             status: USER_ACTIVE.into(),
+            email_verified: true,
             created_at: now,
         })
     }
@@ -158,7 +160,7 @@ impl IamStore {
         key: String,
     ) -> Result<Option<UserRow>, IamError> {
         let sql = format!(
-            "SELECT id, email, display_name, password_hash, platform_admin, status, created_at
+            "SELECT id, email, display_name, password_hash, platform_admin, status, email_verified, created_at
              FROM iam_users WHERE {where_clause}"
         );
         db.with_client_err(move |c| {
@@ -173,7 +175,8 @@ impl IamStore {
                         password_hash: r.try_get(3).map_err(pg_iam_err)?,
                         platform_admin: r.try_get(4).map_err(pg_iam_err)?,
                         status: r.try_get(5).map_err(pg_iam_err)?,
-                        created_at: r.try_get(6).map_err(pg_iam_err)?,
+                        email_verified: r.try_get(6).map_err(pg_iam_err)?,
+                        created_at: r.try_get(7).map_err(pg_iam_err)?,
                     }),
                 };
                 Ok::<Option<UserRow>, IamError>(user)
@@ -190,6 +193,9 @@ impl IamStore {
     }
 
     pub fn login_password(db: &PgStore, email: &str, password: &str) -> Result<UserRow, IamError> {
+        // ADR-050: every attempt counts against a fixed window per
+        // address (same defaults as the SQLite side).
+        Self::rate_limit(db, &format!("login:{email}"), LOGIN_LIMIT, LOGIN_WINDOW_MS)?;
         let user = Self::get_user_by_email(db, email)?
             .ok_or_else(|| IamError::AuthFailed("bad credentials".into()))?;
         if user.status != USER_ACTIVE {
@@ -732,7 +738,7 @@ impl IamStore {
             Box::pin(async move {
                 let rows = c
                     .query(
-                        "SELECT id, email, display_name, password_hash, platform_admin, status, created_at
+                        "SELECT id, email, display_name, password_hash, platform_admin, status, email_verified, created_at
                          FROM iam_users ORDER BY created_at",
                         &[],
                     )
@@ -747,7 +753,8 @@ impl IamStore {
                         password_hash: r.try_get(3).map_err(pg_iam_err)?,
                         platform_admin: r.try_get(4).map_err(pg_iam_err)?,
                         status: r.try_get(5).map_err(pg_iam_err)?,
-                        created_at: r.try_get(6).map_err(pg_iam_err)?,
+                        email_verified: r.try_get(6).map_err(pg_iam_err)?,
+                        created_at: r.try_get(7).map_err(pg_iam_err)?,
                     });
                 }
                 Ok::<Vec<UserRow>, IamError>(out)
@@ -949,6 +956,359 @@ impl IamStore {
             tokens: snapshot.tokens.len(),
             audit_rows: snapshot.audit.len(),
             audit_chain_head: last.hash,
+        })
+    }
+
+    // ---------- ADR-050 (DEBT-04): password reset, email verification, rate limiting ----------
+
+    /// 192-bit random flow token (`lbap_rst_` / `lbap_vfy_` + 48 hex);
+    /// only the SHA-256 hash is stored.
+    fn generate_flow_token(prefix: &str) -> String {
+        use std::fmt::Write as _;
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes).expect("system RNG");
+        let mut s = String::with_capacity(prefix.len() + 48);
+        s.push_str(prefix);
+        for b in bytes {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    }
+
+    /// Fixed-window rate limiter (ADR-050 §3): the call is the
+    /// increment; windows expire lazily on next touch.
+    pub fn rate_limit(
+        db: &PgStore,
+        bucket: &str,
+        limit: i64,
+        window_ms: i64,
+    ) -> Result<(), IamError> {
+        if limit <= 0 || window_ms <= 0 {
+            return Err(IamError::Db("limit and window must be positive".into()));
+        }
+        let now = now_ms();
+        let bucket = bucket.to_string();
+        let bq = bucket.clone();
+        let row: Option<(i64, i64)> = db.with_client_err(move |c| {
+            Box::pin(async move {
+                let r = c
+                    .query_opt(
+                        "SELECT window_start, count FROM iam_rate_limits WHERE bucket = $1",
+                        &[&bq],
+                    )
+                    .await
+                    .map_err(pg_iam_err)?;
+                match r {
+                    // count is INTEGER (int4) in the PG schema —
+                    // widen to i64 at the boundary.
+                    None => Ok::<Option<_>, IamError>(None),
+                    Some(r) => Ok(Some((
+                        r.try_get(0).map_err(pg_iam_err)?,
+                        i64::from(r.try_get::<_, i32>(1).map_err(pg_iam_err)?),
+                    ))),
+                }
+            })
+        })?;
+        match row {
+            Some((start, count)) if start + window_ms > now => {
+                if count + 1 > limit {
+                    return Err(IamError::RateLimited(bucket));
+                }
+                let b = bucket;
+                db.with_client_err(move |c| {
+                    Box::pin(async move {
+                        c.execute(
+                            "UPDATE iam_rate_limits SET count = count + 1 WHERE bucket = $1",
+                            &[&b],
+                        )
+                        .await
+                        .map_err(pg_iam_err)?;
+                        Ok::<(), IamError>(())
+                    })
+                })?;
+            }
+            Some(_) => {
+                let b = bucket;
+                db.with_client_err(move |c| {
+                    Box::pin(async move {
+                        c.execute(
+                            "UPDATE iam_rate_limits SET window_start = $1, count = 1 WHERE bucket = $2",
+                            &[&now, &b],
+                        )
+                        .await
+                        .map_err(pg_iam_err)?;
+                        Ok::<(), IamError>(())
+                    })
+                })
+                ?;
+            }
+            None => {
+                let b = bucket;
+                db.with_client_err(move |c| {
+                    Box::pin(async move {
+                        c.execute(
+                            "INSERT INTO iam_rate_limits (bucket, window_start, count) VALUES ($1, $2, 1)",
+                            &[&b, &now],
+                        )
+                        .await
+                        .map_err(pg_iam_err)?;
+                        Ok::<(), IamError>(())
+                    })
+                })
+                ?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Mint a single-use password-reset token (out-of-band delivery —
+    /// the enrollment-token contract; no email infrastructure).
+    pub fn mint_password_reset(
+        db: &PgStore,
+        user_id: &str,
+        ttl_ms: i64,
+    ) -> Result<String, IamError> {
+        let user = Self::get_user(db, user_id)?
+            .ok_or_else(|| IamError::UnknownUser(user_id.to_string()))?;
+        let token = Self::generate_flow_token("lbap_rst_");
+        let hash = token_hash(&token);
+        let now = now_ms();
+        let uid = user.id;
+        let expires = now + ttl_ms;
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.execute(
+                    "INSERT INTO iam_password_resets (token_hash, user_id, expires_at, used_at, created_at)
+                     VALUES ($1, $2, $3, NULL, $4)",
+                    &[&hash, &uid, &expires, &now],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                Ok::<(), IamError>(())
+            })
+        })
+        ?;
+        Ok(token)
+    }
+
+    /// Consume a reset token (PUBLIC, rate-limited): single-use +
+    /// unexpired -> rewrite the Argon2id hash and revoke ALL the
+    /// user's API tokens (credential rotation). Generic rejection for
+    /// unknown/used/expired — no validity oracle. Returns the email.
+    pub fn consume_password_reset(
+        db: &PgStore,
+        token: &str,
+        new_password: &str,
+    ) -> Result<String, IamError> {
+        let hash = token_hash(token);
+        let now = now_ms();
+        let new_hash = hash_password(new_password)?;
+        let hq = hash.clone();
+        let row: Option<(String, i64, Option<i64>)> = db.with_client_err(move |c| {
+            Box::pin(async move {
+                let r = c
+                    .query_opt(
+                        "SELECT user_id, expires_at, used_at FROM iam_password_resets
+                             WHERE token_hash = $1",
+                        &[&hq],
+                    )
+                    .await
+                    .map_err(pg_iam_err)?;
+                match r {
+                    None => Ok::<Option<_>, IamError>(None),
+                    Some(r) => Ok(Some((
+                        r.try_get(0).map_err(pg_iam_err)?,
+                        r.try_get(1).map_err(pg_iam_err)?,
+                        r.try_get(2).map_err(pg_iam_err)?,
+                    ))),
+                }
+            })
+        })?;
+        let Some((user_id, expires_at, used_at)) = row else {
+            return Err(IamError::TokenRejected("reset token unknown".into()));
+        };
+        if used_at.is_some() || expires_at <= now {
+            return Err(IamError::TokenRejected(
+                "reset token used or expired".into(),
+            ));
+        }
+        let uid = user_id;
+        let (h, nh) = (hash, new_hash);
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.execute(
+                    "UPDATE iam_password_resets SET used_at = $1 WHERE token_hash = $2",
+                    &[&now, &h],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                c.execute(
+                    "UPDATE iam_users SET password_hash = $1 WHERE id = $2",
+                    &[&nh, &uid],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                // Rotate credentials (ADR-050 §1).
+                c.execute(
+                    "UPDATE iam_api_tokens SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL",
+                    &[&now, &uid],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                Ok::<(), IamError>(())
+            })
+        })
+        ?;
+        Self::email_of(db, "iam_password_resets", &token_hash(token))
+    }
+
+    /// Self-service change WITH the old credential — no token needed.
+    pub fn change_password(
+        db: &PgStore,
+        user_id: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<(), IamError> {
+        let user = Self::get_user(db, user_id)?
+            .ok_or_else(|| IamError::UnknownUser(user_id.to_string()))?;
+        let Some(h) = &user.password_hash else {
+            return Err(IamError::AuthFailed(
+                "user has no password (OIDC-only account)".into(),
+            ));
+        };
+        if !verify_password(old_password, h) {
+            return Err(IamError::AuthFailed("bad credentials".into()));
+        }
+        let new_hash = hash_password(new_password)?;
+        let uid = user.id;
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.execute(
+                    "UPDATE iam_users SET password_hash = $1 WHERE id = $2",
+                    &[&new_hash, &uid],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                Ok::<(), IamError>(())
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Mint a single-use verification token: the explicit act of
+    /// flipping the user to PENDING (email_verified = false).
+    pub fn mint_email_verification(
+        db: &PgStore,
+        user_id: &str,
+        ttl_ms: i64,
+    ) -> Result<String, IamError> {
+        let user = Self::get_user(db, user_id)?
+            .ok_or_else(|| IamError::UnknownUser(user_id.to_string()))?;
+        let token = Self::generate_flow_token("lbap_vfy_");
+        let hash = token_hash(&token);
+        let now = now_ms();
+        let uid = user.id;
+        let expires = now + ttl_ms;
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.execute(
+                    "UPDATE iam_users SET email_verified = FALSE WHERE id = $1",
+                    &[&uid],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                c.execute(
+                    "INSERT INTO iam_email_verifications (token_hash, user_id, expires_at, used_at, created_at)
+                     VALUES ($1, $2, $3, NULL, $4)",
+                    &[&hash, &uid, &expires, &now],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                Ok::<(), IamError>(())
+            })
+        })
+        ?;
+        Ok(token)
+    }
+
+    /// Consume a verification token (PUBLIC, rate-limited): single-use
+    /// + unexpired -> email_verified = true. Returns the email.
+    pub fn consume_email_verification(db: &PgStore, token: &str) -> Result<String, IamError> {
+        let hash = token_hash(token);
+        let now = now_ms();
+        let hq = hash.clone();
+        let row: Option<(String, i64, Option<i64>)> = db.with_client_err(move |c| {
+            Box::pin(async move {
+                let r = c
+                    .query_opt(
+                        "SELECT user_id, expires_at, used_at FROM iam_email_verifications
+                             WHERE token_hash = $1",
+                        &[&hq],
+                    )
+                    .await
+                    .map_err(pg_iam_err)?;
+                match r {
+                    None => Ok::<Option<_>, IamError>(None),
+                    Some(r) => Ok(Some((
+                        r.try_get(0).map_err(pg_iam_err)?,
+                        r.try_get(1).map_err(pg_iam_err)?,
+                        r.try_get(2).map_err(pg_iam_err)?,
+                    ))),
+                }
+            })
+        })?;
+        let Some((user_id, expires_at, used_at)) = row else {
+            return Err(IamError::TokenRejected("verification token unknown".into()));
+        };
+        if used_at.is_some() || expires_at <= now {
+            return Err(IamError::TokenRejected(
+                "verification token used or expired".into(),
+            ));
+        }
+        let (uid, h) = (user_id, hash);
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                c.execute(
+                    "UPDATE iam_email_verifications SET used_at = $1 WHERE token_hash = $2",
+                    &[&now, &h],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                c.execute(
+                    "UPDATE iam_users SET email_verified = TRUE WHERE id = $1",
+                    &[&uid],
+                )
+                .await
+                .map_err(pg_iam_err)?;
+                Ok::<(), IamError>(())
+            })
+        })?;
+        Self::email_of(db, "iam_email_verifications", &token_hash(token))
+    }
+
+    /// The email behind a consumed token (table + hash lookup).
+    fn email_of(db: &PgStore, table: &'static str, hash: &str) -> Result<String, IamError> {
+        // Table names come only from the two fixed call sites above —
+        // never user input — so the identifier interpolation is safe
+        // (same reasoning as the SQLite set_column allowlist). The
+        // hash is owned before entering the 'static closure.
+        let hash = hash.to_string();
+        let sql = format!("SELECT user_id FROM {table} WHERE token_hash = $1");
+        let user_id: String = db.with_client_err(move |c| {
+            Box::pin(async move {
+                let r = c.query_one(&sql, &[&hash]).await.map_err(pg_iam_err)?;
+                r.try_get(0).map_err(pg_iam_err)
+            })
+        })?;
+        let uid = user_id;
+        db.with_client_err(move |c| {
+            Box::pin(async move {
+                let r = c
+                    .query_one("SELECT email FROM iam_users WHERE id = $1", &[&uid])
+                    .await
+                    .map_err(pg_iam_err)?;
+                r.try_get(0).map_err(pg_iam_err)
+            })
         })
     }
 }

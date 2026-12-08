@@ -22,6 +22,15 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use sha2::{Digest, Sha256};
 
 pub const USER_ACTIVE: &str = "active";
+
+/// ADR-050: login rate limit defaults — 10 attempts per address per
+/// minute (every attempt counts; bounds Argon2id work per email).
+pub const LOGIN_LIMIT: i64 = 10;
+pub const LOGIN_WINDOW_MS: i64 = 60_000;
+/// Global buckets for the public consumption routes.
+pub const PASSWORD_RESET_LIMIT: i64 = 20;
+pub const EMAIL_VERIFY_LIMIT: i64 = 20;
+pub const PUBLIC_WINDOW_MS: i64 = 60_000;
 pub const USER_DISABLED: &str = "disabled";
 
 pub const ROLE_OWNER: &str = "owner";
@@ -158,6 +167,11 @@ pub struct UserRow {
     pub password_hash: Option<String>,
     pub platform_admin: bool,
     pub status: String,
+    /// ADR-050: admin-created users (and every pre-existing row via
+    /// the migration default) are VERIFIED — the admin vouches for the
+    /// address; `mint_email_verification` is the explicit act of
+    /// flipping a user to pending.
+    pub email_verified: bool,
     pub created_at: i64,
 }
 
@@ -232,6 +246,8 @@ pub enum IamError {
     ChainBroken(i64, String),
     #[error("budget exceeded for team {0}")]
     BudgetExceeded(String),
+    #[error("rate limit exceeded for {0}")]
+    RateLimited(String),
     #[error("database: {0}")]
     Db(String),
 }
@@ -351,8 +367,8 @@ impl IamStore {
         db.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO iam_users
-                     (id, email, display_name, password_hash, platform_admin, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (id, email, display_name, password_hash, platform_admin, status, email_verified, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
                 rusqlite::params![
                     id,
                     email,
@@ -379,6 +395,7 @@ impl IamStore {
             password_hash,
             platform_admin,
             status: USER_ACTIVE.into(),
+            email_verified: true,
             created_at: now,
         })
     }
@@ -386,7 +403,7 @@ impl IamStore {
     pub fn get_user_by_email(db: &Db, email: &str) -> Result<Option<UserRow>, IamError> {
         db.with_conn(|conn| {
             user_from_query(conn.query_row(
-                "SELECT id, email, display_name, password_hash, platform_admin, status, created_at
+                "SELECT id, email, display_name, password_hash, platform_admin, status, email_verified, created_at
                  FROM iam_users WHERE email = ?1",
                 [email],
                 iam_user_mapper,
@@ -398,7 +415,7 @@ impl IamStore {
     pub fn get_user(db: &Db, id: &str) -> Result<Option<UserRow>, IamError> {
         db.with_conn(|conn| {
             user_from_query(conn.query_row(
-                "SELECT id, email, display_name, password_hash, platform_admin, status, created_at
+                "SELECT id, email, display_name, password_hash, platform_admin, status, email_verified, created_at
                  FROM iam_users WHERE id = ?1",
                 [id],
                 iam_user_mapper,
@@ -411,6 +428,10 @@ impl IamStore {
     /// shapes collapse to the same generic error (no user
     /// enumeration oracle).
     pub fn login_password(db: &Db, email: &str, password: &str) -> Result<UserRow, IamError> {
+        // ADR-050: every attempt (success or failure) counts against a
+        // fixed window per address — the point is bounding Argon2id
+        // work per email, not merely punishing failures.
+        Self::rate_limit(db, &format!("login:{email}"), LOGIN_LIMIT, LOGIN_WINDOW_MS)?;
         let user = Self::get_user_by_email(db, email)?
             .ok_or_else(|| IamError::AuthFailed("bad credentials".into()))?;
         if user.status != USER_ACTIVE {
@@ -711,6 +732,302 @@ impl IamStore {
     /// Append one audit row; the chain links prev_hash -> hash. Runs
     /// INSIDE one connection so concurrent writers serialize on the
     /// database lock (sqlite) / the client mutex (pg).
+    /// 192-bit random reset/verification token: `lbap_rst_` or
+    /// `lbap_vfy_` + 48 lowercase hex. Only the SHA-256 hash is stored
+    /// (same discipline as API tokens).
+    fn generate_flow_token(prefix: &str) -> String {
+        use std::fmt::Write as _;
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes).expect("system RNG");
+        let mut s = String::with_capacity(prefix.len() + 48);
+        s.push_str(prefix);
+        for b in bytes {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    }
+
+    /// Fixed-window rate limiter (ADR-050 §3): the call itself is the
+    /// increment; when the current window's count would exceed
+    /// `limit`, reject with `RateLimited`. Windows expire lazily on
+    /// next touch — no background sweeps. The burst-boundary weakness
+    /// (2x limit across a window edge) is recorded and accepted.
+    pub fn rate_limit(db: &Db, bucket: &str, limit: i64, window_ms: i64) -> Result<(), IamError> {
+        if limit <= 0 || window_ms <= 0 {
+            return Err(IamError::Db("limit and window must be positive".into()));
+        }
+        let now = now_ms();
+        let bucket = bucket.to_string();
+        // Query (pure SQL), decide (domain), write (pure SQL) — the
+        // established authorize() pattern; the store's single Mutex
+        // serializes interleaved callers.
+        let row: Option<(i64, i64)> = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT window_start, count FROM iam_rate_limits WHERE bucket = ?1",
+                    [&bucket],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    e => Err(e.into()),
+                })
+            })
+            .map_err(IamError::from)?;
+        match row {
+            Some((start, count)) if start + window_ms > now => {
+                if count + 1 > limit {
+                    return Err(IamError::RateLimited(bucket));
+                }
+                db.with_conn(|conn| {
+                    Ok(conn.execute(
+                        "UPDATE iam_rate_limits SET count = count + 1 WHERE bucket = ?1",
+                        [&bucket],
+                    )?)
+                })
+                .map_err(IamError::from)?;
+            }
+            Some(_) => {
+                // Stale window: start a fresh one at this count.
+                db.with_conn(|conn| {
+                    Ok(conn.execute(
+                        "UPDATE iam_rate_limits SET window_start = ?1, count = 1 WHERE bucket = ?2",
+                        rusqlite::params![now, bucket],
+                    )?)
+                })
+                .map_err(IamError::from)?;
+            }
+            None => {
+                db.with_conn(|conn| {
+                    Ok(conn.execute(
+                        "INSERT INTO iam_rate_limits (bucket, window_start, count) VALUES (?1, ?2, 1)",
+                        rusqlite::params![bucket, now],
+                    )?)
+                })
+                .map_err(IamError::from)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Mint a single-use password-reset token for `user_id` (ADR-050
+    /// §1): the raw token is returned ONCE and delivered out-of-band
+    /// (the enrollment-token contract — no email infrastructure).
+    pub fn mint_password_reset(db: &Db, user_id: &str, ttl_ms: i64) -> Result<String, IamError> {
+        let user = Self::get_user(db, user_id)?
+            .ok_or_else(|| IamError::UnknownUser(user_id.to_string()))?;
+        let token = Self::generate_flow_token("lbap_rst_");
+        let hash = token_hash(&token);
+        let now = now_ms();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO iam_password_resets (token_hash, user_id, expires_at, used_at, created_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                rusqlite::params![hash, user.id, now + ttl_ms, now],
+            )?;
+            Ok(())
+        })
+        .map_err(IamError::from)?;
+        Ok(token)
+    }
+
+    /// Consume a password-reset token (PUBLIC path — the caller is
+    /// locked out by definition): single-use + unexpired → rewrite the
+    /// Argon2id hash and REVOKE every API token the user owns
+    /// (credential rotation). Unknown/expired/used all answer the same
+    /// generic rejection — no token-validity oracle. Returns the email.
+    pub fn consume_password_reset(
+        db: &Db,
+        token: &str,
+        new_password: &str,
+    ) -> Result<String, IamError> {
+        let hash = token_hash(token);
+        let now = now_ms();
+        let new_hash = hash_password(new_password)?;
+        // Lookup (pure SQL), validate (domain), apply (pure SQL).
+        let row: Option<(String, i64, Option<i64>)> = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT user_id, expires_at, used_at FROM iam_password_resets
+                     WHERE token_hash = ?1",
+                    [&hash],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    e => Err(e.into()),
+                })
+            })
+            .map_err(IamError::from)?;
+        let Some((user_id, expires_at, used_at)) = row else {
+            return Err(IamError::TokenRejected("reset token unknown".into()));
+        };
+        if used_at.is_some() || expires_at <= now {
+            return Err(IamError::TokenRejected(
+                "reset token used or expired".into(),
+            ));
+        }
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE iam_password_resets SET used_at = ?1 WHERE token_hash = ?2",
+                rusqlite::params![now, hash],
+            )?;
+            conn.execute(
+                "UPDATE iam_users SET password_hash = ?1 WHERE id = ?2",
+                rusqlite::params![new_hash, user_id],
+            )?;
+            // Rotate credentials: a reset that leaves old tokens valid
+            // is half a reset (ADR-050 §1).
+            conn.execute(
+                "UPDATE iam_api_tokens SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
+                rusqlite::params![now, user_id],
+            )?;
+            Ok(())
+        })
+        .map_err(IamError::from)?;
+        Self::email_of_reset(db, &hash)
+    }
+
+    fn email_of_reset(db: &Db, hash: &str) -> Result<String, IamError> {
+        db.with_conn(|conn| {
+            let user_id: String = conn.query_row(
+                "SELECT user_id FROM iam_password_resets WHERE token_hash = ?1",
+                [hash],
+                |r| r.get(0),
+            )?;
+            let email: String = conn.query_row(
+                "SELECT email FROM iam_users WHERE id = ?1",
+                [&user_id],
+                |r| r.get(0),
+            )?;
+            Ok(email)
+        })
+        .map_err(IamError::from)
+    }
+
+    /// Self-service password change WITH the old credential in hand —
+    /// no token delivery needed. Old password must verify.
+    pub fn change_password(
+        db: &Db,
+        user_id: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<(), IamError> {
+        let user = Self::get_user(db, user_id)?
+            .ok_or_else(|| IamError::UnknownUser(user_id.to_string()))?;
+        let Some(h) = &user.password_hash else {
+            return Err(IamError::AuthFailed(
+                "user has no password (OIDC-only account)".into(),
+            ));
+        };
+        if !verify_password(old_password, h) {
+            return Err(IamError::AuthFailed("bad credentials".into()));
+        }
+        let new_hash = hash_password(new_password)?;
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE iam_users SET password_hash = ?1 WHERE id = ?2",
+                rusqlite::params![new_hash, user_id],
+            )?;
+            Ok(())
+        })
+        .map_err(IamError::from)?;
+        Ok(())
+    }
+
+    /// Mint a single-use email-verification token: the explicit act of
+    /// flipping the user to PENDING (email_verified = 0). Returns the
+    /// raw token once (out-of-band delivery).
+    pub fn mint_email_verification(
+        db: &Db,
+        user_id: &str,
+        ttl_ms: i64,
+    ) -> Result<String, IamError> {
+        let user = Self::get_user(db, user_id)?
+            .ok_or_else(|| IamError::UnknownUser(user_id.to_string()))?;
+        let token = Self::generate_flow_token("lbap_vfy_");
+        let hash = token_hash(&token);
+        let now = now_ms();
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE iam_users SET email_verified = 0 WHERE id = ?1",
+                [&user.id],
+            )?;
+            conn.execute(
+                "INSERT INTO iam_email_verifications (token_hash, user_id, expires_at, used_at, created_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                rusqlite::params![hash, user.id, now + ttl_ms, now],
+            )?;
+            Ok(())
+        })
+        .map_err(IamError::from)?;
+        Ok(token)
+    }
+
+    /// Consume an email-verification token (PUBLIC, rate-limited):
+    /// single-use + unexpired → email_verified = 1. Returns the email.
+    pub fn consume_email_verification(db: &Db, token: &str) -> Result<String, IamError> {
+        let hash = token_hash(token);
+        let now = now_ms();
+        // Lookup (pure SQL), validate (domain), apply (pure SQL).
+        let row: Option<(String, i64, Option<i64>)> = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT user_id, expires_at, used_at FROM iam_email_verifications
+                     WHERE token_hash = ?1",
+                    [&hash],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    e => Err(e.into()),
+                })
+            })
+            .map_err(IamError::from)?;
+        let Some((user_id, expires_at, used_at)) = row else {
+            return Err(IamError::TokenRejected("verification token unknown".into()));
+        };
+        if used_at.is_some() || expires_at <= now {
+            return Err(IamError::TokenRejected(
+                "verification token used or expired".into(),
+            ));
+        }
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE iam_email_verifications SET used_at = ?1 WHERE token_hash = ?2",
+                rusqlite::params![now, hash],
+            )?;
+            conn.execute(
+                "UPDATE iam_users SET email_verified = 1 WHERE id = ?1",
+                [&user_id],
+            )?;
+            Ok(())
+        })
+        .map_err(IamError::from)?;
+        // Look up the email for the response body.
+        Self::email_of_verification(db, &hash)
+    }
+
+    fn email_of_verification(db: &Db, hash: &str) -> Result<String, IamError> {
+        db.with_conn(|conn| {
+            let user_id: String = conn.query_row(
+                "SELECT user_id FROM iam_email_verifications WHERE token_hash = ?1",
+                [hash],
+                |r| r.get(0),
+            )?;
+            let email: String = conn.query_row(
+                "SELECT email FROM iam_users WHERE id = ?1",
+                [&user_id],
+                |r| r.get(0),
+            )?;
+            Ok(email)
+        })
+        .map_err(IamError::from)
+    }
+
     pub fn audit(
         db: &Db,
         actor_user: Option<&str>,
@@ -885,7 +1202,7 @@ impl IamStore {
         let users = db
             .with_conn(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, email, display_name, password_hash, platform_admin, status, created_at
+                    "SELECT id, email, display_name, password_hash, platform_admin, status, email_verified, created_at
                      FROM iam_users ORDER BY created_at",
                 )?;
                 let rows = stmt
@@ -1094,7 +1411,8 @@ fn iam_user_mapper(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
         password_hash: r.get(3)?,
         platform_admin: r.get::<_, i64>(4)? != 0,
         status: r.get(5)?,
-        created_at: r.get(6)?,
+        email_verified: r.get::<_, i64>(6)? != 0,
+        created_at: r.get(7)?,
     })
 }
 

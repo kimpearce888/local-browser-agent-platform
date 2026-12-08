@@ -204,3 +204,73 @@ URL exported, so every PG-gated suite runs for real); pytest 110 passed;
 ruff clean; PG parity suites 16 passed / 0 failed (iam + pg_parity +
 cluster_parity); clippy --workspace --all-targets -D warnings = 0;
 fmt clean; agent_status --strict PASS.
+
+## M5-04: password reset + email verification + rate limiting (ADR-0050; pays DEBT-04 from ADR-043)
+
+ADR-043 recorded "Password reset flows, email verification, rate
+limiting: future ADRs". ADR-050 pays it with an HONEST OOB-free
+design: no SMTP, no email integration is claimed — flow tokens
+surface through the admin API exactly like cluster enrollment tokens
+(mint once, deliver out-of-band), and the self-service path needs no
+delivery at all.
+
+### What shipped
+
+- Migrations 13 (SQLite) / 5 (PG), semantically identical:
+  `iam_users.email_verified` (DEFAULT verified — today's behavior is
+  "the admin vouches for the address", so nobody is silently locked
+  out; `mint_email_verification` is the explicit flip to pending) +
+  `iam_password_resets` + `iam_email_verifications` +
+  `iam_rate_limits`.
+- `IamStore` (both backends in lockstep):
+  `mint_password_reset` (single-use `lbap_rst_` + 48 hex; only the
+  SHA-256 hash stored), `consume_password_reset` (PUBLIC path;
+  single-use + TTL + GENERIC `TokenRejected` for unknown/used/expired
+  — no validity oracle; rotates credentials by REVOKING every API
+  token the user owns — a reset that leaves old tokens valid is half
+  a reset), `change_password` (old credential in hand),
+  `mint_email_verification`, `consume_email_verification`,
+  `rate_limit` (fixed-window counters, lazy window expiry, no
+  background sweeps; new `IamError::RateLimited`; the 2x-burst window
+  edge is recorded and accepted).
+- `login_password` limits EVERY attempt per address (10/60s) — the
+  point is bounding Argon2id (19 MiB) work per email, not merely
+  punishing failures; a different address is untouched; recovery after
+  the window is real.
+- API (`management_router`): `POST /iam/users/{id}/password-reset-token`
+  and `.../email-verification-token` (iam:admin, plaintext returned
+  once), `POST /iam/password-reset` and `POST /iam/email-verify`
+  (PUBLIC + rate-limited, audited in-handler), `POST /iam/password`
+  (self-service, api:write). Public-route list + scope map updated;
+  no new ControlPlaneState fields.
+
+### Real verification
+
+- SQLite (tests/iam_adr050.rs, 6/0): full reset flow (mint prefix +
+  192-bit shape, consume, new password logs in, old dead), replay
+  rejected with the password UNCHANGED, tiny-TTL expiry, unknown token
+  = same generic error, unknown user cannot mint; reset revokes BOTH
+  live API tokens (authorize fails with TokenRejected); email state
+  machine (default verified -> mint flips pending -> consume flips
+  back, single-use/expiry/unknown generic); login limit REALLY
+  rejects attempt 11 — even with the CORRECT password — while another
+  address is untouched and the window recovers; global public buckets
+  trip (RateLimited names the bucket) and recover; audit chain
+  verifies across the operations.
+- PG parity (storage-pg/tests/iam_adr050.rs, 3/0 REAL PostgreSQL):
+  the same properties incl. rotation, per-address isolation, global
+  bucket, audit chain (int4 count widened at the boundary — caught by
+  the test, not by review).
+- api wire (api-server/tests/iam_http.rs +2): admin mint -> public
+  consume -> rotation observable over HTTP (revoked token -> 401 on
+  /iam/me), replay -> 400, verification mint/consume over the wire,
+  self-service change (200 + wrong old password -> 401), and the
+  PUBLIC route rate-limits to a REAL 429 with retry_after_ms while
+  the email-verify bucket stays separate.
+
+### Gates at this commit
+
+cargo fmt clean; clippy --workspace --all-targets -D warnings = 0;
+cargo test --workspace 495 passed / 0 failed (real PG URL exported —
+every PG-gated suite runs for real); pytest 110 passed; ruff clean;
+agent_status --strict PASS.
