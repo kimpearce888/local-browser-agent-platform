@@ -21,6 +21,10 @@ pub enum Scope {
     /// A human ACTIVELY DRIVING the browser (M1-09 ControlLease is
     /// human-held): input dispatch methods only, nothing else.
     Controller,
+    /// A scoped SECONDARY OBSERVER (M4-04, ADR-044 §2): receives event
+    /// fan-out ONLY. It may send NO CDP method at all — read-only by
+    /// construction, concurrent with the primary control lease.
+    SecondaryObserver,
 }
 
 /// Methods the multiplexer exclusively owns (single `Page.startScreencast`
@@ -46,6 +50,10 @@ pub fn allows(scope: Scope, method: &str) -> bool {
         Scope::Agent => !MULTIPLEXER_OWNED_METHODS.contains(&method),
         Scope::Viewer => method == "Input.insertText",
         Scope::Controller => CONTROLLER_ALLOWED_METHODS.contains(&method),
+        // The observer sends NOTHING: any method is refused (fail
+        // closed), so "read-only" is enforced by the capability layer
+        // itself, not by caller discipline.
+        Scope::SecondaryObserver => false,
     }
 }
 

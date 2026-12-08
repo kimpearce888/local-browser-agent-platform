@@ -474,7 +474,9 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "libc",
+ "policy-security",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2368,12 +2370,19 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "policy-security"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "browser-runtime",
+ "rcgen",
+ "reqwest",
+ "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -3105,6 +3114,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

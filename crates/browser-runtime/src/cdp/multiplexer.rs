@@ -97,6 +97,7 @@ pub struct ScreencastMultiplexer {
     system: ScopedSender,
     viewer_tx: broadcast::Sender<MultiplexedFrame>,
     recorder_tx: broadcast::Sender<MultiplexedFrame>,
+    secondary_tx: broadcast::Sender<MultiplexedFrame>,
     seq: Arc<AtomicU64>,
     active: bool,
 }
@@ -114,12 +115,36 @@ impl ScreencastMultiplexer {
     ) -> Self {
         let (viewer_tx, _) = broadcast::channel(viewer_capacity.max(1));
         let (recorder_tx, _) = broadcast::channel(recorder_capacity.max(1));
+        let (secondary_tx, _) = broadcast::channel(recorder_capacity.max(1));
         Self {
             system,
             viewer_tx,
             recorder_tx,
+            secondary_tx,
             seq: Arc::new(AtomicU64::new(0)),
             active: false,
+        }
+    }
+
+    /// Subscribe the scoped SECONDARY observer (M4-04, ADR-044 §2) to
+    /// frame copies. The scope must explicitly allow `screencast.frames`
+    /// — a checkout-interception scope (three CDP events only) is
+    /// REFUSED here with the typed error: subscription outside the
+    /// scope cannot happen.
+    ///
+    /// # Errors
+    /// `EventOutOfScope` when the scope does not cover frame fan-out.
+    pub fn subscribe_secondary(
+        &self,
+        scope: &crate::control_lease::ObserverScope,
+    ) -> Result<broadcast::Receiver<MultiplexedFrame>, crate::control_lease::ControlLeaseError>
+    {
+        if scope.allows_event("screencast.frames") {
+            Ok(self.secondary_tx.subscribe())
+        } else {
+            Err(crate::control_lease::ControlLeaseError::EventOutOfScope(
+                "screencast.frames".to_string(),
+            ))
         }
     }
 
@@ -159,6 +184,7 @@ impl ScreencastMultiplexer {
     fn spawn_pump(&self, events: broadcast::Receiver<CdpEvent>) {
         let viewer_tx = self.viewer_tx.clone();
         let recorder_tx = self.recorder_tx.clone();
+        let secondary_tx = self.secondary_tx.clone();
         let seq = Arc::clone(&self.seq);
         let system = self.system.clone();
         tokio::spawn(async move {
@@ -206,6 +232,7 @@ impl ScreencastMultiplexer {
                             recorder_tx.receiver_count()
                         );
                         let _ = viewer_tx.send(out.clone());
+                        let _ = secondary_tx.send(out.clone());
                         let _ = recorder_tx.send(out);
                         // Wire-generation-aware ack: 158+ wants the frame
                         // NUMBER (integer sessionId); legacy wants frameId.

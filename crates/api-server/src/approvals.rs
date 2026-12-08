@@ -51,9 +51,21 @@ fn policy_of() -> ApprovalPolicy {
         }
     }
     // The default allow list is EMPTY — every navigation is
-    // human-approved until an operator widens the policy. The egress
-    // flag does not change the approval posture (defense in depth:
-    // egress gating and human approval are independent layers).
+    // human-approved until an operator widens the policy. Operators
+    // set LBAP_APPROVAL_ALLOW_DOMAINS (comma-separated, suffix-anchored
+    // entries) to widen it; M4-04's payment domain gate reads the SAME
+    // list, so an auto-approvable payment must be under threshold AND
+    // on-domain. The egress flag does not change the approval posture
+    // (defense in depth: egress gating and human approval are
+    // independent layers).
+    if let Ok(v) = std::env::var("LBAP_APPROVAL_ALLOW_DOMAINS") {
+        policy.allow_domains = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+    }
     policy
 }
 
@@ -481,21 +493,30 @@ mod tests {
         // default policy has NO allow domains, so navigation is
         // requires_approval. Assert honestly:
         assert_eq!(res.0["decision"], "requires_approval", "{}", res.0);
-        // With an env threshold and an explicit always-auto list we can
-        // flip kinds to auto — the auto path is exercised via payments:
+        // With an env threshold and an explicit allow list we can flip
+        // kinds to auto — the auto path is exercised via payments.
+        // M4-04 (ADR-044 §1): payments ALSO need the target on the
+        // domain allow list, so the auto case carries an https URL AND
+        // the operator widens the list via the env surface.
         std::env::set_var("LBAP_MAX_AUTO_PAYMENT_CENTS", "1000000");
+        std::env::set_var("LBAP_APPROVAL_ALLOW_DOMAINS", "acme.example");
         let res = create_request(
             State(state.clone()),
             axum::Json(json!({
                 "runId": run.to_string(),
                 "actionKind": "payment",
-                "payload": {"amount_cents": 50, "merchant": "ACME"},
+                "payload": {
+                    "amount_cents": 50,
+                    "merchant": "ACME",
+                    "url": "https://about.acme.example/checkout",
+                },
             })),
         )
         .await
         .expect("request");
         assert_eq!(res.0["decision"], "auto", "{}", res.0);
         std::env::remove_var("LBAP_MAX_AUTO_PAYMENT_CENTS");
+        std::env::remove_var("LBAP_APPROVAL_ALLOW_DOMAINS");
         let rows = ApprovalStore::list_for_run(&state.db, &run.to_string()).expect("rows");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].status, "auto");

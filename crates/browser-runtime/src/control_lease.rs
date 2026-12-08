@@ -63,6 +63,58 @@ pub enum ControlLeaseError {
 
     #[error("session {0} does not hold the control lease")]
     NotHolder(LbapId),
+
+    #[error("a secondary observer already holds the observer slot")]
+    ObserverSlotTaken,
+
+    #[error("no secondary observer is attached")]
+    ObserverNotHeld,
+
+    #[error("event {0:?} is outside the observer scope (fail closed)")]
+    EventOutOfScope(String),
+}
+
+/// What a scoped secondary observer may SEE (M4-04, ADR-044 §2).
+/// Membership is explicit: anything not listed is refused — the
+/// "scoped" in scoped secondary observer is enforced here, once.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ObserverScope {
+    events: std::collections::BTreeSet<String>,
+}
+
+impl ObserverScope {
+    /// Wrap an explicit allow-list (used by tests and future scopes).
+    pub fn from_events(events: &[&str]) -> Self {
+        Self {
+            events: events.iter().map(|e| (*e).to_string()).collect(),
+        }
+    }
+
+    /// Agentcard checkout interception (PSD §3.3 item 4): the three
+    /// network-observation events ONLY — never input, never screencast.
+    pub fn checkout_interception() -> Self {
+        Self::from_events(&[
+            "Fetch.requestPaused",
+            "Network.requestWillBeSent",
+            "Network.responseReceived",
+        ])
+    }
+
+    /// Live inspection of the screencast fan-out (frame copies; the
+    /// observer still sends NOTHING).
+    pub fn live_inspection() -> Self {
+        Self::from_events(&["screencast.frames"])
+    }
+
+    #[must_use]
+    pub fn allows_event(&self, event: &str) -> bool {
+        self.events.contains(event)
+    }
+
+    #[must_use]
+    pub fn events(&self) -> Vec<&str> {
+        self.events.iter().map(String::as_str).collect()
+    }
 }
 
 /// Exclusive, single-process control lease with viewport lock.
@@ -72,6 +124,10 @@ pub enum ControlLeaseError {
 pub struct ControlLease {
     session: LbapId,
     controller: Option<Controller>,
+    /// The SECONDARY slot (M4-04): independent of `controller` — an
+    /// observer coexists with whoever drives the browser, holds no
+    /// input rights, and never appears in `controller()`.
+    observer_scope: Option<ObserverScope>,
     viewport_locked: bool,
     pending_tx: watch::Sender<Option<LbapId>>,
     pending_rx: watch::Receiver<Option<LbapId>>,
@@ -85,11 +141,43 @@ impl ControlLease {
         Self {
             session,
             controller: None,
+            observer_scope: None,
             viewport_locked: false,
             pending_tx: tx,
             pending_rx: rx,
             checkpoint_sink: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Attach the scoped secondary observer (CONCURRENT with the
+    /// primary lease — that is the point). One observer per session.
+    ///
+    /// # Errors
+    /// `ObserverSlotTaken` when an observer is already attached.
+    pub fn acquire_secondary(&mut self, scope: ObserverScope) -> Result<(), ControlLeaseError> {
+        if self.observer_scope.is_some() {
+            return Err(ControlLeaseError::ObserverSlotTaken);
+        }
+        self.observer_scope = Some(scope);
+        Ok(())
+    }
+
+    /// Detach the secondary observer; stateless — any caller with the
+    /// lease handle may detach (the observer holds no rights to lose).
+    ///
+    /// # Errors
+    /// `ObserverNotHeld` when nobody is attached.
+    pub fn release_secondary(&mut self) -> Result<(), ControlLeaseError> {
+        match self.observer_scope.take() {
+            Some(_) => Ok(()),
+            None => Err(ControlLeaseError::ObserverNotHeld),
+        }
+    }
+
+    /// The attached observer scope, if any.
+    #[must_use]
+    pub const fn observer_scope(&self) -> Option<&ObserverScope> {
+        self.observer_scope.as_ref()
     }
 
     /// Install the checkpoint sink invoked when a handoff times out.
@@ -365,6 +453,107 @@ mod tests {
         let mut lease = lease();
         let err = lease.accept_takeover().expect_err("nothing pending");
         assert!(matches!(err, ControlLeaseError::NoPendingRequest(_)));
+    }
+
+    // ---------- M4-04 (ADR-044 §2): scoped secondary observer ----------
+
+    #[test]
+    fn observer_is_concurrent_with_the_primary_lease() {
+        // Invariant (a): the observer slot coexists with the primary.
+        let mut lease = lease();
+        lease
+            .acquire(Controller::Agent)
+            .expect("agent holds primary");
+        lease
+            .acquire_secondary(ObserverScope::checkout_interception())
+            .expect("observer attaches WITHOUT releasing the agent");
+        // The observer never appears as the controller; the viewport
+        // lock is untouched (interception must not disturb driving).
+        assert_eq!(lease.controller(), Some(Controller::Agent));
+        assert!(lease.viewport_locked());
+        assert_eq!(
+            lease.observer_scope(),
+            Some(&ObserverScope::checkout_interception())
+        );
+        // Invariant: exactly ONE observer per session.
+        let dup = lease
+            .acquire_secondary(ObserverScope::live_inspection())
+            .expect_err("slot taken");
+        assert!(matches!(dup, ControlLeaseError::ObserverSlotTaken));
+        // Detach; the primary survives the observer leaving.
+        lease.release_secondary().expect("detach");
+        assert!(lease.observer_scope().is_none());
+        assert_eq!(lease.controller(), Some(Controller::Agent));
+        // Re-attach works after a clean detach.
+        lease
+            .acquire_secondary(ObserverScope::live_inspection())
+            .expect("slot is free again");
+    }
+
+    #[test]
+    fn observer_cannot_disturb_the_primary() {
+        // Invariant (b): observer holds NO input rights and cannot
+        // release/steal the primary lease.
+        let mut held = lease();
+        held.acquire(Controller::Agent).expect("agent");
+        held.acquire_secondary(ObserverScope::checkout_interception())
+            .expect("observer attached");
+        // The observer is NOT a controller: the primary stays
+        // exclusively held — nobody else can release or acquire it,
+        // and the observer slot did NOT free the primary.
+        let outsider = held
+            .release(Controller::Human)
+            .expect_err("only the holder releases");
+        assert!(matches!(
+            outsider,
+            ControlLeaseError::Held(Controller::Agent)
+        ));
+        let steal = held
+            .acquire(Controller::Human)
+            .expect_err("primary still exclusive");
+        assert!(matches!(steal, ControlLeaseError::Held(Controller::Agent)));
+        assert_eq!(
+            held.controller(),
+            Some(Controller::Agent),
+            "observer attached did not disturb"
+        );
+        // Detaching an absent observer is a typed error, not a panic.
+        let mut clean = lease();
+        let none = clean.release_secondary().expect_err("nothing attached");
+        assert!(matches!(none, ControlLeaseError::ObserverNotHeld));
+    }
+
+    #[test]
+    fn checkout_scope_is_explicit_and_fails_closed() {
+        let scope = ObserverScope::checkout_interception();
+        for ev in [
+            "Fetch.requestPaused",
+            "Network.requestWillBeSent",
+            "Network.responseReceived",
+        ] {
+            assert!(scope.allows_event(ev), "{ev} must be allowed");
+        }
+        for ev in [
+            "Input.insertText",
+            "Input.dispatchMouseEvent",
+            "Page.startScreencast",
+            "Runtime.evaluate",
+            "screencast.frames",
+        ] {
+            assert!(
+                !scope.allows_event(ev),
+                "{ev} must NOT be in a checkout scope"
+            );
+        }
+        let live = ObserverScope::live_inspection();
+        assert!(live.allows_event("screencast.frames"));
+        assert!(
+            !live.allows_event("Fetch.requestPaused"),
+            "inspection scope is frame-only"
+        );
+        // Invariant (c): unknown events fail closed.
+        assert!(!ObserverScope::from_events(&["a.b"]).allows_event("a.c"));
+        assert!(scope.events().len() == 3);
     }
 
     #[tokio::test]

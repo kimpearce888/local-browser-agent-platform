@@ -204,6 +204,23 @@ impl ApprovalPolicy {
 
         match action.kind {
             ActionKind::Payment => {
+                // M4-04 (ADR-044 §1): a payment must ALSO land on the
+                // domain allow list — amount-only gating let an
+                // under-threshold charge go to ANY host. Fail closed:
+                // an unparseable target needs a human too.
+                match target_host(&action.payload) {
+                    None => reasons.push(
+                        "payment without a parseable https target cannot be auto-approved (fail closed)"
+                            .to_string(),
+                    ),
+                    Some(host) => {
+                        if !domain_allowed(&host, &self.allow_domains) {
+                            reasons.push(format!(
+                                "payment target host '{host}' is not on the allow list"
+                            ));
+                        }
+                    }
+                }
                 match payment_cents(&action.payload) {
                     None => reasons.push(
                         "payment without an integer 'amount_cents' field cannot be auto-approved (fail closed)"
@@ -227,9 +244,7 @@ impl ApprovalPolicy {
                     ),
                     Some(host) => {
                         if !domain_allowed(&host, &self.allow_domains) {
-                            reasons.push(format!(
-                                "target host '{host}' is not on the allow list"
-                            ));
+                            reasons.push(format!("target host '{host}' is not on the allow list"));
                         }
                     }
                 }
@@ -380,22 +395,34 @@ mod tests {
 
     #[test]
     fn payment_thresholds_fail_closed() {
+        // M4-04 (ADR-044 §1): payments ALSO need the target host on
+        // the allow list — an under-threshold charge to ANY host is no
+        // longer auto-approved. Auto now requires BOTH conditions.
         let policy = ApprovalPolicy {
             max_auto_payment_cents: Some(5000),
+            allow_domains: vec!["acme.example".to_string()],
             ..Default::default()
         };
-        // Below threshold → auto.
-        let d = policy.decide(&action(ActionKind::Payment, json!({"amount_cents": 4999})));
+        let on_domain = json!({"url": "https://pay.acme.example/checkout", "amount_cents": 4999});
+        // Below threshold AND on-domain → auto.
+        let d = policy.decide(&action(ActionKind::Payment, on_domain.clone()));
         assert_eq!(d, Decision::Auto);
+        // Below threshold but OFF-domain → approval.
+        let off_domain = json!({"url": "https://evil.example.net/checkout", "amount_cents": 4999});
+        let d = policy.decide(&action(ActionKind::Payment, off_domain));
+        assert!(matches!(d, Decision::RequiresApproval { .. }));
         // At threshold → approval.
-        let d = policy.decide(&action(ActionKind::Payment, json!({"amount_cents": 5000})));
+        let d = policy.decide(&action(
+            ActionKind::Payment,
+            json!({"url": "https://pay.acme.example/checkout", "amount_cents": 5000}),
+        ));
         assert!(matches!(d, Decision::RequiresApproval { .. }));
         // Missing amount → approval (fail closed), never a panic.
         let d = policy.decide(&action(ActionKind::Payment, json!({"merchant": "ACME"})));
         assert!(matches!(d, Decision::RequiresApproval { .. }));
         // No threshold configured → every payment needs approval.
         let strict = ApprovalPolicy::default();
-        let d = strict.decide(&action(ActionKind::Payment, json!({"amount_cents": 1})));
+        let d = strict.decide(&action(ActionKind::Payment, on_domain));
         assert!(matches!(d, Decision::RequiresApproval { .. }));
     }
 

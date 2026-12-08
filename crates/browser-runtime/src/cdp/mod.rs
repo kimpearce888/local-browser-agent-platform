@@ -3,6 +3,7 @@
 
 pub mod capability;
 pub mod challenge;
+pub mod checkout;
 pub mod fill_broker;
 pub mod gateway;
 pub mod message;

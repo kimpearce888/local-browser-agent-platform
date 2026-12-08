@@ -219,3 +219,122 @@ EVIDENT (rewriting the whole chain consistently is possible for a
 DB-write attacker; off-box export is the mitigation, provided).
 OIDC state/verifier are per-attempt in memory — a production browser
 flow stores them in a short-lived cookie, decided at M4-05 wiring.
+
+## M4-04: Payment & Tokenized-Secret Provider Adapters (ADR-0044)
+
+### 1. Stripe Link wire adapter + approval bridge (`policy-security::payments`)
+
+Zero-PAN at the TYPE level: no struct in the payments module has a
+field for card data (WalletStatus/CheckoutIntent carry identifiers,
+cents, currency only); the runtime test makes the guarantee VISIBLE —
+no 13–19 digit run and no `card_number`/`cvv` token appears in any
+serialized payment type or its Debug output
+(`zero_pan_guarantee_is_visible_at_runtime`).
+
+Wire: the CONFIRMED Stripe conventions — form-encoded POST
+`/v1/checkout/sessions` with `wallet_options[link]` (the basil
+2025-04-30 changelog parameter) — against a REAL local axum server
+that ASSERTS the wire contract (form encoding, metadata binding,
+bearer header when configured) and answers the session shape the
+adapter parses. Field-level response parsing is the ADAPTER'S OWN
+contract, proven against that server; live-stripe fidelity needs
+customer credentials from the vault (ADR-033) and is an explicit
+non-goal (`wallet_session_round_trip_over_real_http`,
+`provider_errors_are_typed` — wrong-object / amount-mismatch / HTTP-500
+all typed).
+
+Approval bridge into the M3-04 engine
+(`approval_bridges_intent_to_digest_bound_engine`): under-threshold
+on-domain → Auto; over-threshold → RequiresApproval with reasons;
+off-domain → RequiresApproval; missing amount → fail closed; the
+digest binds host+amount+currency+session — ANY change invalidates a
+stored grant. ENGINE TIGHTENING (documented, security-only): the
+M3-04 Payment policy previously gated on amount alone — M4-04 adds
+the domain gate so an under-threshold charge to ANY host is no
+longer auto-approved (`payment_thresholds_fail_closed` updated in
+place; all 26 approvals tests green).
+
+### 2. Scoped secondary observer + Agentcard checkout interceptor
+
+`Controller` stays the exclusive PRIMARY lease; `ControlLease` gains
+an INDEPENDENT observer slot (`acquire_secondary`/`release_secondary`)
+with `ObserverScope` allow-lists (checkout interception = exactly
+Fetch.requestPaused + Network.requestWillBeSent +
+Network.responseReceived; live inspection = screencast.frames only;
+unknown events fail closed). Capability layer adds
+`Scope::SecondaryObserver` whose `allows()` returns FALSE for every
+method — read-only by construction, not by discipline.
+
+Three concurrency invariants, tested
+(`observer_is_concurrent_with_the_primary_lease`,
+`observer_cannot_disturb_the_primary`,
+`checkout_scope_is_explicit_and_fails_closed` +
+integration `secondary_subscription_is_scope_checked`,
+`observer_lease_and_capability_agree_on_read_only`):
+(a) observer + agent hold leases SIMULTANEOUSLY, controller/viewport
+untouched; (b) the primary stays exclusive while the observer is
+attached — nobody else can release or acquire it, detaching the
+observer never frees the primary; (c) out-of-scope SUBSCRIPTION and
+out-of-scope EVENT inspection are typed refusals
+(`EventOutOfScope`), enforced at BOTH the multiplexer
+(`subscribe_secondary`) and the interceptor boundary.
+
+`cdp::checkout::CheckoutInterceptor` consumes raw CDP events, matches
+checkout URL patterns, extracts `amount_cents` from the Agentcard
+postData contract, and gates continuation through the approval
+engine: on-domain under-threshold → Auto; over-threshold, off-domain,
+and missing-amount → fail-closed RequiresApproval
+(`checkout_urls_gate_through_the_approval_engine`,
+`scope_is_enforced_at_the_boundary`,
+`observer_capability_sends_nothing`).
+
+### 3. Local TLS relay + NSS cert9.db CA injection — real end to end
+
+`policy-security::tls_relay`: a REAL local CA (rcgen 0.14,
+CertifiedIssuer::self_signed, P-256), per-host leaf certificates
+minted on demand (SAN-bound, ServerAuth, host-derived serial), a REAL
+tokio-rustls 0.26 server terminating TLS with SNI-selected leaves
+(custom ResolvesServerCert over rustls 0.23.48), the SAME egress
+HostDenyList policy plane applied to the DECRYPTED stream, close_notify
+on completion, and a NO-PASSTROUGH logging rule with a Luhn-valid
+13–19-digit PAN scrubber for any in-memory inspection string
+(`luhn_scrubber_protects_the_memory_path`: canonical PAN redacted,
+checksum-matters negative, short runs untouched).
+
+`browser-runtime::nss`: the injection writes cert9.db with the REAL
+NSS shared-DB schema — schema + PKCS#11 constants were verified
+against the NSS SOURCE TREE on 2026-12-08 (mozilla/nss master:
+`lib/softoken/sdb.c` `CREATE TABLE nssPublic (id PRIMARY KEY UNIQUE
+ON CONFLICT ABORT)` + per-attribute columns named `a%lx`;
+`lib/util/pkcs11n.h` CKO_NSS_TRUST=0xCE534353, CKA_NSS_TRUST_SERVER_
+AUTH=0xCE536358 et al.; `lib/util/pkcs11t.h` CKO_CERTIFICATE=1,
+CKA_VALUE=0x11, CKC_X_509=0). Certificate object + CKO_NSS_TRUST
+object bound by issuer+serial, trusted-delegator for server/client
+auth + code signing + email, idempotent upsert.
+
+End-to-end chain in `tls_relay_nss` (REAL loopback TCP, REAL crypto):
+CA mint → NSS injection → **trust store built FROM the cert9.db
+ROWS** → rustls client handshake against the relay with SNI
+shop.example → leaf minted + accepted → request forwarded through the
+policy gate → origin response returned over TLS
+(`relay_nss_injection_and_real_tls_handshake_end_to_end`).
+Negatives: a client trusting a DIFFERENT CA fails the handshake
+(`client_trusting_a_different_ca_fails_the_handshake`); a
+deny-listed host receives a plain HTTP/1.1 403 through the TLS tunnel
+with the Blocked decision recorded
+(`deny_listed_host_gets_a_plain_403_through_tls`).
+
+Honest boundary (ADR-0044 §3): no Chromium/NSS runtime exists in this
+sandbox, so BROWSER-side trust is proven by the structural NSS
+guarantee (rows/columns exactly as sdb.c writes them) + the rustls
+client built ONLY from the injected rows; upstream forwarding in
+tests targets loopback plain HTTP — production upstream TLS rides the
+egress proxy chain; Evervault-cloud tokenization is a future adapter
+behind the same zero-PAN types.
+
+### 4. CI
+
+The scoped-observer suite needs the in-process mock CDP; `cargo test
+-p browser-runtime --features test-mock` added to the main Rust CI
+job (suite is feature-gated via required-features so plain runs stay
+lean).

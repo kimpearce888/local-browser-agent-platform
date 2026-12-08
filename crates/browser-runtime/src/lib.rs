@@ -14,6 +14,7 @@ pub mod chromium;
 pub mod control_lease;
 pub mod input_dispatch;
 pub mod native_window;
+pub mod nss;
 pub mod profile;
 pub mod profile_manager;
 #[cfg(unix)]

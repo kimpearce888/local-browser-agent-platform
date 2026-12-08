@@ -490,7 +490,7 @@ mod tests {
             "checkout",
             json!([
                 {"id": "open", "kind": "navigate", "payload": {"url": "https://app.acme.example/"}},
-                {"id": "pay", "kind": "payment", "payload": {"amount_cents": 19999, "merchant": "ACME"}},
+                {"id": "pay", "kind": "payment", "payload": {"amount_cents": 19999, "merchant": "ACME", "url": "https://pay.acme.example/checkout"}},
             ]),
         );
         let wf = WorkflowStore::create_version(&db, "wf-gate", &def, None).expect("wf");

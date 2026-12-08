@@ -7,6 +7,8 @@ license.workspace = true
 description = "LBAP v5.0 browser infrastructure: Chromium supervisor, profile cache-stripped snapshots, CDP gateway & multiplexer."
 
 [dependencies]
+policy-security = { workspace = true }
+rusqlite = { workspace = true }
 core-domain = { workspace = true }
 storage = { workspace = true }
 chrono = { workspace = true }
@@ -22,6 +24,10 @@ tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 zip = { workspace = true }
 age = { workspace = true }
+
+[[test]]
+name = "m4_04_observer"
+required-features = ["test-mock"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

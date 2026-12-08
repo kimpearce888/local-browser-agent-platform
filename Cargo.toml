@@ -51,7 +51,9 @@ keyring = { version = "3", default-features = false, features = ["linux-native"]
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
+rcgen = "0.14.11"
 rusqlite = { version = "0.43", features = ["bundled"] }
+tokio-rustls = { version = "0.26.6" }
 
 # M4-01 storage backends (ADR-041; versions verified live on crates.io 2026-12-07)
 tokio-postgres = "0.7.19"

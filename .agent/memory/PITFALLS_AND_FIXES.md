@@ -537,3 +537,32 @@
    is silently skipped by the apply guard). (j) integration tests
    sharing a PG: assert RELATIVE properties (fence monotonicity, chain
    head deltas), never absolute values.
+
+24. **M4-04 pitfalls**: (a) NSS cert9.db is NOT a `certs` table —
+   the shared DB uses `nssPublic` (cert DB) with one COLUMN per
+   attribute named `a%lx` (lowercase hex of the CKA type) per sdb.c;
+   constants came from the NSS source tree, not memory
+   (pkcs11n.h/pkcs11t.h pulled raw.githubusercontent). CK_ULONG blobs
+   are 4-byte BIG-endian; trust is a SEPARATE CKO_NSS_TRUST row bound
+   by CKA_ISSUER+CKA_SERIAL_NUMBER. (b) rustls 0.23.48
+   ResolvesServerCert::resolve takes ClientHello BY VALUE and returns
+   Option<Arc<CertifiedKey>>; ClientHello::server_name() is already
+   Option<&str>; any_supported_type returns Arc<dyn SigningKey>
+   (don't double-wrap). (c) rcgen 0.14 has NO public DER-Name
+   accessor — for NSS trust binding, hand-encode a CN-only RFC 5280
+   Name and push the SAME CN into the CA params so cert.subject ==
+   trust.issuer by construction. (d) tokio: multiple axum::serve
+   servers inside ONE current_thread runtime DEADLOCK (serve never
+   returns) — one thread + one runtime PER SERVER, and channel
+   recv() order across threads is RACY (send (tag, url) tuples, never
+   bind behavior to arrival order). (e) TLS test clients error on
+   missing close_notify ("peer closed without sending
+   TLS close_notify") — relay must call AsyncWriteExt::shutdown on
+   the TLS stream. (f) tightening a shared policy (payments domain
+   gate) ripples into OTHER crates' tests that assumed the looser
+   semantics — grep all call sites (api-server approvals,
+   storage workflows fixtures) before landing. (g) sandbox disk is
+   9.9G: full workspace test binaries OOM the disk; use
+   CARGO_PROFILE_DEV_DEBUG=0 (debug info off, ~30x smaller) and purge
+   target/debug/build/*/out between phases; cargo clean + rebuild is
+   safer than incremental purges.
