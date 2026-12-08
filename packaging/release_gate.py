@@ -114,6 +114,15 @@ def main() -> None:
     assert not (work / "destdir" / "usr" / "bin" / "lbap").exists()
     step("5. uninstall (DESTDIR removed, binary absent)", t0)
 
+    # ---- 6. hot-path bench (ADR-053) ----
+    # The throughput floors need an IDLE machine: the bench is
+    # `#[ignore]`d for `cargo test --workspace` (PSD §5 gate 1 stays
+    # deterministic on shared CI runners), and the release gate runs
+    # it EXPLICITLY here on the operator's machine.
+    t0 = time.perf_counter()
+    run([cargo, "test", "-p", "policy-security", "--test", "m4_06_bench", "--", "--ignored", "--nocapture"], cwd=ROOT)
+    step("6. hot-path bench (m4_06_bench --ignored, idle machine)", t0)
+
     print("RELEASE GATE: ALL STEPS PASSED")
 
 

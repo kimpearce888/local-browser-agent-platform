@@ -22,7 +22,15 @@ fn intent(amount_cents: u64) -> CheckoutIntent {
     }
 }
 
+// ADR-053: throughput floors are profile-calibrated regression
+// guards that need an IDLE machine — a shared CI runner dips below
+// them under load (observed 2026-12-08: 37k < 50k floor).
+// `#[ignore]` keeps `cargo test --workspace` (PSD §5 gate 1)
+// deterministic in CI; `packaging/release_gate.py` runs this suite
+// EXPLICITLY via `-- --ignored` as its hot-path gate, on the
+// operator's machine.
 #[test]
+#[ignore = "throughput floor needs an idle machine; run via release_gate.py / local battery (ADR-053)"]
 fn approval_hot_path_throughput_is_reported_and_floored() {
     // (1) action_digest: canonical JSON + SHA-256 per call.
     let action = policy_security::approvals::AgentAction {

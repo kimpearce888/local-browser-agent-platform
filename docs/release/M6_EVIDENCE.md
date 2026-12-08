@@ -50,9 +50,29 @@ unregressed.
 - `cargo fmt --all -- --check` -> clean; `cargo clippy --workspace
   --all-targets -- -D warnings` -> 0 errors.
 - `cargo test --workspace` (real PG via scripts/dev_pg.py,
-  LBAP_TEST_PG_URL exported) -> all passed, 0 failed (496 total —
-  the 495 baseline + the new watchdog leg).
+  LBAP_TEST_PG_URL exported) -> all passed, 0 failed (495 passed +
+  1 ignored after ADR-053 — the 495 baseline + the new watchdog leg;
+  the throughput bench moved to the explicit release-gate run).
 - `python && uv run --frozen pytest` -> 110 passed; ruff -> clean;
   `scripts/agent_status.py --strict` -> PASSED.
 - UI four-line gate (PSD §5 gate 3): lint/typecheck clean, vitest
   18-0, vite build ok.
+
+## M6-02 — Throughput benches run only on an idle machine (ADR-053)
+
+The M6-01 push failed the CI `Rust Build, Clippy & Tests` job on the
+hot-path bench: 36-37k ops/s < the 50k debug floor on a SHARED
+runner — the exact sensitivity ADR-051 recorded without
+formalizing. Fix:
+
+- `m4_06_bench` is `#[ignore]`d: `cargo test --workspace` (PSD §5
+  gate 1) is now deterministic everywhere. Verified: default run
+  reports `1 ignored`.
+- `packaging/release_gate.py` gains step 6 and runs the bench
+  EXPLICITLY (`-- --ignored --nocapture`) on the operator's idle
+  machine. Verified at this commit: `BENCH action_digest ... 73646
+  ops/sec` (> 50k debug floor), `BENCH gate_checkout ... 319679
+  ops/sec` (> floor), `test result: ok. 1 passed` — RELEASE GATE:
+  ALL STEPS PASSED (6 steps).
+- The regression guard keeps its teeth; nothing about the floors
+  changed — only where the measurement is valid.
