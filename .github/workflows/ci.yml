@@ -45,6 +45,16 @@ jobs:
           # M4-04: the scoped-secondary-observer suite needs the
           # in-process mock CDP (feature-gated so plain runs stay lean).
           cargo test -p browser-runtime --features test-mock
+      - name: M4-05 packaging suite (SBOM/NOTICES need cargo; dpkg-deb is preinstalled)
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run packaging tests
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          pip3 install --quiet pyyaml pytest
+          python3 -m pytest python/tests/test_packaging.py -v
 
   storage-backends:
     name: Storage Backends (PostgreSQL + S3) — Real Servers

@@ -338,3 +338,81 @@ The scoped-observer suite needs the in-process mock CDP; `cargo test
 -p browser-runtime --features test-mock` added to the main Rust CI
 job (suite is feature-gated via required-features so plain runs stay
 lean).
+
+## M4-05: Cross-Platform Packaging & Release Artifacts (ADR-0045)
+
+### 1. Real .deb — verified by the REAL Debian backend
+
+`packaging/build_deb.py` assembles a Debian binary package from
+stdlib only: hand-rolled `ar` writer (60-byte ASCII headers, even
+padding) with `debian-binary` ("2.0"), `control.tar.gz`
+(RFC822 control + executable postinst) and `data.tar.gz`. The OUTPUT
+is validated with the REAL package-manager backend:
+`dpkg-deb --info` parses back Package/Version/Architecture/Maintainer/
+Depends/Description from OUR archive, and `dpkg-deb --contents` lists
+every staged path (`usr/bin/lbap`, `usr/bin/lbap-api-server`,
+`usr/bin/mcp-cli`, `usr/lib/lbap/host_worker/__main__.py`,
+`usr/share/doc/lbap/README`) with the executable bit surviving the tar
+round-trip (`test_deb_is_read_back_by_real_dpkg`,
+`test_deb_rejects_empty_stage`; dpkg-deb 1.22.22 in-sandbox, preinstalled
+on ubuntu-24.04 runners). Validating OUR output with the real reader is
+the stronger property than delegating the build to dpkg-deb itself.
+
+### 2. SBOM — CycloneDX 1.5 + SPDX 2.3 from the resolved graph
+
+`packaging/gen_sbom.py` derives both formats from `cargo metadata`
+(474 packages, offline, exact versions + declared SPDX expressions):
+CycloneDX (`bomFormat`/`specVersion: 1.5`/uuid serialNumber/
+application metadata.component/library components with
+`pkg:cargo/<name>@<version>` purls) and SPDX 2.3 (`packages[]` with
+SPDXIDs, purl externalRefs, CC0-1.0 dataLicense). Tests prove the
+SBOM equals Cargo.lock EXACTLY — every (name, version) pair in the
+components exists in the lock and the name+version SETS are equal —
+and that NOASSERTION count == license-less package count (exactly 1:
+the internal `acceptance` crate). Nothing is invented
+(`test_sbom_matches_cargo_lock_exactly`, `test_no_invented_licenses`,
+`test_cyclonedx_structure`, `test_spdx_structure`).
+
+### 3. THIRD_PARTY_NOTICES.md — generated + drift-checked
+
+`packaging/gen_notices.py` renders one deterministic section per
+package (474; first-party workspace crates separated; missing
+licenses render NOASSERTION). The committed file is byte-compared
+against a fresh generation in CI — drift FAILS the build with the
+regeneration command in the message (`test_notices_deterministic_and_committed`,
+`test_notices_covers_every_third_party_dependency`).
+
+### 4. Self-host stack + platform scripts
+
+`packaging/compose.yaml` (postgres:16 + MinIO + api-server +
+host-worker, health-gated startup order, loopback-only port
+exposures, the REAL M4-04 approval env names) and the repo-root
+multi-stage `Dockerfile` (release build layer with Cargo.lock
+dep-cache, `uv sync --frozen` worker install) are structurally
+validated (`test_compose_stack_structure`,
+`test_dockerfile_is_multi_stage_and_lock_pinned`). Build scripts:
+`build-linux.sh`/`build-macos.sh` pass REAL `bash -n` syntax checks +
+fail-fast/staging/verify assertions; `build-windows.ps1` is validated
+structurally including the pwsh define-before-use ordering
+(`test_shell_scripts_parse`, `test_windows_script_structure`).
+Honest boundary: no docker daemon / pwsh in this sandbox — images are
+NOT built here; live builds are the release host's step (M4-06 gate).
+
+### 5. Manual docs — grounded, not aspirational
+
+`docs/manual/{README,user-guide,admin-guide,security,api,mcp}.md`
+describe only SHIPPED behavior (route lists taken from the actual
+api-server sources; real env names; the M4-04 approval dual gate; the
+MCP tool list from `mcp.rs`'s `tool_specs`). Tests assert grounding
+spot-checks (`/api/v4/approvals`, `LBAP_APPROVAL_ALLOW_DOMAINS`,
+fail-closed + Luhn, cert9.db, `lbap_create_run` idempotencyKey,
+dpkg + CycloneDX) and absence of placeholders.
+
+### 6. CI
+
+The packaging suite runs in BOTH worlds: the python job (cargo-free —
+cargo-needing tests skip with an explicit honest reason) and a NEW
+step in the Rust job (`pip3 install pyyaml pytest; python3 -m pytest
+python/tests/test_packaging.py`) where cargo + dpkg-deb exist, so
+SBOM/NOTICES generation and drift detection actually execute on every
+push.

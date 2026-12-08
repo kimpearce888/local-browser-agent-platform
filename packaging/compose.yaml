@@ -1,0 +1,87 @@
+# M4-05 (ADR-045 §4): LBAP self-hosted stack — Postgres (durable
+# sessions/queues/IAM), MinIO (S3-compatible artifact store), the
+# api-server control plane, and the Python host worker. The api-server
+# and host-worker share the repo-root image with different entrypoints.
+# Env values are LOCAL-DEFAULTS: override LBAP_* / POSTGRES_PASSWORD in
+# a real deployment (.env or environment: block). Nothing here phones
+# home — the stack is loopback-first by design (PSD §3.4).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lbap
+      POSTGRES_PASSWORD: lbap-local-dev
+      POSTGRES_DB: lbap
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - lbap_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lbap -d lbap"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: lbap
+      MINIO_ROOT_PASSWORD: lbap-local-dev
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - lbap_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api-server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      # Durable storage (M3): PG sessions/queues/IAM + S3 artifacts.
+      LBAP_PG_URL: postgres://lbap:lbap-local-dev@postgres:5432/lbap
+      LBAP_S3_ENDPOINT: http://minio:9000
+      LBAP_S3_BUCKET: lbap-artifacts
+      LBAP_S3_ACCESS_KEY: lbap
+      LBAP_S3_SECRET_KEY: lbap-local-dev
+      # Approval posture defaults (M4-04): payments need an allow-listed
+      # domain AND stay under the auto-approval threshold.
+      LBAP_APPROVAL_ALLOW_DOMAINS: ""
+      LBAP_MAX_AUTO_PAYMENT_CENTS: "0"
+      LBAP_BIND: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  host-worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/lbap/host_worker/.venv/bin/python", "-m", "host_worker"]
+    environment:
+      LBAP_API_URL: http://api-server:8080
+      LBAP_PG_URL: postgres://lbap:lbap-local-dev@postgres:5432/lbap
+      LBAP_S3_ENDPOINT: http://minio:9000
+    depends_on:
+      api-server:
+        condition: service_healthy
+
+volumes:
+  lbap_pg_data:
+  lbap_minio_data:

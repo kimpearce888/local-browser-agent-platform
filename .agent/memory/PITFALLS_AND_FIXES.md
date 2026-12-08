@@ -566,3 +566,24 @@
    CARGO_PROFILE_DEV_DEBUG=0 (debug info off, ~30x smaller) and purge
    target/debug/build/*/out between phases; cargo clean + rebuild is
    safer than incremental purges.
+
+25. **M4-05 pitfalls**: (a) dpkg-deb --contents prints paths WITHOUT
+   the ./ prefix — assert 'usr/bin/...' not './usr/bin/...'. (b)
+   docker-compose relative paths resolve against the COMPOSE FILE's
+   directory (packaging/), not the repo root — `context: ..` is the
+   repo root; tests must do PACKAGING / context. (c) pwsh executes
+   top-to-bottom: helper functions must be defined before first use;
+   a Write-tool failure can TRUNCATE a file to 0 bytes (the ps1 was
+   rewritten cleanly after). (d) ar format: 60-byte headers, even-
+   padding with \n, `!<arch>\n` magic — trivial to hand-roll; the
+   stronger property is validating YOUR output with dpkg-deb, not
+   building with dpkg-deb. (e) cargo metadata license fields are the
+   offline source of truth for SBOM/NOTICES; workspace-internal
+   crates without license render NOASSERTION (SPDX) / omitted (CDX)
+   — never invent. (f) the packaging pytest suite runs in TWO CI
+   worlds: python job (no cargo → honest skips) AND rust job (new
+   step with pip3 install pyyaml pytest). (g) uv lock must rerun when
+   dev deps change (pyyaml) or --frozen sync breaks CI. (h)
+   scripts/dev_pg.py BLOCKS when not backgrounded — use
+   `(python3 scripts/dev_pg.py > log 2>&1 &)` then sleep, and pkill
+   -f dev_pg afterwards.
