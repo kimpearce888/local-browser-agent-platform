@@ -76,3 +76,18 @@ formalizing. Fix:
   ALL STEPS PASSED (6 steps).
 - The regression guard keeps its teeth; nothing about the floors
   changed — only where the measurement is valid.
+
+## M6-03 — Serial env lock for approval-policy tests (ADR-054)
+
+The second CI failure: `grant_consume_flow_is_digest_bound_and_
+single_use` saw `decision: "auto"` for an over-threshold payment —
+`policy_of()` reads PROCESS-GLOBAL env vars and the env-widening
+test's `set_var(1000000)` window raced a parallel test's read.
+Fix: module-level `tokio::sync::Mutex` (ENV_SERIAL); the widening
+test holds it across set->assert->remove, the default-posture test
+holds it for its whole body. Product behavior unchanged.
+
+Verified at this commit: `cargo test -p api-server --lib` -> 33/0
+THREE consecutive runs (the race window made the failure rare, so
+the repeated clean runs are the regression evidence); clippy 0,
+fmt clean. RELEASE GATE: ALL 6 STEPS PASSED (rerun after ADR-053).

@@ -325,6 +325,19 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc as StdArc;
 
+    /// ADR-054: `policy_of()` reads PROCESS-GLOBAL env vars, and cargo
+    /// runs the tests of one module on parallel threads. The env-widening
+    /// test's `set_var`/`remove_var` window must therefore be mutually
+    /// exclusive with every test that asserts the DEFAULT policy
+    /// posture — otherwise a concurrent read can observe
+    /// LBAP_MAX_AUTO_PAYMENT_CENTS=1000000 and flip an over-threshold
+    /// payment to `auto` (the exact flake the CI run of 2026-12-08 hit).
+    /// Each lock holder spans its WHOLE test: env is guaranteed default
+    /// whenever the other test runs. tokio's async-aware Mutex: the
+    /// guard is held across awaits (clippy forbids the std one there,
+    /// and on a single-thread runtime a std guard would deadlock).
+    static ENV_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     use crate::queries::ControlPlaneState;
     use crate::v4b::BrowserRuntimeState;
 
@@ -363,6 +376,7 @@ mod tests {
 
     #[tokio::test]
     async fn grant_consume_flow_is_digest_bound_and_single_use() {
+        let _env = ENV_SERIAL.lock().await;
         let (state, _dir) = state();
         let run = core_domain::LbapId::generate();
 
@@ -499,6 +513,7 @@ mod tests {
         // M4-04 (ADR-044 §1): payments ALSO need the target on the
         // domain allow list, so the auto case carries an https URL AND
         // the operator widens the list via the env surface.
+        let _env = ENV_SERIAL.lock().await;
         std::env::set_var("LBAP_MAX_AUTO_PAYMENT_CENTS", "1000000");
         std::env::set_var("LBAP_APPROVAL_ALLOW_DOMAINS", "acme.example");
         let res = create_request(
