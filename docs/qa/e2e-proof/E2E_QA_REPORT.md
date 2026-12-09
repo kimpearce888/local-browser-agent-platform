@@ -48,13 +48,16 @@ not-yet-built UI pages.
 ## Non-UI proofs
 
 - **sdk_compat_harness stdout** (vs browser-use-sdk==3.12.1): **49 PASS,
-  2 EXPECTED-FAIL (declared gaps: share create/update 501, browser
-  proxy update 501), 0 FAIL** — matrix at `docs/compat/sdk-matrix-latest.json`.
-- **Real artifacts on disk (committed as durable proof)**:
+  2 EXPECTED-FAIL (declared gaps: `integrations.authorize` honest 400
+  for an unconfigured provider and `integrations.disconnect` 404 for
+  nothing-connected — the M7-06 env-contract refusals), 0 FAIL** —
+  matrix at `docs/compat/sdk-matrix-latest.json`.
+- **Real artifacts on disk (committed as durable proof, refreshed from
+  the clean re-run below)**:
   `docs/qa/e2e-proof/artifacts/recording.mp4` — ffprobe: `mov,mp4`
-  container, **h264 1280x576, 8.87 s** — and
-  `docs/qa/e2e-proof/artifacts/network.har` (41 KB redacted HAR 1.2),
-  both produced by the walkthrough's real worker session.
+  container, **h264 1280x576, 23.47 s** — and
+  `docs/qa/e2e-proof/artifacts/network.har` (HAR 1.2, 18 entries,
+  redacted), both produced by the walkthrough's real worker session.
 - **Playwright-over-CDP**: the walkthrough itself is Playwright driving
   Chromium; the platform's own viewer is CDP-over-WS (M1-11) — both
   proven live (human takeover screenshot 05).
@@ -81,9 +84,39 @@ not-yet-built UI pages.
 3. **Blocking stdout read** in the harness (read a live process's
    pipe). Fixed (servers terminate before the log tail is read).
 
-## Remaining for the final green tag
+## Clean re-run — the final uncontaminated proof (2026-12-09, this session)
 
-One clean walkthrough re-run AFTER the zombie-server fix to land the
-ffprobe MP4 proof + the orphan-process count in walkthrough_data.json
-from a single uncontaminated boot (the pipeline is proven; the last
-instrumented run predates the guard).
+The walkthrough was re-run from a single uncontaminated boot (fresh
+temp data root, port guard active, digest-verified pinned CfT
+158.0.8127.107, freshly rebuilt `ui/dist`): **exit 0** —
+`run_terminal_status: "completed"`, **0 uncaught console errors**,
+**0 unexpected 4xx/5xx**, 12/12 screenshots re-captured, and
+`walkthrough_data.json` now carries the full proof set:
+
+- `mp4_artifacts` / `har_artifacts`: 2 recordings + 2 redacted HARs
+  (the run's session AND the follow-up session — both stopped through
+  the real API, both finalized into the artifact store);
+- `ffprobe`: `mov,mp4` container, 23.47 s real recording;
+- `chrome_processes_after_walkthrough: 0`, `orphan_candidate_lines: 0`
+  — clean process-tree teardown proven;
+- `meta.milestone: "v1.0"` / `version: "1.0.0"`, honest stock stealth
+  descriptor;
+- both runs terminal in SQLite (`run_status: completed`) within ~4 s
+  of creation each.
+
+The clean re-run caught and fixed three real harness defects that had
+silently invalidated the previous proof file:
+
+1. **Stale `ui/dist`**: the bundle on disk predated the M7-08 UI (no
+   mutation forms), so the run-creation form could never be found.
+   The dist is now rebuilt from `ui/src` before every walkthrough.
+2. **Pipe-EOF hang**: the server's stdout pipe stayed open via
+   inherited child fds after SIGTERM, blocking the log tail forever.
+   Server stdout now goes to a file; meta/stealth are captured while
+   the server is still alive.
+3. **Same-hash stale poll**: `page.goto` to the URL the page was
+   already on is a same-document navigation — no hashchange, no SPA
+   re-render, so the completion poll read stale body text forever.
+   The poll now `reload()`s each iteration. Also: ALL sessions are
+   stopped through the real API (not just the first), so every
+   recording/HAR finalizes and no tree is left for shutdown to reap.

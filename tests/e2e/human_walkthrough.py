@@ -72,10 +72,12 @@ def main() -> int:
         "LBAP_HAR_CAPTURE": "1",
         "LBAP_RECORDING": "1",
     })
+    server_log_file = tempfile.NamedTemporaryFile(prefix="m8-server-log-", suffix=".txt", delete=False)
+    server_log_file.close()
     server = subprocess.Popen(
         [str(REPO / "target" / "debug" / "lbap-api-server")],
         env=env, cwd=str(REPO),
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        stdout=open(server_log_file.name, "w"), stderr=subprocess.STDOUT, text=True,
     )
     fixture = subprocess.Popen(
         [sys.executable, str(REPO / "tests" / "e2e" / "m8_fixture_llm.py"), FIXTURE_PORT],
@@ -154,7 +156,10 @@ def main() -> int:
             deadline = time.time() + 150
             status = ""
             while time.time() < deadline:
-                page.goto(f"{BASE}/#/runs"); page.wait_for_timeout(2000)
+                # reload() forces the SPA to re-fetch; goto() with the
+                # SAME hash is a same-document navigation — no hashchange,
+                # no re-render, the body text would stay stale forever.
+                page.reload(); page.wait_for_timeout(2000)
                 body = page.inner_text("body")
                 if "completed" in body:
                     status = "completed"
@@ -195,7 +200,6 @@ def main() -> int:
                         _ur.urlopen(req, timeout=30)
                     except Exception as exc:
                         console_errors.append(f"stop {sid}: {exc}")
-                    break
             page.wait_for_timeout(3000)
             # The artifact store nests under the data dir (store-root
             # convention) — search the WHOLE tree for the real files.
@@ -226,15 +230,23 @@ def main() -> int:
 
             browser.close()
 
-        # ---- Non-UI proofs (servers stopped FIRST — reading a live
-        # process's stdout pipe would block until EOF).
+        # ---- Non-UI proofs. Order matters: the meta/stealth probes
+        # need the ALIVE server; the ffprobe/orphan checks need it DEAD
+        # with every session stopped (all trees reaped by the graceful
+        # shutdown). Server stdout goes to a FILE — a pipe would hang
+        # until EOF, and surviving child processes inherit pipe fds.
+        import urllib.request
+        with urllib.request.urlopen(f"{BASE}/api/v1/meta", timeout=5) as r:
+            report["meta"] = json.loads(r.read().decode())
+        with urllib.request.urlopen(f"{BASE}/api/v4/stealth", timeout=5) as r:
+            report["stealth"] = json.loads(r.read().decode())
         server.terminate()
         fixture.terminate()
         try:
             server.wait(timeout=10)
         except Exception:
             server.kill()
-        report["server_logs"] = server_stdout_tail(server)
+        report["server_logs"] = server_log_tail(server_log_file.name)
         if mp4s:
             probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "json", str(mp4s[0])], capture_output=True, text=True)
             report["ffprobe"] = probe.stdout
@@ -242,11 +254,6 @@ def main() -> int:
         orphans = [l for l in ps.stdout.splitlines() if "chrome-linux64/chrome" in l and "--no-sandbox" not in l]
         report["chrome_processes_after_walkthrough"] = len([l for l in ps.stdout.splitlines() if "chrome-linux64/chrome" in l])
         report["orphan_candidate_lines"] = len(orphans)
-        import urllib.request
-        with urllib.request.urlopen(f"{BASE}/api/v1/meta", timeout=5) as r:
-            report["meta"] = json.loads(r.read().decode())
-        with urllib.request.urlopen(f"{BASE}/api/v4/stealth", timeout=5) as r:
-            report["stealth"] = json.loads(r.read().decode())
         Path(REPO / "docs" / "qa" / "e2e-proof" / "walkthrough_data.json").write_text(json.dumps(report, indent=2))
     finally:
         fixture.terminate()
@@ -267,10 +274,10 @@ def main() -> int:
     return 0 if not console_errors and not bad_responses and report.get("run_terminal_status") == "completed" else 1
 
 
-def server_stdout_tail(proc: subprocess.Popen) -> str:
+def server_log_tail(path: str) -> str:
     try:
-        out = proc.stdout.read() if proc.stdout else ""
-        return "\n".join(out.splitlines()[-25:]) if out else ""
+        lines = Path(path).read_text(errors="replace").splitlines()
+        return "\n".join(lines[-25:])
     except Exception:
         return ""
 
