@@ -1,13 +1,15 @@
 /**
  * View renderers for the Local Web Control Plane (M1-10, ADR-020).
  * Each view fetches its own read-model endpoint and renders explicit
- * loading / error / empty / data states. Mutation affordances render
- * disabled with an "M1-11" label — the platform is read-only from the
- * UI until the M1-11 acceptance flow lands.
+ * loading / error / empty / data states. Mutation affordances are REAL
+ * since M7-08 (profiles, runs, sessions) — M9-01 extends that to the
+ * proxy, extension, integration/webhook, approval/secret, and IAM
+ * surfaces. Server refusals render inline (the server is the law);
+ * there are no disabled placeholders anywhere.
  */
 import type { ControlPlaneApi } from "./controlPlane";
 import type { Check } from "./controlPlane";
-import { aggregateOverview, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
+import { aggregateOverview, summarizeDeliveries, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
 import {
   ViewerClient,
   drawFrame,
@@ -82,6 +84,29 @@ function mutationRow(
   text(lbl, label);
   wrap.append(lbl, btn);
   return wrap;
+}
+
+/**
+ * M9-01: a per-row action button (delete/health/toggle/decide) with the
+ * same inline-feedback contract as mutationRow — server refusals render.
+ */
+function rowAction(label: string, action: () => Promise<string>): HTMLButtonElement {
+  const btn = el("button", "row-action");
+  btn.type = "button";
+  text(btn, label);
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    void action()
+      .then((message) => {
+        text(btn, `${label} — ${message}`);
+        btn.disabled = false;
+      })
+      .catch((err: unknown) => {
+        text(btn, `${label} — ${String(err)}`);
+        btn.disabled = false;
+      });
+  });
+  return btn;
 }
 
 function statusBadge(status: Check["status"]): HTMLElement {
@@ -591,4 +616,524 @@ export function renderView(
   for (const [id, node] of Object.entries(views)) {
     (node as HTMLElement).hidden = id !== view;
   }
+}
+
+// ----------------------------------------------------------------- M9-01
+// The five remaining spec pages (TODO M7-08 page list + the QA report's
+// honest mapping note): every surface below sits on a REAL backend route
+// that shipped in M7-04..M7-07 and M3/M5 — the UI now catches up.
+
+// ---------------------------------------------------------------- proxies
+
+export async function renderProxies(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading proxy providers…", "loading");
+  let items;
+  try {
+    items = (await api.proxyProviders()).items;
+  } catch (err) {
+    setStateMessage(container, `Proxy providers unavailable: ${String(err)}`, "error");
+    return;
+  }
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const h of ["Name", "Kind", "URL", "Status", "Latency ms", "Cost/GB ¢", "Actions"]) {
+    const th = el("th");
+    text(th, h);
+    head.append(th);
+  }
+  table.append(head);
+  for (const p of items) {
+    const tr = el("tr");
+    for (const cell of [p.name, p.kind, p.url, p.status, p.latencyMs, p.costPerGbCents]) {
+      const td = el("td");
+      text(td, String(cell));
+      tr.append(td);
+    }
+    const actions = el("td");
+    actions.append(
+      rowAction("health", () =>
+        api
+          .checkProxyProviderHealth(p.id)
+          .then((h) => `${h.status}${h.error ? ` — ${h.error}` : ` (${h.latencyMs}ms)`}`),
+      ),
+      rowAction("delete", () =>
+        api.deleteProxyProvider(p.id).then(() => {
+          void renderProxies(container, api);
+          return "deleted";
+        }),
+      ),
+    );
+    tr.append(actions);
+    table.append(tr);
+  }
+  container.replaceChildren(
+    items.length === 0 ? setStateNote("No proxy providers yet — direct connection is the local default.") : table,
+    mutationRow(
+      "New provider",
+      [
+        { key: "name", placeholder: "provider name" },
+        { key: "kind", placeholder: "kind: http|https|socks5 (default http)" },
+        { key: "url", placeholder: "http://user:pass@host:port" },
+        { key: "username", placeholder: "username (optional)" },
+        { key: "password", placeholder: "password (optional)" },
+      ],
+      "Create",
+      async (values) => {
+        const created = await api.createProxyProvider({
+          name: values.name || "provider",
+          kind: values.kind || "http",
+          url: values.url,
+          username: values.username,
+          password: values.password,
+        });
+        return `provider ${created.id} created`;
+      },
+      () => void renderProxies(container, api),
+    ),
+  );
+}
+
+// ---------------------------------------------- extensions + stealth card
+
+export async function renderExtensions(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading extensions…", "loading");
+  let list;
+  let stealth;
+  const stealthErrors: string[] = [];
+  try {
+    list = await api.extensions();
+  } catch (err) {
+    setStateMessage(container, `Extensions unavailable: ${String(err)}`, "error");
+    return;
+  }
+  try {
+    stealth = await api.stealth();
+  } catch (err) {
+    stealthErrors.push(String(err));
+  }
+  const parts: HTMLElement[] = [];
+  if (stealth) {
+    const card = el("div", "card");
+    const l = el("span");
+    text(
+      l,
+      `Stealth backend: ${stealth.kind} (${stealth.origin}) — locale ${stealth.fingerprint.locale}, tz ${stealth.fingerprint.timezoneId}, viewport ${stealth.fingerprint.viewport[0]}x${stealth.fingerprint.viewport[1]}`,
+    );
+    card.append(l);
+    const note = el("p", "state-note empty");
+    text(note, stealth.honestNote);
+    card.append(note);
+    parts.push(card);
+  } else if (stealthErrors.length > 0) {
+    const card = el("div", "card");
+    text(card, `Stealth descriptor unavailable: ${stealthErrors[0]}`);
+    parts.push(card);
+  }
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const h of ["Name", "Version", "Created", "Actions"]) {
+    const th = el("th");
+    text(th, h);
+    head.append(th);
+  }
+  table.append(head);
+  for (const e of list.items) {
+    const tr = el("tr");
+    for (const cell of [e.name, e.version, e.createdAt]) {
+      const td = el("td");
+      text(td, String(cell));
+      tr.append(td);
+    }
+    const actions = el("td");
+    actions.append(
+      rowAction(e.enabled ? "disable" : "enable", () =>
+        api
+          .setExtensionEnabled(e.id, !e.enabled)
+          .then(() => {
+            void renderExtensions(container, api);
+            return e.enabled ? "disabled" : "enabled";
+          }),
+      ),
+      rowAction("delete", () =>
+        api.deleteExtension(e.id).then(() => {
+          void renderExtensions(container, api);
+          return "deleted";
+        }),
+      ),
+    );
+    tr.append(actions);
+    table.append(tr);
+  }
+  parts.push(
+    list.totalItems === 0 ? setStateNote("No MV3 extensions uploaded yet.") : table,
+    uploadExtensionRow(container, api),
+  );
+  container.replaceChildren(...parts);
+}
+
+function uploadExtensionRow(container: HTMLElement, api: ControlPlaneApi): HTMLElement {
+  const wrap = el("p", "mutation-row");
+  const file = el("input");
+  file.type = "file";
+  file.accept = ".zip";
+  const feedback = el("span", "mutation-feedback");
+  const lbl = el("strong");
+  text(lbl, "Upload MV3 zip");
+  const btn = el("button");
+  btn.type = "button";
+  text(btn, "Upload");
+  btn.addEventListener("click", () => {
+    const picked = file.files?.[0];
+    if (!picked) {
+      text(feedback, " pick a .zip first");
+      wrap.append(feedback);
+      return;
+    }
+    btn.disabled = true;
+    void api
+      .uploadExtension(picked)
+      .then((created) => {
+        text(feedback, ` extension ${created.name} v${created.version} uploaded`);
+        wrap.append(feedback);
+        btn.disabled = false;
+        void renderExtensions(container, api);
+      })
+      .catch((err: unknown) => {
+        text(feedback, ` ${String(err)}`);
+        wrap.append(feedback);
+        btn.disabled = false;
+      });
+  });
+  wrap.append(lbl, file, btn);
+  return wrap;
+}
+
+// -------------------------------------------- integrations + webhooks
+
+export async function renderIntegrations(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading integrations & webhooks…", "loading");
+  let catalog;
+  let hooks;
+  try {
+    [catalog, hooks] = await Promise.all([api.integrations(), api.webhooks()]);
+  } catch (err) {
+    setStateMessage(container, `Integrations & webhooks unavailable: ${String(err)}`, "error");
+    return;
+  }
+  const parts: HTMLElement[] = [];
+  const catTitle = el("h2", "section-h");
+  text(catTitle, "Integration catalog (OAuth2+PKCE, env-configured contract)");
+  const cat = el("table", "data");
+  const catHead = el("tr");
+  for (const h of ["Provider", "Category", "Auth", "Connected", "Actions"]) {
+    const th = el("th");
+    text(th, h);
+    catHead.append(th);
+  }
+  cat.append(catHead);
+  for (const i of catalog.integrations) {
+    const tr = el("tr");
+    for (const cell of [i.display_name, i.category, i.auth_type, i.is_connected ? "yes" : "no"]) {
+      const td = el("td");
+      text(td, String(cell));
+      tr.append(td);
+    }
+    const actions = el("td");
+    if (i.is_connected) {
+      actions.append(
+        rowAction("disconnect", () =>
+          api.disconnectIntegration(i.provider).then(() => {
+            void renderIntegrations(container, api);
+            return "disconnected";
+          }),
+        ),
+      );
+    } else {
+      const td = el("span");
+      text(td, "connect via POST /authorize (env-configured OAuth contract)");
+      actions.append(td);
+    }
+    tr.append(actions);
+    cat.append(tr);
+  }
+  parts.push(catTitle, cat);
+
+  const hookHead = el("h2", "section-h");
+  text(hookHead, "Signed outbound webhooks");
+  parts.push(hookHead);
+  if (hooks.items.length === 0) {
+    parts.push(setStateNote("No webhooks registered yet."));
+  } else {
+    for (const w of hooks.items) {
+      const section = el("div", "card");
+      const head = el("div", "check-head");
+      const label = el("strong");
+      text(label, `${w.format} → ${w.url}`);
+      const badge = el("span", `badge badge-${w.enabled ? "ok" : "warn"}`);
+      text(badge, w.enabled ? "enabled" : "disabled");
+      const secret = el("span");
+      text(secret, w.hasSecret ? "HMAC secret set" : "no secret (unsigned)");
+      head.append(label, badge, secret);
+      section.append(head);
+      const actions = el("p", "mutation-row");
+      actions.append(
+        rowAction(w.enabled ? "disable" : "enable", () =>
+          api.setWebhookEnabled(w.id, !w.enabled).then(() => {
+            void renderIntegrations(container, api);
+            return w.enabled ? "disabled" : "enabled";
+          }),
+        ),
+        rowAction("test", () => api.testWebhook(w.id).then(() => "test event dispatched")),
+        rowAction("delete", () =>
+          api.deleteWebhook(w.id).then(() => {
+            void renderIntegrations(container, api);
+            return "deleted";
+          }),
+        ),
+      );
+      section.append(actions);
+      try {
+        const ledger = await api.webhookDeliveries(w.id);
+        const summary = summarizeDeliveries(ledger.items);
+        const line = el("p", "state-note empty");
+        text(
+          line,
+          `deliveries: ${summary.delivered} delivered · ${summary.failed} failed (retry scheduled) · ${summary.pending} pending — of ${summary.total}`,
+        );
+        section.append(line);
+        const dt = el("table", "data");
+        const dh = el("tr");
+        for (const h of ["Event", "Status", "Attempts", "Response", "Last error"]) {
+          const th = el("th");
+          text(th, h);
+          dh.append(th);
+        }
+        dt.append(dh);
+        for (const d of ledger.items.slice(0, 10)) {
+          const tr = el("tr");
+          for (const cell of [d.event, d.status, d.attempts, d.responseCode ?? "—", d.lastError ?? "—"]) {
+            const td = el("td");
+            text(td, String(cell));
+            tr.append(td);
+          }
+          dt.append(tr);
+        }
+        section.append(dt);
+      } catch (err) {
+        const line = el("p", "state-note error");
+        text(line, `delivery ledger unavailable: ${String(err)}`);
+        section.append(line);
+      }
+      parts.push(section);
+    }
+  }
+  parts.push(
+    mutationRow(
+      "New webhook",
+      [
+        { key: "url", placeholder: "https://receiver.example/hook" },
+        { key: "secret", placeholder: "HMAC secret (optional but recommended)" },
+      ],
+      "Create",
+      async (values) => {
+        const created = await api.createWebhook(values.url, values.secret || undefined);
+        return `webhook ${created.id} created`;
+      },
+      () => void renderIntegrations(container, api),
+    ),
+  );
+  container.replaceChildren(...parts);
+}
+
+// ----------------------------------------------- approvals + secrets
+
+export async function renderApprovals(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Approvals are listed per run — enter a run id.", "loading");
+  const runRow = el("p", "mutation-row");
+  const runInput = el("input");
+  runInput.type = "text";
+  runInput.placeholder = "run id (list approvals for that run)";
+  const runBtn = el("button");
+  runBtn.type = "button";
+  text(runBtn, "List approvals");
+  const runFeedback = el("span", "mutation-feedback");
+  const results = el("div");
+  runBtn.addEventListener("click", () => {
+    const runId = runInput.value.trim();
+    if (!runId) {
+      text(runFeedback, " a run id is required");
+      runRow.append(runFeedback);
+      return;
+    }
+    results.replaceChildren();
+    void api
+      .approvalsForRun(runId)
+      .then(({ approvals }) => {
+        if (approvals.length === 0) {
+          results.append(setStateNote("No approval requests recorded for this run."));
+          return;
+        }
+        const table = el("table", "data");
+        const head = el("tr");
+        for (const h of ["Action", "Status", "Created", "Actions"]) {
+          const th = el("th");
+          text(th, h);
+          head.append(th);
+        }
+        table.append(head);
+        for (const a of approvals) {
+          const tr = el("tr");
+          for (const cell of [a.action_kind, a.status, a.created_at]) {
+            const td = el("td");
+            text(td, String(cell));
+            tr.append(td);
+          }
+          const actions = el("td");
+          if (a.status === "pending") {
+            actions.append(
+              rowAction("grant", () =>
+                api.grantApproval(a.id).then(() => {
+                  runBtn.click();
+                  return "granted";
+                }),
+              ),
+              rowAction("deny", () =>
+                api.denyApproval(a.id).then(() => {
+                  runBtn.click();
+                  return "denied";
+                }),
+              ),
+            );
+          } else {
+            const decided = el("span");
+            text(decided, "terminal");
+            actions.append(decided);
+          }
+          tr.append(actions);
+          table.append(tr);
+        }
+        results.append(table);
+      })
+      .catch((err: unknown) => {
+        results.append(setStateNote(`Approvals unavailable: ${String(err)}`, "error"));
+      });
+  });
+  runRow.append(runInput, runBtn);
+  container.replaceChildren(runRow, results);
+
+  const secretHead = el("h2", "section-h");
+  text(secretHead, "Secrets vault (metadata only — values never leave the vault)");
+  let secrets;
+  try {
+    secrets = (await api.secrets()).secrets;
+  } catch (err) {
+    container.append(el("h2", "section-h"), setStateNote(`Secrets unavailable: ${String(err)}`, "error"));
+    return;
+  }
+  const parts: HTMLElement[] = [secretHead];
+  if (secrets.length === 0) {
+    parts.push(setStateNote("Vault is empty — create the first secret below."));
+  } else {
+    const table = el("table", "data");
+    const head = el("tr");
+    for (const h of ["Name", "Kind", "Domain binding", "Updated", "Actions"]) {
+      const th = el("th");
+      text(th, h);
+      head.append(th);
+    }
+    table.append(head);
+    for (const s of secrets) {
+      const tr = el("tr");
+      for (const cell of [s.name, s.kind, s.domain_binding ?? "—", s.updated_at]) {
+        const td = el("td");
+        text(td, String(cell));
+        tr.append(td);
+      }
+      const actions = el("td");
+      actions.append(
+        rowAction("delete", () =>
+          api.deleteSecret(s.id).then(() => {
+            void renderApprovals(container, api);
+            return "deleted";
+          }),
+        ),
+      );
+      tr.append(actions);
+      table.append(tr);
+    }
+    parts.push(table);
+  }
+  parts.push(
+    mutationRow(
+      "New secret",
+      [
+        { key: "name", placeholder: "secret name" },
+        { key: "kind", placeholder: "kind: credential|totp|opaque (default opaque)" },
+        { key: "value", placeholder: "secret value (sealed into the vault)" },
+      ],
+      "Create",
+      async (values) => {
+        const created = await api.createSecret(values.name, values.kind || "opaque", values.value);
+        return `secret ${created.id ?? ""} created`.trim();
+      },
+      () => void renderApprovals(container, api),
+    ),
+  );
+  container.append(...parts);
+}
+
+function setStateNote(message: string, kind: "empty" | "error" = "empty"): HTMLElement {
+  const note = el("p", `state-note ${kind}`);
+  text(note, message);
+  return note;
+}
+
+// ------------------------------------------------------------- audit/IAM
+
+export async function renderAudit(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Checking IAM identity & audit chain…", "loading");
+  const parts: HTMLElement[] = [];
+  try {
+    const me = await api.iamMe();
+    const card = el("div", "card");
+    const head = el("div", "check-head");
+    const label = el("strong");
+    text(label, me.user.email);
+    const badge = el("span", `badge badge-${me.user.platform_admin ? "ok" : "warn"}`);
+    text(badge, me.user.platform_admin ? "platform admin" : "member");
+    head.append(label, badge);
+    card.append(head);
+    const line = el("p", "state-note empty");
+    text(
+      line,
+      `token "${me.token.name}" — scopes: ${me.token.scopes.join(", ") || "(none)"}`,
+    );
+    card.append(line);
+    parts.push(card);
+  } catch (err) {
+    const card = el("div", "card");
+    text(
+      card,
+      `IAM identity unavailable (${String(err)}) — the /api/v1/iam management surface ALWAYS requires a valid lbap_ API token (fail-closed, even when LBAP_IAM_REQUIRED is off).`,
+    );
+    parts.push(card);
+  }
+  try {
+    const verdict = await api.auditVerify();
+    const card = el("div", "card");
+    const badge = el("span", `badge badge-${verdict.ok ? "ok" : "fail"}`);
+    text(badge, verdict.ok ? "audit chain verified" : "audit chain BROKEN");
+    card.append(badge);
+    if (verdict.audit_chain_head) {
+      const line = el("p", "state-note empty");
+      text(line, `chain head: ${verdict.audit_chain_head}`);
+      card.append(line);
+    }
+    parts.push(card);
+  } catch (err) {
+    const card = el("div", "card");
+    text(card, `Audit chain verify unavailable (${String(err)}) — same fail-closed token gate.`);
+    parts.push(card);
+  }
+  container.replaceChildren(...parts);
 }

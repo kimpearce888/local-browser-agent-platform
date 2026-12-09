@@ -18,6 +18,11 @@ export const VIEWS = [
   "profiles",
   "models",
   "diagnostics",
+  "proxies",
+  "extensions",
+  "integrations",
+  "approvals",
+  "audit",
 ] as const;
 
 export type ViewId = (typeof VIEWS)[number];
@@ -27,6 +32,36 @@ export function viewFromHash(hash: string): ViewId {
   const raw = hash.replace(/^#\/?/, "");
   return (VIEWS as readonly string[]).includes(raw) ? (raw as ViewId) : "overview";
 }
+
+// ------------------------------------------------- webhook ledger summary
+
+export interface DeliveryStatusLike {
+  status: string;
+}
+
+export interface DeliverySummary {
+  delivered: number;
+  failed: number;
+  pending: number;
+  total: number;
+}
+
+/**
+ * M9-01: classify webhook-delivery ledger rows into the three REAL
+ * statuses the pump writes ("pending" = queued or awaiting retry,
+ * "delivered", "failed"). Unknown statuses are honest "pending" so a
+ * future server-side status never silently vanishes from the counts.
+ */
+export function summarizeDeliveries(rows: DeliveryStatusLike[]): DeliverySummary {
+  const summary: DeliverySummary = { delivered: 0, failed: 0, pending: 0, total: rows.length };
+  for (const row of rows) {
+    if (row.status === "delivered") summary.delivered += 1;
+    else if (row.status === "failed") summary.failed += 1;
+    else summary.pending += 1;
+  }
+  return summary;
+}
+
 
 // ------------------------------------------------------------------ wizard
 

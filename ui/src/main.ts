@@ -3,11 +3,16 @@ import { ControlPlaneApi } from "./controlPlane";
 import {
   buildViewer,
   renderAgents,
+  renderApprovals,
+  renderAudit,
   renderBrowsers,
   renderDiagnostics,
+  renderExtensions,
+  renderIntegrations,
   renderModels,
   renderOverview,
   renderProfiles,
+  renderProxies,
   renderRuns,
   renderSessions,
   renderView,
@@ -42,6 +47,11 @@ function labelFor(view: ViewId): string {
     profiles: "Profiles",
     models: "Models & Qualification",
     diagnostics: "Diagnostics",
+    proxies: "Proxies",
+    extensions: "Extensions & Stealth",
+    integrations: "Integrations & Webhooks",
+    approvals: "Approvals & Secrets",
+    audit: "Audit & IAM",
   };
   return labels[view];
 }
@@ -64,6 +74,11 @@ function wireControlPlane(): void {
     profiles: document.createElement("section"),
     models: document.createElement("section"),
     diagnostics: document.createElement("section"),
+    proxies: document.createElement("section"),
+    extensions: document.createElement("section"),
+    integrations: document.createElement("section"),
+    approvals: document.createElement("section"),
+    audit: document.createElement("section"),
   };
   const loaders: Record<ViewId, () => Promise<void>> = {
     overview: () => renderOverview(views.overview, api, viewer.target),
@@ -75,6 +90,11 @@ function wireControlPlane(): void {
     profiles: () => renderProfiles(views.profiles, api),
     models: () => renderModels(views.models, api),
     diagnostics: () => renderDiagnostics(views.diagnostics, api),
+    proxies: () => renderProxies(views.proxies, api),
+    extensions: () => renderExtensions(views.extensions, api),
+    integrations: () => renderIntegrations(views.integrations, api),
+    approvals: () => renderApprovals(views.approvals, api),
+    audit: () => renderAudit(views.audit, api),
   };
   for (const section of Object.values(views)) app.append(section);
 

@@ -74,3 +74,9 @@
 |---|---|---|---|
 | **M8-01** Boot the real app (api-server serving ui/dist, fresh SQLite, real CfT Chromium + host_worker + browser-use, local fixture site + mock LLM); Playwright human walkthrough 1440x900; 12 real screenshots; non-UI proofs (sdk harness, ffprobe MP4, orphan check, zero telemetry, strict status) | 2026-12-09 | run completed through the UI form (102 run_events); 0 uncaught console errors + 0 unexpected 4xx/5xx; walkthrough caught+fixed real static-asset 404 bug + port-collision guard; artifacts recording.mp4 (ffprobe h264) + network.har committed; final clean re-run proof data landed this session (see walkthrough_data.json + E2E_QA_REPORT.md) | 6e43290 / c98c490 (tag v1.0.0-verified) |
 
+## Post-v1.0 Hardening
+
+| Task | Completed (UTC) | Evidence & Verification | Commit |
+|---|---|---|---|
+| **M9-01** The five missing M7-08 spec pages as REAL UI views over shipped routes: Proxies (CRUD + chain health), Extensions & Stealth (multipart upload + honest descriptor), Integrations & Webhooks (catalog + disconnect + webhook CRUD/test + delivery ledger), Approvals & Secrets (per-run grant/deny + vault metadata-only CRUD), Audit & IAM (fail-closed 401 as honest state) | 2026-12-09 | tsc+eslint clean; vitest 25-0; vite build 30.14 kB; strict PASS; WIRE SMOKE vs REAL server (proxies create→health→delete, vault value-sealed metadata render, catalog, EXPECTED-401 modeling) SMOKE PASS | this commit |
+

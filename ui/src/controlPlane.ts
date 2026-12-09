@@ -1,8 +1,10 @@
 /**
  * Typed client for the control plane (M1-10 read model, ADR-020; M7-08
  * adds the REAL write surface — profiles, runs, sessions — plus the
- * stealth descriptor and webhook ledger. Writes go through the same
- * v4 API the tests drive; the server is the law, refusals render.
+ * stealth descriptor and webhook ledger; M9-01 adds the proxy provider,
+ * extension, integration, approval, secret, and IAM surfaces). Writes
+ * go through the same v4 API the tests drive; the server is the law,
+ * refusals render.
  */
 
 export interface Check {
@@ -105,6 +107,7 @@ export interface WebhookRow {
   format: string;
   enabled: boolean;
   createdAt: string;
+  hasSecret?: boolean;
 }
 
 export interface WebhookDelivery {
@@ -116,6 +119,88 @@ export interface WebhookDelivery {
   responseCode?: number | null;
   lastError?: string | null;
   createdAt: string;
+}
+
+// ------------------------------------------------- M9-01 read/write models
+
+export interface ProxyProviderRow {
+  id: string;
+  name: string;
+  kind: string;
+  url: string;
+  username: string;
+  /** The server masks secrets — a literal "••••" when set. */
+  password: string;
+  country: string;
+  sticky: boolean;
+  costPerGbCents: number;
+  status: string;
+  latencyMs: number;
+}
+
+export interface ProxyProviderHealth {
+  status: "healthy" | "unhealthy";
+  latencyMs: number;
+  targetUrl: string;
+  error?: string | null;
+}
+
+export interface ExtensionRow {
+  id: string;
+  name: string;
+  version: string;
+  sha256?: string;
+  size?: number;
+  enabled?: boolean;
+  createdAt: string;
+}
+
+export interface ExtensionList {
+  items: ExtensionRow[];
+  totalItems: number;
+  pageNumber: number;
+  pageSize: number;
+}
+
+export interface IntegrationRow {
+  provider: string;
+  display_name: string;
+  description: string;
+  category: string;
+  is_connected: boolean;
+  auth_type: string;
+}
+
+export interface ApprovalRow {
+  id: string;
+  run_id: string;
+  session_id?: string | null;
+  action_kind: string;
+  action_digest: string;
+  status: string;
+  created_at: string;
+  decided_at?: string | null;
+  consumed_at?: string | null;
+}
+
+export interface SecretMetadataRow {
+  id: string;
+  name: string;
+  kind: string;
+  domain_binding?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IamMe {
+  user: { id: string; email: string; platform_admin: boolean };
+  token: { id: string; name: string; scopes: string[] };
+}
+
+export interface AuditVerify {
+  ok: boolean;
+  audit_chain_head?: string | null;
+  error?: string;
 }
 
 export class QueryError extends Error {
@@ -216,5 +301,109 @@ export class ControlPlaneApi {
     return this.getJson<{ items: WebhookDelivery[] }>(
       `/api/v4/webhooks/${encodeURIComponent(webhookId)}/deliveries`,
     );
+  }
+
+  // ------------------------------------------- reads/writes (M9-01 pages)
+
+  proxyProviders(): Promise<{ items: ProxyProviderRow[] }> {
+    return this.getJson<{ items: ProxyProviderRow[] }>("/api/v4/proxies/providers");
+  }
+
+  createProxyProvider(values: Record<string, string>): Promise<ProxyProviderRow> {
+    return this.sendJson("POST", "/api/v4/proxies/providers", values);
+  }
+
+  deleteProxyProvider(providerId: string): Promise<unknown> {
+    return this.sendJson("DELETE", `/api/v4/proxies/providers/${encodeURIComponent(providerId)}`);
+  }
+
+  checkProxyProviderHealth(providerId: string): Promise<ProxyProviderHealth> {
+    // The handler's Json extractor needs a body — {} uses the default target.
+    return this.sendJson("POST", `/api/v4/proxies/providers/${encodeURIComponent(providerId)}/health`, {});
+  }
+
+  extensions(): Promise<ExtensionList> {
+    return this.getJson<ExtensionList>("/api/v4/extensions?pageSize=100");
+  }
+
+  /** Multipart upload — the ONLY form-encoded write (zip bytes + name). */
+  uploadExtension(file: File): Promise<ExtensionRow> {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return this.sendForm<ExtensionRow>("POST", "/api/v4/extensions", form);
+  }
+
+  setExtensionEnabled(extensionId: string, enabled: boolean): Promise<unknown> {
+    return this.sendJson("PATCH", `/api/v4/extensions/${encodeURIComponent(extensionId)}`, { enabled });
+  }
+
+  deleteExtension(extensionId: string): Promise<unknown> {
+    return this.sendJson("DELETE", `/api/v4/extensions/${encodeURIComponent(extensionId)}`);
+  }
+
+  integrations(): Promise<{ integrations: IntegrationRow[] }> {
+    return this.getJson<{ integrations: IntegrationRow[] }>("/api/v4/integrations");
+  }
+
+  disconnectIntegration(provider: string): Promise<unknown> {
+    return this.sendJson("POST", `/api/v4/integrations/${encodeURIComponent(provider)}/disconnect`);
+  }
+
+  createWebhook(url: string, secret?: string): Promise<WebhookRow> {
+    return this.sendJson("POST", "/api/v4/webhooks", { url, secret: secret ?? "" });
+  }
+
+  setWebhookEnabled(webhookId: string, enabled: boolean): Promise<unknown> {
+    return this.sendJson("PATCH", `/api/v4/webhooks/${encodeURIComponent(webhookId)}`, { enabled });
+  }
+
+  deleteWebhook(webhookId: string): Promise<unknown> {
+    return this.sendJson("DELETE", `/api/v4/webhooks/${encodeURIComponent(webhookId)}`);
+  }
+
+  testWebhook(webhookId: string): Promise<unknown> {
+    return this.sendJson("POST", `/api/v4/webhooks/${encodeURIComponent(webhookId)}/test`);
+  }
+
+  approvalsForRun(runId: string): Promise<{ ok: boolean; approvals: ApprovalRow[] }> {
+    return this.getJson<{ ok: boolean; approvals: ApprovalRow[] }>(
+      `/api/v4/approvals?runId=${encodeURIComponent(runId)}`,
+    );
+  }
+
+  /** Each endpoint injects its own {grant: …} body — pick the right one. */
+  grantApproval(approvalId: string): Promise<unknown> {
+    return this.sendJson("POST", `/api/v4/approvals/${encodeURIComponent(approvalId)}/grant`, {});
+  }
+
+  denyApproval(approvalId: string): Promise<unknown> {
+    return this.sendJson("POST", `/api/v4/approvals/${encodeURIComponent(approvalId)}/deny`, {});
+  }
+
+  secrets(): Promise<{ ok: boolean; secrets: SecretMetadataRow[] }> {
+    return this.getJson<{ ok: boolean; secrets: SecretMetadataRow[] }>("/api/v1/secrets");
+  }
+
+  createSecret(name: string, kind: string, value: string): Promise<{ ok?: boolean; id?: string }> {
+    return this.sendJson("POST", "/api/v1/secrets", { name, kind, value });
+  }
+
+  deleteSecret(secretId: string): Promise<unknown> {
+    return this.sendJson("DELETE", `/api/v1/secrets/${encodeURIComponent(secretId)}`);
+  }
+
+  iamMe(): Promise<IamMe> {
+    return this.getJson<IamMe>("/api/v1/iam/me");
+  }
+
+  auditVerify(): Promise<AuditVerify> {
+    return this.getJson<AuditVerify>("/api/v1/iam/audit/verify");
+  }
+
+  /** Multipart variant of sendJson — no Content-Type (browser sets the boundary). */
+  private async sendForm<T>(method: string, path: string, form: FormData): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, { method, headers: { Accept: "application/json" }, body: form });
+    if (!res.ok) throw new QueryError(path, res.status);
+    return (await res.json().catch(() => ({}))) as T;
   }
 }
