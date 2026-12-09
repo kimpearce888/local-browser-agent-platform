@@ -855,7 +855,23 @@ async fn browsers_report_the_real_session_surface() {
     )
     .await;
     assert_eq!(proxy["mode"], "direct");
-    // Proxy updates are M2-06 — honest 501 with a pointer.
+    // M7-04 (ADR-060): the M2-06-era 501 is GONE — proxy assignment is
+    // real. Hermetic environment: no chain assigned, so `direct` tears
+    // nothing down and the view stays honest (mode direct, zero bytes).
+    let patched = assert_v4(
+        &doc,
+        app,
+        "PATCH",
+        &format!("/api/v4/browsers/{id}/proxy"),
+        Some(serde_json::json!({"mode": "direct"})),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(patched["mode"], "direct");
+    assert!(patched["localProxy"].is_null());
+    // A custom assignment WITHOUT an upstream spec is a real 400 now
+    // (input validation), not a 501.
     assert_v4(
         &doc,
         app,
@@ -863,7 +879,7 @@ async fn browsers_report_the_real_session_surface() {
         &format!("/api/v4/browsers/{id}/proxy"),
         Some(serde_json::json!({"mode": "custom"})),
         None,
-        StatusCode::NOT_IMPLEMENTED,
+        StatusCode::BAD_REQUEST,
     )
     .await;
     // Stop the browser (action mapping to the session graph).

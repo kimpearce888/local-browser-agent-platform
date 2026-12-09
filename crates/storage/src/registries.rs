@@ -328,7 +328,11 @@ impl ExtensionStore {
             )?;
             Ok(conn.changes() > 0)
         })?;
-        Ok(if changed { Self::get(db, extension_id)? } else { None })
+        Ok(if changed {
+            Self::get(db, extension_id)?
+        } else {
+            None
+        })
     }
 
     pub fn delete(db: &Db, extension_id: LbapId) -> Result<Option<String>, StorageError> {

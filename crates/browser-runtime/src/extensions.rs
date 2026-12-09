@@ -7,7 +7,7 @@
 //! `--load-extension`. Zip-slip entries are rejected; the manifest MUST
 //! declare `manifest_version: 3` (honest MV3-only support).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
@@ -24,12 +24,14 @@ pub fn verify_and_unpack(
     if manifest.is_file() {
         return Ok(()); // cached: pin verified at first unpack
     }
-    let bytes = std::fs::read(zip_path)
-        .map_err(|e| format!("extension zip unreadable: {e}"))?;
+    let bytes = std::fs::read(zip_path).map_err(|e| format!("extension zip unreadable: {e}"))?;
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let digest = hasher.finalize();
-    let got = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let got = digest
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     if !got.eq_ignore_ascii_case(expected_sha256.trim()) {
         return Err(format!(
             "extension sha256 mismatch: pinned {expected_sha256}, got {got}"
@@ -43,16 +45,13 @@ pub fn verify_and_unpack(
     let staging = staging_parent.join(format!(
         ".unpack-{}-{}",
         std::process::id(),
-        dest.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("ext")
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("ext")
     ));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| format!("staging dir: {e}"))?;
 
     let file = std::fs::File::open(zip_path).map_err(|e| format!("zip open: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("zip open archive: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("zip open archive: {e}"))?;
     let mut manifest_found = false;
     for i in 0..archive.len() {
         let mut entry = archive
@@ -73,7 +72,7 @@ pub fn verify_and_unpack(
             .map_err(|e| format!("entry file {}: {e}", name.display()))?;
         std::io::copy(&mut entry, &mut out)
             .map_err(|e| format!("entry copy {}: {e}", name.display()))?;
-        if name == PathBuf::from("manifest.json") {
+        if name == std::path::Path::new("manifest.json") {
             manifest_found = true;
         }
     }
@@ -85,9 +84,13 @@ pub fn verify_and_unpack(
     // the unpack has not been renamed into dest yet).
     let manifest_text = std::fs::read_to_string(staging.join("manifest.json"))
         .map_err(|e| format!("manifest read: {e}"))?;
-    let manifest_json: serde_json::Value = serde_json::from_str(&manifest_text)
-        .map_err(|e| format!("manifest parse: {e}"))?;
-    if manifest_json.get("manifest_version").and_then(serde_json::Value::as_i64) != Some(3) {
+    let manifest_json: serde_json::Value =
+        serde_json::from_str(&manifest_text).map_err(|e| format!("manifest parse: {e}"))?;
+    if manifest_json
+        .get("manifest_version")
+        .and_then(serde_json::Value::as_i64)
+        != Some(3)
+    {
         let _ = std::fs::remove_dir_all(&staging);
         return Err("extension is not Manifest V3 (manifest_version != 3)".to_string());
     }
@@ -106,7 +109,8 @@ mod tests {
         let file = std::fs::File::create(&path).expect("zip file");
         let mut zip = zip::ZipWriter::new(file);
         let opts: zip::write::SimpleFileOptions = Default::default();
-        zip.start_file("manifest.json", opts).expect("manifest entry");
+        zip.start_file("manifest.json", opts)
+            .expect("manifest entry");
         zip.write_all(br#"{"manifest_version": 3, "name": "t", "version": "1.0.0"}"#)
             .expect("manifest bytes");
         zip.start_file("background.js", opts).expect("bg entry");
@@ -115,7 +119,13 @@ mod tests {
         let mut hasher = Sha256::new();
         hasher.update(std::fs::read(&path).expect("zip read"));
         let digest = hasher.finalize();
-        (path, digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        (
+            path,
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        )
     }
 
     #[test]
@@ -136,8 +146,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         let (zip_path, _sha) = mv3_zip(dir.path());
         let dest = dir.path().join("unpacked2");
-        let err =
-            verify_and_unpack(&zip_path, "0000", &dest).expect_err("must reject");
+        let err = verify_and_unpack(&zip_path, "0000", &dest).expect_err("must reject");
         assert!(err.contains("sha256 mismatch"), "{err}");
         assert!(!dest.exists());
     }
@@ -157,7 +166,10 @@ mod tests {
         let mut hasher = Sha256::new();
         hasher.update(std::fs::read(&zip_path).expect("read"));
         let digest = hasher.finalize();
-        let sha = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let sha = digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         let err = verify_and_unpack(&zip_path, &sha, &dir.path().join("out"))
             .expect_err("must reject MV2");
         assert!(err.contains("Manifest V3"), "{err}");
@@ -177,7 +189,10 @@ mod tests {
         let mut hasher = Sha256::new();
         hasher.update(std::fs::read(&zip_path).expect("read"));
         let digest = hasher.finalize();
-        let sha = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let sha = digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         let err = verify_and_unpack(&zip_path, &sha, &dir.path().join("out"))
             .expect_err("must reject zip-slip");
         assert!(err.contains("escapes"), "{err}");

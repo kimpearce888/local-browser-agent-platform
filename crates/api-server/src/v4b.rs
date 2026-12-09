@@ -1222,7 +1222,11 @@ pub(crate) fn resolve_launch_extensions(
             skipped.push(raw_id.clone());
             continue;
         }
-        let dest = state.config.data_root.join("extensions").join(id.to_string());
+        let dest = state
+            .config
+            .data_root
+            .join("extensions")
+            .join(id.to_string());
         match browser_runtime::extensions::verify_and_unpack(
             std::path::Path::new(&row.path),
             &row.sha256,

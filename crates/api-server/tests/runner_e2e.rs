@@ -817,7 +817,8 @@ async fn m7_real_worker_run_completes_and_cancels() {
         let writer = std::io::Cursor::new(&mut zip_buf);
         let mut zip = zip::ZipWriter::new(writer);
         let opts: zip::write::SimpleFileOptions = Default::default();
-        zip.start_file("manifest.json", opts).expect("manifest entry");
+        zip.start_file("manifest.json", opts)
+            .expect("manifest entry");
         std::io::Write::write_all(&mut zip, manifest_json).expect("manifest bytes");
         zip.start_file("background.js", opts).expect("bg entry");
         std::io::Write::write_all(&mut zip, b"// service worker").expect("bg bytes");
@@ -843,7 +844,10 @@ async fn m7_real_worker_run_completes_and_cancels() {
         .await
         .expect("upload extension json");
     let ext_id = uploaded["id"].as_str().expect("extension id").to_string();
-    assert_eq!(uploaded["enabled"], false, "extensions start disabled until reviewed");
+    assert_eq!(
+        uploaded["enabled"], false,
+        "extensions start disabled until reviewed"
+    );
     // Enable it (permission review accepted) via the update surface.
     let enabled: Value = client
         .patch(format!("{base}/api/v4/extensions/{ext_id}"))
@@ -929,7 +933,11 @@ async fn m7_real_worker_run_completes_and_cancels() {
         .join("extensions")
         .join(&ext_id)
         .join("manifest.json");
-    assert!(manifest_path.is_file(), "extension unpacked to {}", manifest_path.display());
+    assert!(
+        manifest_path.is_file(),
+        "extension unpacked to {}",
+        manifest_path.display()
+    );
     eprintln!("[m7] extension loaded + flags verified");
 
     let _ = client
