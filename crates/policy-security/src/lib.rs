@@ -4,6 +4,8 @@
 //! HTTP proxy engine, split-sandbox controller, and vault grow here in M3.
 
 pub mod approvals;
+pub mod chain;
+pub use chain::{spawn_chain_proxy, ChainProxyHandle, ChainStats, Upstream};
 pub mod egress;
 pub mod gateway;
 pub mod netd;

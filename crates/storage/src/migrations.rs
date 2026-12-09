@@ -180,6 +180,23 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
             updated_at    TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS proxy_providers (
+            id               TEXT PRIMARY KEY,
+            name             TEXT NOT NULL,
+            kind             TEXT NOT NULL,
+            url              TEXT NOT NULL DEFAULT '',
+            username         TEXT,
+            password         TEXT,
+            country          TEXT,
+            sticky           INTEGER NOT NULL DEFAULT 0,
+            cost_per_gb_cents INTEGER,
+            status           TEXT NOT NULL DEFAULT 'unknown',
+            latency_ms       INTEGER,
+            last_checked_at  TEXT,
+            created_at       TEXT NOT NULL,
+            updated_at       TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS extensions (
             id         TEXT PRIMARY KEY,
             name       TEXT NOT NULL,

@@ -135,6 +135,19 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
             "/api/v4/browsers/{session_id}/proxy",
             get(get_browser_proxy).patch(update_browser_proxy),
         )
+        // M7-04 (ADR-060): proxy provider registry + health checks.
+        .route(
+            "/api/v4/proxies/providers",
+            get(list_proxy_providers).post(create_proxy_provider),
+        )
+        .route(
+            "/api/v4/proxies/providers/{provider_id}",
+            axum::routing::patch(update_proxy_provider).delete(delete_proxy_provider),
+        )
+        .route(
+            "/api/v4/proxies/providers/{provider_id}/health",
+            axum::routing::post(check_proxy_provider_health),
+        )
         // profiles
         .route("/api/v4/profiles", get(list_profiles).post(create_profile))
         .route(
@@ -1203,13 +1216,15 @@ fetch('./session').then(r => {{ if (!r.ok) throw new Error('unavailable'); retur
 
 /// Re-exported for the v4b half of the facade.
 pub use crate::v4b::{
-    authorize_integration, create_browser_session, create_network_policy, create_profile,
-    create_workspace, delete_extension, delete_network_policy, delete_profile, delete_workspace,
-    delete_workspace_file, disconnect_integration, download_workspace_file, get_browser_proxy,
-    get_browser_session, get_extension, get_network_policy, get_profile, get_workspace,
-    get_workspace_size, integration_status, list_browser_downloads, list_browser_sessions,
-    list_extensions, list_integration_categories, list_integrations, list_network_policies,
-    list_profiles, list_workspace_files, stripe_link_status, submit_feedback, update_browser_proxy,
-    update_browser_session, update_network_policy, update_profile, update_workspace,
+    authorize_integration, check_proxy_provider_health, create_browser_session,
+    create_network_policy, create_profile, create_proxy_provider, create_workspace,
+    delete_extension, delete_network_policy, delete_profile, delete_proxy_provider,
+    delete_workspace, delete_workspace_file, disconnect_integration, download_workspace_file,
+    get_browser_proxy, get_browser_session, get_extension, get_network_policy, get_profile,
+    get_workspace, get_workspace_size, integration_status, list_browser_downloads,
+    list_browser_sessions, list_extensions, list_integration_categories, list_integrations,
+    list_network_policies, list_profiles, list_proxy_providers, list_workspace_files,
+    stripe_link_status, submit_feedback, update_browser_proxy, update_browser_session,
+    update_network_policy, update_profile, update_proxy_provider, update_workspace,
     upload_extension, upload_workspace_files,
 };

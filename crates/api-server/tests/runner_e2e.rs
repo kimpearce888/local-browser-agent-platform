@@ -54,11 +54,11 @@ async fn serve_fixture_llm(port_cell: std::sync::Arc<std::sync::atomic::AtomicU1
             .unwrap_or(false);
         let message = if is_agent_turn {
             let turn = AGENT_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if turn == 0 || turn == 2 {
-                // 1.0.9 is a REPL agent: `python` runs against the live
-                // page (raw cdp() pre-imported). Cell 1 NAVIGATES — a
-                // real page load whose Network.* events the session's
-                // HAR collector collapses into entries. Cell 2 delivers.
+            // Cells 0-2 (run 1) / 4-6 (run 2) NAVIGATE — the REPL cell
+            // races the daemon on a cold page, so retries are built in.
+            // Later cells deliver via the real `finish` tool.
+            let nav_cells: &[usize] = if turn < 3 { &[0, 1, 2] } else { &[4, 5, 6] };
+            if nav_cells.contains(&turn) {
                 let url = format!(
                     "http://127.0.0.1:{}/fixture",
                     port_cell.load(std::sync::atomic::Ordering::SeqCst)
@@ -564,6 +564,245 @@ async fn m7_real_worker_run_completes_and_cancels() {
         alive.is_empty(),
         "orphaned worker processes after cancel: {alive:?}"
     );
+
+    // ---- Leg 3 (M7-04, ADR-060): proxy providers + authenticated
+    // chain. A REAL hand-rolled HTTP CONNECT upstream, a registered
+    // provider, a health probe, a launch-time custom assignment, real
+    // browser traffic THROUGH the chain (the DevTools tab load), and a
+    // live rotation on the same endpoint.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn spawn_connect_upstream() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("upstream bind");
+        let port = listener.local_addr().expect("upstream addr").port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    loop {
+                        if sock.read(&mut byte).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                        if head.ends_with(b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head_str = String::from_utf8_lossy(&head).to_string();
+                    let target = head_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_string();
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .await;
+                    let (host, port) = target
+                        .rsplit_once(':')
+                        .and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)))
+                        .expect("upstream target");
+                    let Ok(mut target_stream) =
+                        tokio::net::TcpStream::connect((host.as_str(), port)).await
+                    else {
+                        return;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut sock, &mut target_stream).await;
+                });
+            }
+        });
+        port
+    }
+    let upstream_port = spawn_connect_upstream().await;
+
+    let provider: Value = client
+        .post(format!("{base}/api/v4/proxies/providers"))
+        .json(&json!({
+            "name": "e2e-upstream",
+            "kind": "http",
+            "url": format!("127.0.0.1:{upstream_port}"),
+            "costPerGbCents": 500
+        }))
+        .send()
+        .await
+        .expect("create provider")
+        .json()
+        .await
+        .expect("create provider json");
+    assert_eq!(provider["kind"], "http");
+    assert_eq!(provider["status"], "unknown");
+    let provider_id = provider["id"].as_str().expect("provider id").to_string();
+
+    let providers: Value = client
+        .get(format!("{base}/api/v4/proxies/providers"))
+        .send()
+        .await
+        .expect("list providers")
+        .json()
+        .await
+        .expect("list providers json");
+    assert!(
+        providers["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|p| p["id"].as_str() == Some(provider_id.as_str())),
+        "provider listed"
+    );
+
+    let health: Value = client
+        .post(format!("{base}/api/v4/proxies/providers/{provider_id}/health"))
+        .json(&json!({"targetUrl": format!("http://127.0.0.1:{}/fixture", port_cell.load(std::sync::atomic::Ordering::SeqCst))}))
+        .send()
+        .await
+        .expect("health")
+        .json()
+        .await
+        .expect("health json");
+    assert_eq!(
+        health["status"], "healthy",
+        "health through the real chain: {health}"
+    );
+    let latency = health["latencyMs"].as_i64().expect("latency");
+    assert!(latency >= 0);
+    eprintln!("[m7] provider healthy in {latency} ms");
+
+    // Launch-time custom assignment: the chain is born BEFORE the
+    // browser (Chromium gets --proxy-server from the start).
+    let created3: Value = client
+        .post(format!("{base}/api/v4/browsers"))
+        .json(&json!({
+            "task": "proxied session",
+            "proxy": {"mode": "custom", "url": format!("http://127.0.0.1:{upstream_port}")}
+        }))
+        .send()
+        .await
+        .expect("proxied session")
+        .json()
+        .await
+        .expect("proxied session json");
+    // POST /api/v4/browsers returns the browser view — the id field is
+    // "id" (runs return "sessionId"; sessions are the durable truth).
+    let proxied_id = created3["id"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "proxied session launch failed: {}",
+                serde_json::to_string_pretty(&created3).unwrap_or_default()
+            )
+        })
+        .to_string();
+
+    let proxy_view: Value = client
+        .get(format!("{base}/api/v4/browsers/{proxied_id}/proxy"))
+        .send()
+        .await
+        .expect("proxy view")
+        .json()
+        .await
+        .expect("proxy view json");
+    assert_eq!(proxy_view["mode"], "custom");
+    let chain_port = proxy_view["localProxy"]["port"]
+        .as_u64()
+        .expect("chain port");
+
+    // REAL traffic through the chain: the browser's page load.
+    let cdp_view3: Value = client
+        .get(format!("{base}/api/v4/browsers/{proxied_id}"))
+        .send()
+        .await
+        .expect("proxied view")
+        .json()
+        .await
+        .expect("proxied view json");
+    let cdp_url3 = cdp_view3["cdpUrl"]
+        .as_str()
+        .expect("proxied cdpUrl")
+        .to_string();
+    let cdp_port3: u16 = cdp_url3
+        .rsplit("127.0.0.1:")
+        .next()
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|p| p.parse().ok())
+        .expect("proxied cdp port");
+    let tab3 = client
+        .put(format!(
+            "http://127.0.0.1:{cdp_port3}/json/new?http://127.0.0.1:{}/fixture",
+            port_cell.load(std::sync::atomic::Ordering::SeqCst)
+        ))
+        .send()
+        .await
+        .expect("proxied tab");
+    assert!(
+        tab3.status().is_success(),
+        "proxied tab load: {}",
+        tab3.status()
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+
+    let proxy_view: Value = client
+        .get(format!("{base}/api/v4/browsers/{proxied_id}/proxy"))
+        .send()
+        .await
+        .expect("proxy view 2")
+        .json()
+        .await
+        .expect("proxy view 2 json");
+    let chain_bytes = proxy_view["bytes"].as_u64().unwrap_or(0);
+    assert!(
+        chain_bytes > 0,
+        "REAL traffic counted through the chain: {proxy_view}"
+    );
+    assert!(
+        proxy_view["proxyUsedMb"]
+            .as_str()
+            .map(|s| s != "0.00")
+            .unwrap_or(false),
+        "proxyUsedMb honest: {}",
+        proxy_view["proxyUsedMb"]
+    );
+    eprintln!("[m7] chain bytes: {chain_bytes} through the launch-time endpoint");
+
+    // LIVE rotation: same endpoint, new upstream — the browser never
+    // relaunches.
+    let rotation: Value = client
+        .patch(format!("{base}/api/v4/browsers/{proxied_id}/proxy"))
+        .json(&json!({
+            "mode": "managed",
+            "providerId": provider_id
+        }))
+        .send()
+        .await
+        .expect("rotation")
+        .json()
+        .await
+        .expect("rotation json");
+    assert_eq!(rotation["mode"], "managed");
+    assert_eq!(
+        rotation["localProxy"]["port"].as_u64(),
+        Some(chain_port),
+        "one endpoint for the session's whole life"
+    );
+    assert_eq!(rotation["effectiveAtLaunch"], true, "rotation is live");
+
+    // direct mode tears the chain down.
+    let teardown: Value = client
+        .patch(format!("{base}/api/v4/browsers/{proxied_id}/proxy"))
+        .json(&json!({"mode": "direct"}))
+        .send()
+        .await
+        .expect("teardown")
+        .json()
+        .await
+        .expect("teardown json");
+    assert_eq!(teardown["mode"], "direct");
+    assert!(teardown["localProxy"].is_null());
+    eprintln!("[m7] proxy provider leg complete");
 
     // Cleanup: stop EVERY session (legs 1/2 auto-launched trees; a test
     // must never leave a browser behind on a shared machine).

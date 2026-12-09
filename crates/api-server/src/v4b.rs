@@ -51,6 +51,17 @@ pub struct HarCapture {
     pub pump: tokio::task::JoinHandle<()>,
 }
 
+/// M7-04 (ADR-060): session -> (chain endpoint, assigned provider).
+pub type ProxyChainRegistry = Mutex<
+    HashMap<
+        LbapId,
+        (
+            std::sync::Arc<policy_security::ChainProxyHandle>,
+            Option<LbapId>,
+        ),
+    >,
+>;
+
 pub struct LiveBrowser {
     pub handle: BrowserHandle,
     pub lease: Arc<Mutex<ProfileLease>>,
@@ -106,6 +117,10 @@ pub struct BrowserRuntimeState {
     /// `ControlPlaneConfig.egress_proxy_enabled`); stopped + removed on
     /// browser stop so no listener outlives its session.
     pub egress: Mutex<HashMap<LbapId, policy_security::EgressProxyHandle>>,
+    /// M7-04 (ADR-060): per-session authenticated chain proxies. One
+    /// endpoint per session for its whole life; live rotation swaps the
+    /// upstream behind it.
+    pub proxy_chains: ProxyChainRegistry,
 }
 
 impl BrowserRuntimeState {
@@ -235,6 +250,7 @@ impl BrowserRuntimeState {
             recording_dir: config.data_root.join("recordings"),
             live: Mutex::new(HashMap::new()),
             egress: Mutex::new(HashMap::new()),
+            proxy_chains: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -374,6 +390,20 @@ pub(crate) async fn attach_session_viewer(
     Ok((attached, vs))
 }
 
+/// M7-04 (ADR-060): no chain proxy outlives its session either — stop
+/// and forget on session stop (same discipline as the egress proxy).
+async fn drop_proxy_chain(state: &Arc<ControlPlaneState>, id: &LbapId) {
+    let chain = state
+        .browser_rt
+        .proxy_chains
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(id);
+    if let Some((handle, _)) = chain {
+        handle.stop().await;
+    }
+}
+
 /// Shared stop primitive (ADR-027): remove the tree from the registry,
 /// detach the live viewer gracefully, reap the whole process group and
 /// release the profile lease. Returns the flat exit-status note for the
@@ -388,6 +418,8 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
     let lb = live?;
     // ADR-034: no egress proxy outlives its session.
     drop_egress(state, &id).await;
+    // M7-04 (ADR-060): the chain proxy dies with the session too.
+    drop_proxy_chain(state, &id).await;
     let LiveBrowser {
         handle: mut lb_handle,
         lease: lb_lease,
@@ -639,6 +671,11 @@ fn lock_lease(lease: &Arc<Mutex<ProfileLease>>) -> MutexGuard<'_, ProfileLease> 
     lease
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// M7-04: 400 with a human reason.
+fn bad_request(msg: &str) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
 }
 
 fn launch_failure(id: LbapId, what: &str) -> (StatusCode, Json<Value>) {
@@ -1212,6 +1249,42 @@ fn browser_status(s: &storage::SessionRow) -> &'static str {
     }
 }
 
+/// M7-04 (ADR-060): REAL proxy accounting for a live session — bytes
+/// counted by the running chain, cost priced by the provider's declared
+/// cents-per-GB. Zeroes when no chain is assigned.
+fn proxy_accounting_overlay(state: &ControlPlaneState, id: LbapId, view: &mut Value) {
+    let (bytes, provider_id) = {
+        let chains = state
+            .browser_rt
+            .proxy_chains
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match chains.get(&id) {
+            Some((handle, pid)) => (handle.stats.total_bytes(), *pid),
+            None => (0, None),
+        }
+    };
+    let cost = match provider_id.and_then(|pid| {
+        storage::ProxyProviderStore::get(&state.db, pid)
+            .ok()
+            .flatten()
+    }) {
+        Some(row) => {
+            let gb = bytes as f64 / 1_000_000_000.0;
+            row.cost_per_gb_cents.unwrap_or(0) as f64 / 100.0 * gb
+        }
+        None => 0.0,
+    };
+    if let Some(obj) = view.as_object_mut() {
+        obj.insert(
+            "proxyUsedMb".into(),
+            json!(format!("{:.2}", bytes as f64 / 1_000_000.0)),
+        );
+        obj.insert("proxyCost".into(), json!(format!("{:.4}", cost)));
+        obj.insert("proxyBytes".into(), json!(bytes));
+    }
+}
+
 fn browser_session_view(
     s: &storage::SessionRow,
     cdp_url: Option<&str>,
@@ -1272,194 +1345,299 @@ pub async fn create_browser_session(
     // URL. Without an executable the session is still created, with
     // cdpUrl honestly null (the SDK gate's environment).
     let mut browser_meta = json!({"browserLaunched": "false"});
-    let (cdp_url, live_url): (Option<String>, Option<String>) =
-        match state.browser_rt.executable.clone() {
-            None => (None, None),
-            Some(executable) => {
-                let session_id = s.id;
-                let profile_id = LbapId::generate();
-                let lease = Arc::new(Mutex::new(ProfileLease::new(profile_id)));
-                lease
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .acquire(session_id)
-                    .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
-                let supervisor = Arc::clone(&state.browser_rt.supervisor);
-                let mut opts = launch_options(state.config.sandbox_mode)
-                    .map_err(|reason| launch_failure(s.id, &reason))?;
-                // ADR-034: per-session egress gateway. Spawned BEFORE the
-                // browser so Chromium is born with --proxy-server already
-                // set; a spawn failure is an honest 502 (no unsandboxed
-                // browsing fallback).
-                if state.config.egress_proxy_enabled {
-                    let policy = policy_security::SessionNetPolicy::default();
-                    let routes = policy_security::default_inference_routes(
-                        &state.config.lm_studio_url,
-                        &state.config.ollama_url,
-                        "http://127.0.0.1:8000",
-                    );
-                    match policy_security::spawn_egress_proxy(policy, routes).await {
-                        Ok(handle) => {
-                            opts.proxy_url = Some(format!("http://{}", handle.addr));
-                            state
-                                .browser_rt
-                                .egress
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .insert(s.id, handle);
-                        }
-                        Err(e) => {
-                            let what =
-                                format!("egress gateway spawn failed (egress_proxy_enabled): {e}");
-                            mark_launch_failed(&state.db, s.id, &what);
-                            return Err(launch_failure(s.id, &what));
-                        }
-                    }
-                }
-                let lease_for_launch = Arc::clone(&lease);
-                let launched = tokio::task::spawn_blocking(move || {
-                    let guard = lease_for_launch
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    supervisor.launch(&guard, session_id, &executable, &opts)
-                })
-                .await;
-                match launched {
-                    Ok(Ok(handle)) => {
-                        let cdp = match (&handle.cdp_port, &handle.ws_path) {
-                            (Some(port), Some(ws_path)) => {
-                                format!("ws://127.0.0.1:{port}{ws_path}")
-                            }
-                            _ => {
-                                let what = "DevToolsActivePort missing after launch";
-                                mark_launch_failed(&state.db, s.id, what);
-                                drop_egress(&state, &s.id).await;
-                                return Err(launch_failure(s.id, what));
-                            }
-                        };
-                        // M2-06 (ADR-027): attach THIS session's live viewer —
-                        // page-level socket (CfT 140+ lesson, ADR-021), own
-                        // screencast multiplexer, frames pumped into a
-                        // per-session ViewerState. Failure is honest: the
-                        // browser still runs, liveUrl stays null.
-                        let viewer_attach: Result<(AttachedSession, Arc<ViewerState>), String> =
-                            match handle.cdp_port {
-                                Some(port) => {
-                                    let discovered = tokio::task::spawn_blocking(move || {
-                                        browser_runtime::chromium::discover_page_ws_url(port)
-                                    })
-                                    .await;
-                                    match discovered {
-                                        Ok(Ok(page_ws)) => {
-                                            let vs = attach::detached_viewer_state(Viewport {
-                                                width: 1280,
-                                                height: 720,
-                                            });
-                                            match attach::attach(
-                                                &vs,
-                                                &page_ws,
-                                                ScreencastConfig::default(),
-                                            )
-                                            .await
-                                            {
-                                                Ok(attached) => Ok((attached, vs)),
-                                                Err(e) => Err(e.to_string()),
-                                            }
-                                        }
-                                        Ok(Err(e)) => Err(e.to_string()),
-                                        Err(e) => Err(format!("page discovery task panicked: {e}")),
-                                    }
-                                }
-                                None => Err("no cdp port for viewer attach".into()),
-                            };
-                        let (viewer, viewer_state, live_url, viewer_meta) = match viewer_attach {
-                            Ok((attached, vs)) => {
-                                let host = headers
-                                    .get(axum::http::header::HOST)
-                                    .and_then(|h| h.to_str().ok())
-                                    .unwrap_or("127.0.0.1")
-                                    .to_string();
-                                (
-                                    Some(attached),
-                                    Some(vs),
-                                    Some(format!("http://{host}/api/v1/viewer/{}/live", s.id)),
-                                    json!({"browserLiveViewer": "true"}),
-                                )
-                            }
-                            Err(what) => (
-                                None,
-                                None,
-                                None,
-                                json!({"browserLiveViewer": "false", "browserViewerError": what}),
-                            ),
-                        };
-                        browser_meta = json!({
-                            "browserLaunched": "true",
-                            "browserPid": handle.pid.to_string(),
-                            "browserProfileId": profile_id.to_string(),
-                            "browserHeadless": "true",
-                            "browserCdpPort": handle
-                                .cdp_port
-                                .map(|p| p.to_string())
-                                .unwrap_or_default(),
-                        });
-                        if let (Some(base), Some(extra)) =
-                            (browser_meta.as_object_mut(), viewer_meta.as_object())
-                        {
-                            for (k, v) in extra {
-                                base.insert(k.clone(), v.clone());
-                            }
-                        }
-                        // M7-02b (ADR-058): clone the session gateway
-                        // BEFORE the move; the pump keys into the
-                        // live slot right after the insert.
-                        let har_gateway = viewer.as_ref().map(|a| Arc::clone(&a.gateway));
-                        // M7-03 (ADR-059): subscribe the recorder BEFORE
-                        // the move; keyed into the live slot below.
-                        let recording_handle = viewer
-                            .as_ref()
-                            .and_then(|a| state.browser_rt.spawn_recording(s.id, a));
+    let (cdp_url, live_url): (Option<String>, Option<String>) = match state
+        .browser_rt
+        .executable
+        .clone()
+    {
+        None => (None, None),
+        Some(executable) => {
+            let session_id = s.id;
+            let profile_id = LbapId::generate();
+            let lease = Arc::new(Mutex::new(ProfileLease::new(profile_id)));
+            lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .acquire(session_id)
+                .map_err(|e| launch_failure(s.id, &format!("profile lease: {e}")))?;
+            let supervisor = Arc::clone(&state.browser_rt.supervisor);
+            let mut opts = launch_options(state.config.sandbox_mode)
+                .map_err(|reason| launch_failure(s.id, &reason))?;
+            // ADR-034: per-session egress gateway. Spawned BEFORE the
+            // browser so Chromium is born with --proxy-server already
+            // set; a spawn failure is an honest 502 (no unsandboxed
+            // browsing fallback).
+            if state.config.egress_proxy_enabled {
+                let policy = policy_security::SessionNetPolicy::default();
+                let routes = policy_security::default_inference_routes(
+                    &state.config.lm_studio_url,
+                    &state.config.ollama_url,
+                    "http://127.0.0.1:8000",
+                );
+                match policy_security::spawn_egress_proxy(policy, routes).await {
+                    Ok(handle) => {
+                        opts.proxy_url = Some(format!("http://{}", handle.addr));
                         state
                             .browser_rt
-                            .live
+                            .egress
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(
-                                s.id,
-                                LiveBrowser {
-                                    cdp_port: handle.cdp_port,
-                                    handle,
-                                    lease,
-                                    profile_id,
-                                    cdp_url: cdp.clone(),
-                                    viewer,
-                                    viewer_state,
-                                    live_url: live_url.clone(),
-                                    har: None,
-                                    recording: None,
-                                },
-                            );
-                        if let Some(gateway) = har_gateway {
-                            state.browser_rt.start_har_capture(s.id, gateway);
-                        }
-                        if let Some(handle) = recording_handle {
-                            state.browser_rt.set_recording(s.id, handle);
-                        }
-                        (Some(cdp), live_url)
-                    }
-                    Ok(Err(e)) => {
-                        mark_launch_failed(&state.db, s.id, &e.to_string());
-                        drop_egress(&state, &s.id).await;
-                        return Err(launch_failure(s.id, &e.to_string()));
+                            .insert(s.id, handle);
                     }
                     Err(e) => {
-                        let what = format!("launch task panicked: {e}");
+                        let what =
+                            format!("egress gateway spawn failed (egress_proxy_enabled): {e}");
                         mark_launch_failed(&state.db, s.id, &what);
                         return Err(launch_failure(s.id, &what));
                     }
                 }
             }
-        };
+            // M7-04 (ADR-060): launch-time proxy assignment — the
+            // chain is born BEFORE the browser so Chromium points at
+            // the local endpoint from the start. Explicit proxy config
+            // wins over the egress policy gateway (recorded in meta).
+            // Loopback-trust mode (no token): the browser cannot speak
+            // Proxy-Authorization; 127.0.0.1 binding is the boundary.
+            if let Some(proxy_cfg) = body.get("proxy") {
+                let mode = proxy_cfg.get("mode").and_then(Value::as_str).unwrap_or("");
+                let spawn_result: Result<
+                    (
+                        std::sync::Arc<policy_security::ChainProxyHandle>,
+                        Option<LbapId>,
+                    ),
+                    String,
+                > = if mode == "managed" {
+                    let pid = proxy_cfg
+                        .get("providerId")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| parse_id(raw).ok());
+                    match pid
+                        .map(|pid| {
+                            storage::ProxyProviderStore::get(&state.db, pid)
+                                .map_err(err)
+                                .and_then(|row| row.ok_or_else(|| not_found("proxy provider")))
+                        })
+                        .unwrap_or_else(|| Err(not_found("proxy provider")))
+                    {
+                        Ok(row) => {
+                            if row.status == storage::proxies::ProviderStatus::Disabled {
+                                Err("provider is disabled".to_string())
+                            } else {
+                                let spec = match row.kind {
+                                    storage::proxies::ProviderKind::Direct => "direct".to_string(),
+                                    storage::proxies::ProviderKind::Http => {
+                                        format!("http://{}", row.url)
+                                    }
+                                    storage::proxies::ProviderKind::Socks5 => {
+                                        format!("socks5://{}", row.url)
+                                    }
+                                };
+                                match policy_security::Upstream::parse(
+                                    &spec,
+                                    row.username.as_deref(),
+                                    row.password.as_deref(),
+                                ) {
+                                    Some(upstream) => {
+                                        policy_security::spawn_chain_proxy(upstream, None)
+                                            .await
+                                            .map(|h| (std::sync::Arc::new(h), Some(row.id)))
+                                            .map_err(|e| e.to_string())
+                                    }
+                                    None => Err("provider url invalid".to_string()),
+                                }
+                            }
+                        }
+                        Err(e) => Err(format!("provider lookup failed: {}", e.1 .0)),
+                    }
+                } else if mode == "custom" {
+                    match proxy_cfg.get("url").and_then(Value::as_str) {
+                        Some(url) => {
+                            match policy_security::Upstream::parse(
+                                url,
+                                proxy_cfg.get("username").and_then(Value::as_str),
+                                proxy_cfg.get("password").and_then(Value::as_str),
+                            ) {
+                                Some(upstream) => {
+                                    policy_security::spawn_chain_proxy(upstream, None)
+                                        .await
+                                        .map(|h| (std::sync::Arc::new(h), None))
+                                        .map_err(|e| e.to_string())
+                                }
+                                None => Err("proxy url invalid".to_string()),
+                            }
+                        }
+                        None => Err("custom proxy requires url".to_string()),
+                    }
+                } else {
+                    Err("proxy.mode must be managed|custom".to_string())
+                };
+                match spawn_result {
+                    Ok((handle, provider_id)) => {
+                        metadata["proxyMode"] = json!(mode);
+                        metadata["proxyProviderId"] = provider_id
+                            .map(|p| json!(p.to_string()))
+                            .unwrap_or(Value::Null);
+                        metadata["proxyLocalAddr"] = json!(handle.addr.to_string());
+                        metadata["proxyEffectiveAtLaunch"] = json!(true);
+                        metadata["proxyOverridesEgress"] = json!(state.config.egress_proxy_enabled);
+                        opts.proxy_url = Some(format!("http://{}", handle.addr));
+                        state
+                            .browser_rt
+                            .proxy_chains
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(s.id, (handle, provider_id));
+                    }
+                    Err(what) => {
+                        mark_launch_failed(&state.db, s.id, &what);
+                        return Err(launch_failure(s.id, &what));
+                    }
+                }
+            }
+            let lease_for_launch = Arc::clone(&lease);
+            let launched = tokio::task::spawn_blocking(move || {
+                let guard = lease_for_launch
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                supervisor.launch(&guard, session_id, &executable, &opts)
+            })
+            .await;
+            match launched {
+                Ok(Ok(handle)) => {
+                    let cdp = match (&handle.cdp_port, &handle.ws_path) {
+                        (Some(port), Some(ws_path)) => {
+                            format!("ws://127.0.0.1:{port}{ws_path}")
+                        }
+                        _ => {
+                            let what = "DevToolsActivePort missing after launch";
+                            mark_launch_failed(&state.db, s.id, what);
+                            drop_egress(&state, &s.id).await;
+                            return Err(launch_failure(s.id, what));
+                        }
+                    };
+                    // M2-06 (ADR-027): attach THIS session's live viewer —
+                    // page-level socket (CfT 140+ lesson, ADR-021), own
+                    // screencast multiplexer, frames pumped into a
+                    // per-session ViewerState. Failure is honest: the
+                    // browser still runs, liveUrl stays null.
+                    let viewer_attach: Result<(AttachedSession, Arc<ViewerState>), String> =
+                        match handle.cdp_port {
+                            Some(port) => {
+                                let discovered = tokio::task::spawn_blocking(move || {
+                                    browser_runtime::chromium::discover_page_ws_url(port)
+                                })
+                                .await;
+                                match discovered {
+                                    Ok(Ok(page_ws)) => {
+                                        let vs = attach::detached_viewer_state(Viewport {
+                                            width: 1280,
+                                            height: 720,
+                                        });
+                                        match attach::attach(
+                                            &vs,
+                                            &page_ws,
+                                            ScreencastConfig::default(),
+                                        )
+                                        .await
+                                        {
+                                            Ok(attached) => Ok((attached, vs)),
+                                            Err(e) => Err(e.to_string()),
+                                        }
+                                    }
+                                    Ok(Err(e)) => Err(e.to_string()),
+                                    Err(e) => Err(format!("page discovery task panicked: {e}")),
+                                }
+                            }
+                            None => Err("no cdp port for viewer attach".into()),
+                        };
+                    let (viewer, viewer_state, live_url, viewer_meta) = match viewer_attach {
+                        Ok((attached, vs)) => {
+                            let host = headers
+                                .get(axum::http::header::HOST)
+                                .and_then(|h| h.to_str().ok())
+                                .unwrap_or("127.0.0.1")
+                                .to_string();
+                            (
+                                Some(attached),
+                                Some(vs),
+                                Some(format!("http://{host}/api/v1/viewer/{}/live", s.id)),
+                                json!({"browserLiveViewer": "true"}),
+                            )
+                        }
+                        Err(what) => (
+                            None,
+                            None,
+                            None,
+                            json!({"browserLiveViewer": "false", "browserViewerError": what}),
+                        ),
+                    };
+                    browser_meta = json!({
+                        "browserLaunched": "true",
+                        "browserPid": handle.pid.to_string(),
+                        "browserProfileId": profile_id.to_string(),
+                        "browserHeadless": "true",
+                        "browserCdpPort": handle
+                            .cdp_port
+                            .map(|p| p.to_string())
+                            .unwrap_or_default(),
+                    });
+                    if let (Some(base), Some(extra)) =
+                        (browser_meta.as_object_mut(), viewer_meta.as_object())
+                    {
+                        for (k, v) in extra {
+                            base.insert(k.clone(), v.clone());
+                        }
+                    }
+                    // M7-02b (ADR-058): clone the session gateway
+                    // BEFORE the move; the pump keys into the
+                    // live slot right after the insert.
+                    let har_gateway = viewer.as_ref().map(|a| Arc::clone(&a.gateway));
+                    // M7-03 (ADR-059): subscribe the recorder BEFORE
+                    // the move; keyed into the live slot below.
+                    let recording_handle = viewer
+                        .as_ref()
+                        .and_then(|a| state.browser_rt.spawn_recording(s.id, a));
+                    state
+                        .browser_rt
+                        .live
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            s.id,
+                            LiveBrowser {
+                                cdp_port: handle.cdp_port,
+                                handle,
+                                lease,
+                                profile_id,
+                                cdp_url: cdp.clone(),
+                                viewer,
+                                viewer_state,
+                                live_url: live_url.clone(),
+                                har: None,
+                                recording: None,
+                            },
+                        );
+                    if let Some(gateway) = har_gateway {
+                        state.browser_rt.start_har_capture(s.id, gateway);
+                    }
+                    if let Some(handle) = recording_handle {
+                        state.browser_rt.set_recording(s.id, handle);
+                    }
+                    (Some(cdp), live_url)
+                }
+                Ok(Err(e)) => {
+                    mark_launch_failed(&state.db, s.id, &e.to_string());
+                    drop_egress(&state, &s.id).await;
+                    return Err(launch_failure(s.id, &e.to_string()));
+                }
+                Err(e) => {
+                    let what = format!("launch task panicked: {e}");
+                    mark_launch_failed(&state.db, s.id, &what);
+                    return Err(launch_failure(s.id, &what));
+                }
+            }
+        }
+    };
     for (key, value) in browser_meta.as_object().expect("flat browser meta") {
         metadata[key.clone()] = value.clone();
     }
@@ -1474,12 +1652,14 @@ pub async fn create_browser_session(
     let s = SessionStore::get(&state.db, s.id)
         .map_err(err)?
         .ok_or_else(|| not_found("browser session"))?;
-    ok(browser_session_view(
+    let mut view = browser_session_view(
         &s,
         cdp_url.as_deref(),
         live_url.as_deref(),
         state.config.browser_session_timeout_secs,
-    ))
+    );
+    proxy_accounting_overlay(&state, s.id, &mut view);
+    ok(view)
 }
 
 /// Record an honest launch failure on the durable session row, then
@@ -1548,12 +1728,14 @@ pub async fn get_browser_session(
                 .get(&id)
                 .map(|lb| (lb.cdp_url.clone(), lb.live_url.clone()));
             let (cdp_url, live_url) = live.map_or((None, None), |(c, l)| (Some(c), l));
-            ok(browser_session_view(
+            let mut view = browser_session_view(
                 &s,
                 cdp_url.as_deref(),
                 live_url.as_deref(),
                 state.config.browser_session_timeout_secs,
-            ))
+            );
+            proxy_accounting_overlay(&state, id, &mut view);
+            ok(view)
         }
         None => Err(not_found("browser session")),
     }
@@ -1583,12 +1765,14 @@ pub async fn update_browser_session(
         // cancelled -> cancelled transition.
         if let Some(current) = SessionStore::get(&state.db, id).map_err(err)? {
             if current.status.is_terminal() {
-                return ok(browser_session_view(
+                let mut view = browser_session_view(
                     &current,
                     None,
                     None,
                     state.config.browser_session_timeout_secs,
-                ));
+                );
+                proxy_accounting_overlay(&state, id, &mut view);
+                return ok(view);
             }
         }
         exit_note = stop_live_tree(&state, id).await;
@@ -1607,19 +1791,14 @@ pub async fn update_browser_session(
             clear_cost_cap: false,
         };
         let s = SessionStore::update(&state.db, id, &patch).map_err(err)?;
-        return ok(browser_session_view(
-            &s,
-            None,
-            None,
-            state.config.browser_session_timeout_secs,
-        ));
+        let mut view =
+            browser_session_view(&s, None, None, state.config.browser_session_timeout_secs);
+        proxy_accounting_overlay(&state, id, &mut view);
+        return ok(view);
     }
-    ok(browser_session_view(
-        &s,
-        None,
-        None,
-        state.config.browser_session_timeout_secs,
-    ))
+    let mut view = browser_session_view(&s, None, None, state.config.browser_session_timeout_secs);
+    proxy_accounting_overlay(&state, id, &mut view);
+    ok(view)
 }
 
 // DELETE /api/v4/browsers/{id} intentionally absent: the vendored v4
@@ -1659,34 +1838,383 @@ pub async fn list_browser_downloads(
     }))
 }
 
+/// M7-04 (ADR-060): the session's live proxy view — mode, the local
+/// chain endpoint, honest byte accounting from the running chain.
 pub async fn get_browser_proxy(
     State(state): State<Arc<ControlPlaneState>>,
     AxumPath(session_id): AxumPath<String>,
 ) -> ApiResult {
     let id = parse_id(&session_id)?;
-    SessionStore::get(&state.db, id)
+    let s = SessionStore::get(&state.db, id)
         .map_err(err)?
         .ok_or_else(|| not_found("browser session"))?;
-    // Real local state: LBAP ships direct connections until M2-06 adds
-    // proxy providers.
+    let meta = s.metadata.clone().unwrap_or_else(|| json!({}));
+    let mode = meta
+        .get("proxyMode")
+        .and_then(Value::as_str)
+        .unwrap_or("direct")
+        .to_string();
+    let (bytes, provider_id) = {
+        let chains = state
+            .browser_rt
+            .proxy_chains
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match chains.get(&id) {
+            Some((handle, pid)) => (handle.stats.total_bytes(), *pid),
+            None => (0, None),
+        }
+    };
+    // Cost from the provider's declared price (cents per GB).
+    let cost = match provider_id.and_then(|pid| {
+        storage::ProxyProviderStore::get(&state.db, pid)
+            .ok()
+            .flatten()
+    }) {
+        Some(row) => {
+            let gb = bytes as f64 / 1_000_000_000.0;
+            row.cost_per_gb_cents.unwrap_or(0) as f64 / 100.0 * gb
+        }
+        None => 0.0,
+    };
+    // localProxy mirrors the assignment shape: {host, port} parsed from
+    // the stored "127.0.0.1:<port>" addr.
+    let local_proxy = meta
+        .get("proxyLocalAddr")
+        .and_then(Value::as_str)
+        .and_then(|addr| {
+            addr.rsplit_once(':').and_then(|(host, port)| {
+                port.parse::<u16>()
+                    .ok()
+                    .map(|port| json!({ "host": host, "port": port }))
+            })
+        })
+        .unwrap_or(Value::Null);
     ok(json!({
-        "mode": "direct",
-        "country": Value::Null,
+        "mode": mode,
+        "providerId": provider_id.map(|p| json!(p.to_string())).unwrap_or(Value::Null),
+        "localProxy": local_proxy,
+        "country": meta.get("proxyCountry").cloned().unwrap_or(Value::Null),
+        "exitIp": Value::Null, // only known after a real health probe
+        "bytes": json!(bytes),
+        "proxyUsedMb": json!(format!("{:.2}", bytes as f64 / 1_000_000.0)),
+        "proxyCost": json!(format!("{:.4}", cost)),
+    }))
+}
+
+/// M7-04 (ADR-060): assign / rotate the session's upstream. `direct`
+/// tears the chain down; `managed` uses a registered provider;
+/// `custom` takes an inline spec. One local endpoint per session for
+/// its whole life — rotation swaps the upstream behind it.
+pub async fn update_browser_proxy(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let id = parse_id(&session_id)?;
+    let s = SessionStore::get(&state.db, id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("browser session"))?;
+    let mode = body
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("direct")
+        .to_string();
+    let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
+
+    if mode == "direct" {
+        // Tear the chain down; the session goes back to direct egress.
+        drop_proxy_chain(&state, &id).await;
+        metadata["proxyMode"] = json!("direct");
+        metadata["proxyLocalAddr"] = Value::Null;
+        metadata["proxyProviderId"] = Value::Null;
+        metadata["proxyEffectiveAtLaunch"] = Value::Null;
+        SessionStore::update(&state.db, id, &session_meta_patch(metadata)).map_err(err)?;
+        return ok(json!({
+            "mode": "direct",
+            "providerId": Value::Null,
+            "localProxy": Value::Null,
+            "effectiveAtLaunch": true,
+            "exitIp": Value::Null,
+        }));
+    }
+
+    // Build the upstream spec for managed/custom.
+    let (upstream, provider_id) = if mode == "managed" {
+        let pid = body
+            .get("providerId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad_request("managed mode requires providerId"))?;
+        let pid = parse_id(pid)?;
+        let row = storage::ProxyProviderStore::get(&state.db, pid)
+            .map_err(err)?
+            .ok_or_else(|| not_found("proxy provider"))?;
+        if row.status == storage::proxies::ProviderStatus::Disabled {
+            return Err(bad_request("provider is disabled"));
+        }
+        let spec = match row.kind {
+            storage::proxies::ProviderKind::Direct => "direct".to_string(),
+            storage::proxies::ProviderKind::Http => format!("http://{}", row.url),
+            storage::proxies::ProviderKind::Socks5 => format!("socks5://{}", row.url),
+        };
+        let upstream = policy_security::Upstream::parse(
+            &spec,
+            row.username.as_deref(),
+            row.password.as_deref(),
+        )
+        .ok_or_else(|| bad_request("provider url invalid"))?;
+        (upstream, Some(pid))
+    } else if mode == "custom" {
+        let url = body
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad_request("custom mode requires url"))?;
+        let upstream = policy_security::Upstream::parse(
+            url,
+            body.get("username").and_then(Value::as_str),
+            body.get("password").and_then(Value::as_str),
+        )
+        .ok_or_else(|| bad_request("url must be http(s)://host:port or socks5://host:port"))?;
+        (upstream, None)
+    } else {
+        return Err(bad_request("mode must be direct|managed|custom"));
+    };
+
+    // Assign or rotate. One endpoint for the session's whole life. The
+    // registry lock is NEVER held across an await (std Mutex, handler
+    // must stay Send): clone the handle out, drop, then rotate.
+    let existing = {
+        let chains = state
+            .browser_rt
+            .proxy_chains
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        chains.get(&id).map(|(h, _)| std::sync::Arc::clone(h))
+    };
+    let (handle, token_once, effective) = if let Some(existing) = existing {
+        existing.set_upstream(upstream).await;
+        // Rotation: the browser keeps the endpoint; no new token.
+        (existing, Value::Null, true)
+    } else {
+        let token = LbapId::generate().to_string();
+        let handle = std::sync::Arc::new(
+            policy_security::spawn_chain_proxy(upstream, Some(token.clone()))
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("chain proxy spawn failed: {e}") })),
+                    )
+                })?,
+        );
+        state
+            .browser_rt
+            .proxy_chains
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, (std::sync::Arc::clone(&handle), provider_id));
+        (handle, json!(token), false)
+    };
+    metadata["proxyMode"] = json!(mode);
+    if let Some(pid) = provider_id {
+        metadata["proxyProviderId"] = json!(pid.to_string());
+    } else {
+        metadata["proxyProviderId"] = Value::Null;
+    }
+    if let Some(country) = body.get("country") {
+        metadata["proxyCountry"] = country.clone();
+    }
+    metadata["proxyLocalAddr"] = json!(handle.addr.to_string());
+    metadata["proxyEffectiveAtLaunch"] = json!(effective);
+    SessionStore::update(&state.db, id, &session_meta_patch(metadata)).map_err(err)?;
+    ok(json!({
+        "mode": mode,
+        "providerId": provider_id.map(|p| json!(p.to_string())).unwrap_or(Value::Null),
+        "localProxy": {
+            "host": "127.0.0.1",
+            "port": handle.addr.port(),
+            "authToken": token_once,
+        },
+        "effectiveAtLaunch": effective,
         "exitIp": Value::Null,
     }))
 }
 
-pub async fn update_browser_proxy(
-    AxumPath(_session_id): AxumPath<String>,
-    Json(_body): Json<Value>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    Err((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "proxy providers (managed/custom modes) arrive with M2-06",
-            "plannedMilestone": "M2-06",
-        })),
-    ))
+fn session_meta_patch(metadata: Value) -> storage::SessionPatch {
+    storage::SessionPatch {
+        title: None,
+        task: None,
+        metadata: Some(metadata),
+        cost_cap_usd: None,
+        clear_cost_cap: false,
+    }
+}
+
+// ---------------------------------------------------- proxy providers
+
+/// Never leak the password on the wire.
+fn provider_json(p: &storage::ProxyProviderRow) -> Value {
+    json!({
+        "id": p.id.to_string(),
+        "name": p.name,
+        "kind": p.kind.as_str(),
+        "url": p.url,
+        "username": p.username,
+        "password": p.password.as_ref().map(|_| "••••").unwrap_or(""),
+        "country": p.country,
+        "sticky": p.sticky,
+        "costPerGbCents": p.cost_per_gb_cents,
+        "status": p.status.as_str(),
+        "latencyMs": p.latency_ms,
+        "lastCheckedAt": p.last_checked_at,
+        "createdAt": p.created_at,
+        "updatedAt": p.updated_at,
+    })
+}
+
+pub async fn list_proxy_providers(State(state): State<Arc<ControlPlaneState>>) -> ApiResult {
+    let rows = storage::ProxyProviderStore::list(&state.db).map_err(err)?;
+    let items: Vec<Value> = rows.iter().map(provider_json).collect();
+    ok(json!({ "items": items }))
+}
+
+pub async fn create_proxy_provider(
+    State(state): State<Arc<ControlPlaneState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let row = storage::ProxyProviderStore::create(
+        &state.db,
+        body.get("name").and_then(Value::as_str).unwrap_or(""),
+        body.get("kind").and_then(Value::as_str).unwrap_or("http"),
+        body.get("url").and_then(Value::as_str).unwrap_or(""),
+        body.get("username").and_then(Value::as_str),
+        body.get("password").and_then(Value::as_str),
+        body.get("country").and_then(Value::as_str),
+        body.get("sticky").and_then(Value::as_bool).unwrap_or(false),
+        body.get("costPerGbCents").and_then(Value::as_i64),
+    )
+    .map_err(err)?;
+    ok(provider_json(&row))
+}
+
+pub async fn update_proxy_provider(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(provider_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let pid = parse_id(&provider_id)?;
+    let updated = storage::ProxyProviderStore::update(
+        &state.db,
+        pid,
+        body.get("name").and_then(Value::as_str),
+        body.get("kind").and_then(Value::as_str),
+        body.get("url").and_then(Value::as_str),
+        body.get("username")
+            .and_then(Value::as_str)
+            .map(Some::<&str>),
+        body.get("password")
+            .and_then(Value::as_str)
+            .map(Some::<&str>),
+        body.get("country")
+            .and_then(Value::as_str)
+            .map(Some::<&str>),
+        body.get("sticky").and_then(Value::as_bool),
+        body.get("costPerGbCents").and_then(Value::as_i64).map(Some),
+        body.get("status").and_then(Value::as_str),
+    )
+    .map_err(err)?
+    .ok_or_else(|| not_found("proxy provider"))?;
+    ok(provider_json(&updated))
+}
+
+pub async fn delete_proxy_provider(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(provider_id): AxumPath<String>,
+) -> ApiResult {
+    let pid = parse_id(&provider_id)?;
+    let deleted = storage::ProxyProviderStore::delete(&state.db, pid).map_err(err)?;
+    if !deleted {
+        return Err(not_found("proxy provider"));
+    }
+    ok(json!({ "deleted": true }))
+}
+
+/// Health check THROUGH the provider: the request runs over the REAL
+/// chain (spawn_chain_proxy + reqwest via the local endpoint), so HTTP
+/// AND hand-rolled SOCKS5 upstreams are both honestly probed.
+pub async fn check_proxy_provider_health(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(provider_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let pid = parse_id(&provider_id)?;
+    let row = storage::ProxyProviderStore::get(&state.db, pid)
+        .map_err(err)?
+        .ok_or_else(|| not_found("proxy provider"))?;
+    let target = body
+        .get("targetUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("http://example.com/")
+        .to_string();
+
+    let started = std::time::Instant::now();
+    let outcome: Result<(), String> = async {
+        if row.kind == storage::proxies::ProviderKind::Direct {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = client
+                .get(&target)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            resp.error_for_status().map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        let spec = match row.kind {
+            storage::proxies::ProviderKind::Http => format!("http://{}", row.url),
+            storage::proxies::ProviderKind::Socks5 => format!("socks5://{}", row.url),
+            storage::proxies::ProviderKind::Direct => unreachable!(),
+        };
+        let upstream = policy_security::Upstream::parse(
+            &spec,
+            row.username.as_deref(),
+            row.password.as_deref(),
+        )
+        .ok_or_else(|| "provider url invalid".to_string())?;
+        let chain = policy_security::spawn_chain_proxy(upstream, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let proxy_url = format!("http://{}", chain.addr);
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .proxy(reqwest::Proxy::all(&proxy_url).map_err(|e| e.to_string())?)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let result = async {
+            let resp = client
+                .get(&target)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            resp.error_for_status().map_err(|e| e.to_string())?;
+            Ok::<(), String>(())
+        }
+        .await;
+        chain.stop().await;
+        result
+    }
+    .await;
+    let latency = started.elapsed().as_millis() as i64;
+    let healthy = outcome.is_ok();
+    storage::ProxyProviderStore::record_health(&state.db, pid, healthy, latency).map_err(err)?;
+    ok(json!({
+        "status": if healthy { "healthy" } else { "unhealthy" },
+        "latencyMs": json!(latency),
+        "targetUrl": target,
+        "error": outcome.err(),
+    }))
 }
 
 // ------------------------------------------------------------- profiles

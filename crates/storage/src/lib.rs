@@ -10,11 +10,13 @@ pub mod events;
 pub mod iam;
 pub mod migrations;
 pub mod profiles;
+pub mod proxies;
 pub mod queue;
 pub mod redaction;
 pub mod registries;
 pub use approvals::{ApprovalRow, ApprovalStore, ConsumeOutcome, NewApproval};
 pub use challenge::{ChallengeRow, ChallengeStore};
+pub use proxies::{ProxyProviderRow, ProxyProviderStore};
 pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
 pub use registries::{
     ExtensionRow, ExtensionStore, FeedbackRow, FeedbackStore, NetworkPolicyRow, NetworkPolicyStore,
