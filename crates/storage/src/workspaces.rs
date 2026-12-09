@@ -115,6 +115,18 @@ impl WorkspaceStore {
         })
     }
 
+    /// M9-02: every workspace in creation order — the control-plane
+    /// list surface (GET /api/v4/workspaces).
+    pub fn list(db: &Db) -> Result<Vec<WorkspaceRow>, StorageError> {
+        db.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT * FROM workspaces ORDER BY created_at, id")?;
+            let rows = stmt
+                .query_map([], row_to_workspace)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Rename and/or archive/unarchive.
     pub fn update(
         db: &Db,
@@ -464,6 +476,21 @@ mod tests {
 
     fn db() -> Db {
         Db::open_in_memory().expect("in-memory db")
+    }
+
+    #[test]
+    fn list_returns_every_workspace_including_archived() {
+        let db = db();
+        assert!(WorkspaceStore::list(&db).expect("list").is_empty());
+        let a = WorkspaceStore::create_default(&db, None, Some("first")).expect("create");
+        let b = WorkspaceStore::create_default(&db, None, Some("second")).expect("create");
+        WorkspaceStore::update(&db, b.id, None, Some(true)).expect("archive");
+        let rows = WorkspaceStore::list(&db).expect("list");
+        assert_eq!(rows.len(), 2, "archived rows stay discoverable");
+        assert_eq!(rows[0].id, a.id);
+        assert_eq!(rows[1].name.as_deref(), Some("second"));
+        assert!(rows[1].archived);
+        assert!(!rows[0].archived);
     }
 
     #[test]

@@ -140,6 +140,24 @@ impl TeamStore {
         })
     }
 
+    /// M9-02: every team in creation order — the control-plane list
+    /// surface (GET /api/v4/teams) has no other way to discover ids.
+    pub fn list(db: &Db) -> Result<Vec<TeamRow>, StorageError> {
+        db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, spec_json, created_at FROM teams ORDER BY created_at, id",
+                )
+                .map_err(|e| storage_err(e, "teams list prepare"))?;
+            let rows = stmt
+                .query_map([], team_row_from)
+                .map_err(|e| storage_err(e, "teams list query"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| storage_err(e, "teams list read"))?;
+            Ok(rows)
+        })
+    }
+
     pub fn spec_of(row: &TeamRow) -> Result<TeamSpec, StorageError> {
         serde_json::from_str(&row.spec_json).map_err(|e| storage_err(e, "spec deserialization"))
     }
@@ -476,6 +494,22 @@ mod tests {
             ],
         }))
         .expect("spec")
+    }
+
+    #[test]
+    fn list_returns_every_team_in_creation_order() {
+        let db = db();
+        assert!(TeamStore::list(&db).expect("list").is_empty());
+        TeamStore::create(&db, "team-a", &spec()).expect("create");
+        TeamStore::create(&db, "team-b", &spec()).expect("create");
+        let rows = TeamStore::list(&db).expect("list");
+        assert_eq!(rows.len(), 2, "list must return every team");
+        assert_eq!(rows[0].id, "team-a");
+        assert_eq!(rows[1].id, "team-b");
+        assert_eq!(rows[1].name, "acme-scout");
+        // list() and get() agree on the persisted payload.
+        let fetched = TeamStore::get(&db, "team-b").expect("get").expect("row");
+        assert_eq!(rows[1].spec_json, fetched.spec_json);
     }
 
     #[test]

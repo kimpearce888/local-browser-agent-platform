@@ -15,8 +15,10 @@ import {
   renderProxies,
   renderRuns,
   renderSessions,
+  renderTeams,
   renderView,
   renderWizard,
+  renderWorkspaces,
   type ViewerHandles,
 } from "./views";
 import { viewFromHash, type ViewId } from "./lib/control";
@@ -52,6 +54,8 @@ function labelFor(view: ViewId): string {
     integrations: "Integrations & Webhooks",
     approvals: "Approvals & Secrets",
     audit: "Audit & IAM",
+    teams: "Teams",
+    workspaces: "Workspaces",
   };
   return labels[view];
 }
@@ -79,6 +83,8 @@ function wireControlPlane(): void {
     integrations: document.createElement("section"),
     approvals: document.createElement("section"),
     audit: document.createElement("section"),
+    teams: document.createElement("section"),
+    workspaces: document.createElement("section"),
   };
   const loaders: Record<ViewId, () => Promise<void>> = {
     overview: () => renderOverview(views.overview, api, viewer.target),
@@ -95,6 +101,8 @@ function wireControlPlane(): void {
     integrations: () => renderIntegrations(views.integrations, api),
     approvals: () => renderApprovals(views.approvals, api),
     audit: () => renderAudit(views.audit, api),
+    teams: () => renderTeams(views.teams, api),
+    workspaces: () => renderWorkspaces(views.workspaces, api),
   };
   for (const section of Object.values(views)) app.append(section);
 

@@ -203,6 +203,20 @@ export interface AuditVerify {
   error?: string;
 }
 
+export interface TeamRow {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface WorkspaceRow {
+  id: string;
+  name?: string | null;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class QueryError extends Error {
   constructor(
     readonly path: string,
@@ -398,6 +412,28 @@ export class ControlPlaneApi {
 
   auditVerify(): Promise<AuditVerify> {
     return this.getJson<AuditVerify>("/api/v1/iam/audit/verify");
+  }
+
+  // ------------------------------------------- M9-02: teams + workspaces
+
+  teams(): Promise<{ items: TeamRow[]; totalItems: number }> {
+    return this.getJson<{ items: TeamRow[]; totalItems: number }>("/api/v4/teams");
+  }
+
+  workspaces(): Promise<{ items: WorkspaceRow[]; totalItems: number }> {
+    return this.getJson<{ items: WorkspaceRow[]; totalItems: number }>("/api/v4/workspaces");
+  }
+
+  createWorkspace(name?: string): Promise<WorkspaceRow> {
+    return name
+      ? this.sendJson("POST", "/api/v4/workspaces", { name })
+      : this.sendJson("POST", "/api/v4/workspaces");
+  }
+
+  archiveWorkspace(workspaceId: string): Promise<unknown> {
+    return this.sendJson("PATCH", `/api/v4/workspaces/${encodeURIComponent(workspaceId)}`, {
+      archived: true,
+    });
   }
 
   /** Multipart variant of sendJson — no Content-Type (browser sets the boundary). */

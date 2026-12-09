@@ -784,6 +784,15 @@ pub async fn create_workspace(
     ok(workspace_json(&w))
 }
 
+/// GET /api/v4/workspaces — M9-02: the discovery surface for the
+/// Workspaces list page (files/detail stay on the per-id routes).
+pub async fn list_workspaces(State(state): State<Arc<ControlPlaneState>>) -> ApiResult {
+    let rows = storage::WorkspaceStore::list(&state.db).map_err(err)?;
+    let items: Vec<Value> = rows.iter().map(workspace_json).collect();
+    let total = items.len();
+    ok(json!({ "items": items, "totalItems": total }))
+}
+
 pub async fn get_workspace(
     State(state): State<Arc<ControlPlaneState>>,
     AxumPath(workspace_id): AxumPath<String>,

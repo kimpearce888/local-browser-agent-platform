@@ -1137,3 +1137,111 @@ export async function renderAudit(container: HTMLElement, api: ControlPlaneApi):
   }
   container.replaceChildren(...parts);
 }
+
+// ------------------------------------------------- M9-02: teams + workspaces
+// The last two M7-08 spec pages. Their GET list surfaces shipped with
+// this task (TeamStore::list / WorkspaceStore::list + GET /api/v4/teams
+// + GET /api/v4/workspaces); Workflows/Schedules has NO backend surface
+// at all, so there is deliberately no such page yet.
+
+export async function renderTeams(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading teams…", "loading");
+  let items;
+  try {
+    items = (await api.teams()).items;
+  } catch (err) {
+    setStateMessage(container, `Teams unavailable: ${String(err)}`, "error");
+    return;
+  }
+  const note = setStateNote(
+    "Teams instantiate agents and tasks in dependency waves (execute via POST /api/v4/teams/{id}/execute — the Runs page shows the resulting run).",
+  );
+  if (items.length === 0) {
+    container.replaceChildren(
+      setStateNote("No teams yet — create one through POST /api/v4/teams with a validated TeamSpec (agents + dependency-ordered tasks)."),
+      note,
+    );
+    return;
+  }
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const h of ["Team", "Id", "Created"]) {
+    const th = el("th");
+    text(th, h);
+    head.append(th);
+  }
+  table.append(head);
+  for (const t of items) {
+    const tr = el("tr");
+    for (const cell of [t.name, t.id, t.createdAt]) {
+      const td = el("td");
+      text(td, String(cell));
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  container.replaceChildren(table, note);
+}
+
+export async function renderWorkspaces(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading workspaces…", "loading");
+  let items;
+  try {
+    items = (await api.workspaces()).items;
+  } catch (err) {
+    setStateMessage(container, `Workspaces unavailable: ${String(err)}`, "error");
+    return;
+  }
+  const parts: HTMLElement[] = [];
+  if (items.length === 0) {
+    parts.push(setStateNote("No workspaces yet — every run stages one; create a pre-run staging workspace below."));
+  } else {
+    const table = el("table", "data");
+    const head = el("tr");
+    for (const h of ["Name", "Archived", "Created", "Updated", "Actions"]) {
+      const th = el("th");
+      text(th, h);
+      head.append(th);
+    }
+    table.append(head);
+    for (const w of items) {
+      const tr = el("tr");
+      for (const cell of [w.name ?? "(unnamed staging)", w.archived ? "yes" : "no", w.createdAt, w.updatedAt]) {
+        const td = el("td");
+        text(td, String(cell));
+        tr.append(td);
+      }
+      const actions = el("td");
+      if (!w.archived) {
+        actions.append(
+          rowAction("archive", () =>
+            api.archiveWorkspace(w.id).then(() => {
+              void renderWorkspaces(container, api);
+              return "archived";
+            }),
+          ),
+        );
+      } else {
+        const done = el("span");
+        text(done, "archived");
+        actions.append(done);
+      }
+      tr.append(actions);
+      table.append(tr);
+    }
+    parts.push(table);
+  }
+  parts.push(
+    mutationRow(
+      "New staging workspace",
+      [{ key: "name", placeholder: "name (blank → unnamed staging)" }],
+      "Create",
+      async (values) => {
+        const created = await api.createWorkspace(values.name || undefined);
+        return `workspace ${created.id} created`;
+      },
+      () => void renderWorkspaces(container, api),
+    ),
+  );
+  container.replaceChildren(...parts);
+}

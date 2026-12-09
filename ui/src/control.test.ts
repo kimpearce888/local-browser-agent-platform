@@ -10,6 +10,11 @@ describe("viewFromHash — M9-01 pages route like the originals", () => {
     expect(viewFromHash("#/audit")).toBe("audit");
   });
 
+  it("maps the M9-02 team and workspace pages", () => {
+    expect(viewFromHash("#/teams")).toBe("teams");
+    expect(viewFromHash("#/workspaces")).toBe("workspaces");
+  });
+
   it("keeps the original nine views intact", () => {
     expect(viewFromHash("#/runs")).toBe("runs");
     expect(viewFromHash("#/profiles")).toBe("profiles");
@@ -21,7 +26,7 @@ describe("viewFromHash — M9-01 pages route like the originals", () => {
   });
 
   it("the nav now exposes exactly 14 views", () => {
-    expect(VIEWS.length).toBe(14);
+    expect(VIEWS.length).toBe(16);
   });
 });
 

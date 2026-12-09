@@ -88,7 +88,10 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
             get(share_capability_session),
         )
         // workspaces (physical file IO under the data root)
-        .route("/api/v4/workspaces", post(create_workspace))
+        .route(
+            "/api/v4/workspaces",
+            post(create_workspace).get(crate::v4b::list_workspaces),
+        )
         .route(
             "/api/v4/workspaces/{workspace_id}",
             get(get_workspace)

@@ -108,6 +108,24 @@ async fn get_team(
     }))
 }
 
+/// GET /api/v4/teams — M9-02: the discovery surface for the Teams list
+/// page (the spec/detail payload stays on GET /api/v4/teams/{id}).
+async fn list_teams(State(state): State<Arc<ControlPlaneState>>) -> ApiResult {
+    let rows = TeamStore::list(&state.db).map_err(err)?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "name": r.name,
+                "createdAt": r.created_at,
+            })
+        })
+        .collect();
+    let total = items.len();
+    ok(json!({ "items": items, "totalItems": total }))
+}
+
 /// POST /api/v4/teams/{id}/execute — instantiate + flip wave 0.
 async fn execute_team(
     State(state): State<Arc<ControlPlaneState>>,
@@ -507,7 +525,7 @@ fn ledger_produce(
 
 pub fn router() -> Router<Arc<ControlPlaneState>> {
     Router::new()
-        .route("/api/v4/teams", post(create_team))
+        .route("/api/v4/teams", post(create_team).get(list_teams))
         .route("/api/v4/teams/{id}", get(get_team))
         .route("/api/v4/teams/{id}/execute", post(execute_team))
         .route("/api/v4/teams/{id}/tasks/{task_id}/start", post(start_task))
