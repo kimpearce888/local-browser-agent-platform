@@ -825,7 +825,7 @@ async fn m7_real_worker_run_completes_and_cancels() {
         zip.finish().expect("zip finish");
     }
     let digest = Sha256::digest(&zip_buf);
-    let sha_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let _sha_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     let part = reqwest::multipart::Part::bytes(zip_buf.clone())
         .file_name("e2e-ext.zip")
         .mime_str("application/zip")

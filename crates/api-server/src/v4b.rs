@@ -1214,7 +1214,7 @@ pub(crate) fn resolve_launch_extensions(
                 continue;
             }
         };
-        let Some(row) = (|| storage::ExtensionStore::get(&state.db, id).ok().flatten())() else {
+        let Some(row) = storage::ExtensionStore::get(&state.db, id).ok().flatten() else {
             skipped.push(raw_id.clone());
             continue;
         };
