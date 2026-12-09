@@ -103,6 +103,15 @@ pub async fn attach(
 }
 
 impl AttachedSession {
+    /// M7-03 (ADR-059): the recorder fan-out — the wall-clock-paced MP4
+    /// recorder consumes THIS stream (never the viewer's).
+    #[must_use]
+    pub fn subscribe_recorder(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<browser_runtime::cdp::multiplexer::MultiplexedFrame> {
+        self.multiplexer.subscribe_recorder()
+    }
+
     /// Graceful detach: stop the screencast, stop the pump. The gateway
     /// (and its socket tasks) closes when the last Arc drops. A browser
     /// that is ALREADY gone (socket closed by supervisor stop) counts as

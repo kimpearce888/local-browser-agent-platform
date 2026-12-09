@@ -263,6 +263,13 @@ pub fn control_plane_router_in(
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false),
     );
+    // M7-03 (ADR-059): recording gate resolves ONCE at serve setup
+    // (LBAP_RECORDING=1; default OFF).
+    let _ = state.browser_rt.recording_enabled.set(
+        std::env::var("LBAP_RECORDING")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+    );
     // ADR-027: browser session timeout reaper — the background loop reaps
     // every live tree past config.browser_session_timeout_secs. Spawned
     // only when a runtime already exists (serve context); tests drive

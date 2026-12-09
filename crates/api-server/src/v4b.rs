@@ -74,6 +74,10 @@ pub struct LiveBrowser {
     /// store) by `stop_live_tree`, so NO capture outlives its browser —
     /// the same discipline as the egress proxy.
     pub har: Option<HarCapture>,
+    /// M7-03 (ADR-059): the session's wall-clock-paced MP4 recorder, when
+    /// `LBAP_RECORDING=1`. Finalized by `stop_live_tree` — a recording
+    /// never outlives its browser either.
+    pub recording: Option<browser_runtime::recording::RecordingHandle>,
 }
 
 /// Facade-owned browser runtime: the process supervisor plus the registry
@@ -90,6 +94,12 @@ pub struct BrowserRuntimeState {
     /// resolved ONCE at serve setup — off by default, so existing
     /// deployments and hermetic tests see zero behavior change.
     pub har_enabled: std::sync::OnceLock<bool>,
+    /// M7-03 (ADR-059): MP4 recording gate (`LBAP_RECORDING=1`), same
+    /// once-at-setup discipline as the HAR gate.
+    pub recording_enabled: std::sync::OnceLock<bool>,
+    /// M7-03: where finished recordings land (config.data_root/
+    /// recordings — set at serve setup alongside the gates).
+    pub recording_dir: PathBuf,
     pub executable: Option<PathBuf>,
     pub live: Mutex<HashMap<LbapId, LiveBrowser>>,
     /// ADR-034: per-session egress proxies (spawned when
@@ -108,6 +118,56 @@ impl BrowserRuntimeState {
     #[must_use]
     pub fn har_enabled(&self) -> bool {
         self.har_enabled.get().copied().unwrap_or(false)
+    }
+
+    /// M7-03: MP4 recording gate (default OFF).
+    #[must_use]
+    pub fn recording_enabled(&self) -> bool {
+        self.recording_enabled.get().copied().unwrap_or(false)
+    }
+
+    /// M7-03 (ADR-059): spawn the session's wall-clock-paced MP4
+    /// recorder over the viewer's recorder fan-out. Called at attach on
+    /// both launch paths when the gate is open — BEFORE the session
+    /// lands in the live map (the broadcast covers the gap); the handle
+    /// is keyed into the SAME `LiveBrowser` slot the stop funnel reads
+    /// by `set_recording` right after the insert.
+    #[must_use]
+    pub fn spawn_recording(
+        &self,
+        session_id: LbapId,
+        attached: &crate::attach::AttachedSession,
+    ) -> Option<browser_runtime::recording::RecordingHandle> {
+        if !self.recording_enabled() {
+            return None;
+        }
+        let fps = std::env::var("LBAP_RECORDING_FPS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(15);
+        browser_runtime::recording::spawn_recorder(
+            attached.subscribe_recorder(),
+            self.recording_dir.clone(),
+            session_id.to_string(),
+            fps,
+        )
+    }
+
+    /// Key the spawned handle into the live slot (abort if the session
+    /// vanished between spawn and insert).
+    pub fn set_recording(
+        &self,
+        session_id: LbapId,
+        handle: browser_runtime::recording::RecordingHandle,
+    ) {
+        let mut live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match live.get_mut(&session_id) {
+            Some(l) => l.recording = Some(handle),
+            None => drop(handle), // detached blocking task; ffmpeg dies at process exit
+        }
     }
 
     /// M7-02b: start a session's HAR pump over its gateway broadcast.
@@ -171,6 +231,8 @@ impl BrowserRuntimeState {
             executable: resolve_chromium(config),
             worker: std::sync::OnceLock::new(),
             har_enabled: std::sync::OnceLock::new(),
+            recording_enabled: std::sync::OnceLock::new(),
+            recording_dir: config.data_root.join("recordings"),
             live: Mutex::new(HashMap::new()),
             egress: Mutex::new(HashMap::new()),
         }
@@ -331,6 +393,7 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
         lease: lb_lease,
         viewer,
         har,
+        recording,
         ..
     } = lb;
     // M7-02b (ADR-058): the HAR capture dies WITH the browser — pump
@@ -356,6 +419,61 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
                     metadata["browserHarError"] = json!(e.to_string());
                 }
             }
+            let patch = storage::SessionPatch {
+                title: None,
+                task: None,
+                metadata: Some(metadata),
+                cost_cap_usd: None,
+                clear_cost_cap: false,
+            };
+            let _ = SessionStore::update(&state.db, id, &patch);
+        }
+    }
+    // M7-03 (ADR-059): the recording finalizes BEFORE the tree stops —
+    // the muxer flushes, the file lands, the artifact registers. A
+    // recording failure never fails the stop.
+    if let Some(handle) = recording {
+        let outcome = handle.finalize().await;
+        let artifact_ref =
+            if outcome.status == browser_runtime::recording::RecordingStatus::Available {
+                let store =
+                    storage::artifacts::ArtifactStore::new(state.config.data_root.join("storage"));
+                let body = std::fs::read(&outcome.path).unwrap_or_default();
+                if body.is_empty() {
+                    None
+                } else {
+                    let component = format!("session-{id}");
+                    // The REAL container extension the recorder chose (mp4
+                    // default; webm on the honest fallback) — never a lie.
+                    let ext = outcome
+                        .path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("mp4");
+                    match store.and_then(|s| {
+                        s.write_artifact(&component, &format!("recording.{ext}"), &body)
+                    }) {
+                        Ok(_) => Some(format!("{component}/recording.{ext}")),
+                        Err(_) => None,
+                    }
+                }
+            } else {
+                None
+            };
+        if let Ok(Some(s)) = SessionStore::get(&state.db, id) {
+            let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
+            for (k, v) in browser_runtime::recording::outcome_metadata(&outcome)
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+            {
+                metadata[k.clone()] = v;
+            }
+            metadata["recordingAvailable"] = json!(artifact_ref.is_some());
+            metadata["recordingUrl"] = match artifact_ref {
+                Some(r) => json!(r),
+                None => json!(null),
+            };
             let patch = storage::SessionPatch {
                 title: None,
                 task: None,
@@ -1121,8 +1239,18 @@ fn browser_session_view(
         "proxyCost": "0.00",
         "browserCost": "0.00",
         "agentSessionId": s.id.to_string(),
-        "recordingUrl": Value::Null,
-        "recordingAvailable": false,
+        "recordingUrl": s
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("recordingUrl"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "recordingAvailable": s
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("recordingAvailable"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         "metadata": metadata,
         "extensions": [],
     })
@@ -1286,6 +1414,11 @@ pub async fn create_browser_session(
                         // BEFORE the move; the pump keys into the
                         // live slot right after the insert.
                         let har_gateway = viewer.as_ref().map(|a| Arc::clone(&a.gateway));
+                        // M7-03 (ADR-059): subscribe the recorder BEFORE
+                        // the move; keyed into the live slot below.
+                        let recording_handle = viewer
+                            .as_ref()
+                            .and_then(|a| state.browser_rt.spawn_recording(s.id, a));
                         state
                             .browser_rt
                             .live
@@ -1303,10 +1436,14 @@ pub async fn create_browser_session(
                                     viewer_state,
                                     live_url: live_url.clone(),
                                     har: None,
+                                    recording: None,
                                 },
                             );
                         if let Some(gateway) = har_gateway {
                             state.browser_rt.start_har_capture(s.id, gateway);
+                        }
+                        if let Some(handle) = recording_handle {
+                            state.browser_rt.set_recording(s.id, handle);
                         }
                         (Some(cdp), live_url)
                     }

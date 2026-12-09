@@ -18,6 +18,7 @@ pub mod native_window;
 pub mod nss;
 pub mod profile;
 pub mod profile_manager;
+pub mod recording;
 #[cfg(unix)]
 pub mod supervisor;
 

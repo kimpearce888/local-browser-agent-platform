@@ -194,6 +194,9 @@ async fn m7_real_worker_run_completes_and_cancels() {
     // this leg proves the whole ownership chain (launch -> pump ->
     // traffic -> stop -> artifact store).
     std::env::set_var("LBAP_HAR_CAPTURE", "1");
+    // M7-03 (ADR-059): recording rides the same gate discipline — the
+    // stop leg then proves a REAL playable MP4 (ffprobe below).
+    std::env::set_var("LBAP_RECORDING", "1");
     let data_root = root.path().join("data");
     let app = api_server::control_plane_router_in(data_root.clone(), false).expect("router");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -433,6 +436,80 @@ async fn m7_real_worker_run_completes_and_cancels() {
         "[m7] HAR registered: {} entries at {}",
         har_entries.len(),
         har_path.display()
+    );
+
+    // ---- Leg 1.6 (M7-03): the stop finalized the wall-clock-paced
+    // MP4 recorder — real screencast frames (the worker's navigation)
+    // -> playable file, ffprobe-verified codec + duration.
+    let view: Value = client
+        .get(format!("{base}/api/v4/browsers/{session_id}"))
+        .send()
+        .await
+        .expect("view for recording")
+        .json()
+        .await
+        .expect("view json for recording");
+    assert_eq!(
+        view["recordingAvailable"], true,
+        "recording available on the session view: {}",
+        view["recordingUrl"]
+    );
+    assert!(
+        view["recordingUrl"].is_string(),
+        "recordingUrl populated: {}",
+        view["recordingUrl"]
+    );
+    let rec_component = view["recordingUrl"].as_str().expect("recordingUrl");
+    let rec_path = data_root
+        .join("storage")
+        .join("artifacts")
+        .join(format!("{rec_component}.mp4"));
+    let rec_path = if rec_path.is_file() {
+        rec_path
+    } else {
+        // the store keeps the source extension the recorder chose
+        let mut found = None;
+        let base = data_root.join("storage").join("artifacts");
+        if let Ok(mut entries) = std::fs::read_dir(&base) {
+            while let Some(Ok(e)) = entries.next() {
+                let candidate = e.path().join("recording.mp4");
+                if candidate.is_file() {
+                    found = Some(candidate);
+                }
+            }
+        }
+        found.expect("recording artifact in the store")
+    };
+    let probe = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(&rec_path)
+        .output()
+        .expect("ffprobe recording");
+    let pj: Value = serde_json::from_slice(&probe.stdout).expect("ffprobe json");
+    let rec_duration: f64 = pj["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0.0);
+    assert!(
+        rec_duration >= 1.0,
+        "real recording duration {rec_duration}"
+    );
+    let rec_codec = pj["streams"][0]["codec_name"].as_str().unwrap_or("");
+    assert!(
+        rec_codec == "h264" || rec_codec == "vp8",
+        "codec honest: {rec_codec}"
+    );
+    eprintln!(
+        "[m7] recording: {rec_codec} {}s at {}",
+        rec_duration,
+        rec_path.display()
     );
 
     // ---- Leg 2: cancel kills the worker process group.

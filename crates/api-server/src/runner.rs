@@ -302,10 +302,15 @@ impl HostWorkerRuntime {
         // viewer attach (its gateway is the HAR capture seam) — failure
         // is honest and non-fatal: the browser still runs, worker
         // drives CDP directly, only the live URL stays null.
+        // M7-03 (ADR-059): subscribe the recorder BEFORE the move; the
+        // handle escapes the attach arm and keys into the live slot
+        // right after the insert.
+        let mut recording_handle = None;
         let (viewer, viewer_state, live_url, gateway_for_har) =
             match crate::v4b::attach_session_viewer(port).await {
                 Ok((attached, vs)) => {
                     let gateway = Arc::clone(&attached.gateway);
+                    recording_handle = state.browser_rt.spawn_recording(session_id, &attached);
                     (
                         Some(attached),
                         Some(vs),
@@ -335,10 +340,14 @@ impl HostWorkerRuntime {
                     viewer_state,
                     live_url,
                     har: None,
+                    recording: None,
                 },
             );
         if let Some(gateway) = gateway_for_har {
             state.browser_rt.start_har_capture(session_id, gateway);
+        }
+        if let Some(handle) = recording_handle {
+            state.browser_rt.set_recording(session_id, handle);
         }
         // Mirror the browsers-handler session metadata (reaper reads it).
         if let Ok(Some(s)) = SessionStore::get(&state.db, session_id) {
