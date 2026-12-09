@@ -7,8 +7,9 @@ root, points the REAL SDK at it via `base_url`, drives every SDK v4 method
 that exists in 3.12.1, and records PASS / EXPECTED-FAIL / FAIL per call.
 
 Known local gaps (declared, not silent): share create/update -> 501 (M2-07),
-browser proxy update -> 501 (M2-06), integration authorize -> 501 (no
-outbound OAuth), integration disconnect (nothing connected) -> 409.
+browser proxy update -> 501 (M2-06). M7-06 made OAuth real: integration
+authorize without provider configuration -> 400 (listing the missing env
+vars), disconnect with nothing connected -> 404.
 
 Output: JSON matrix on stdout + exit code 0 when every result is PASS or
 EXPECTED-FAIL (i.e. no surprise incompatibilities).
@@ -185,8 +186,18 @@ def main() -> int:
         check("integrations.list", lambda: client.integrations.list())
         check("integrations.categories", lambda: client.integrations.categories())
         check("integrations.status(github)", lambda: client.integrations.status("github"))
-        check("integrations.authorize (501 local-only)", lambda: client.integrations.authorize("github"), expect_status=(501,))
-        check("integrations.disconnect (409 nothing connected)", lambda: client.integrations.disconnect("github"), expect_status=(409,))
+        # M7-06 (ADR-061): OAuth is REAL — an unconfigured provider is a
+        # 400 naming the exact missing env vars; never a 501.
+        check(
+            "integrations.authorize (400 unconfigured provider, M7-06)",
+            lambda: client.integrations.authorize("github"),
+            expect_status=(400,),
+        )
+        check(
+            "integrations.disconnect (404 nothing connected, M7-06)",
+            lambda: client.integrations.disconnect("github"),
+            expect_status=(404,),
+        )
 
         client.close()
     finally:

@@ -1179,18 +1179,27 @@ async fn integrations_wallet_and_feedback_report_true_local_state() {
         StatusCode::NOT_FOUND,
     )
     .await;
-    // OAuth authorize is unavailable locally: honest 501.
-    assert_v4(
+    // M7-06 (ADR-061): OAuth authorize is REAL — an unconfigured
+    // provider is a 400 naming the exact missing env vars (never 501).
+    let auth = assert_v4(
         &doc,
         app,
         "POST",
         "/api/v4/integrations/github/authorize",
         None,
         None,
-        StatusCode::NOT_IMPLEMENTED,
+        StatusCode::BAD_REQUEST,
     )
     .await;
-    // Disconnect without a connection: honest 409.
+    assert!(
+        auth["missingEnv"]
+            .as_array()
+            .map(|a| !a.is_empty())
+            .unwrap_or(false),
+        "the 400 lists the missing LBAP_OAUTH_GITHUB_* variables: {auth}"
+    );
+    // M7-06 (ADR-061): disconnect without a connection is an honest 404
+    // (the row does not exist — never a fake conflict).
     assert_v4(
         &doc,
         app,
@@ -1198,7 +1207,7 @@ async fn integrations_wallet_and_feedback_report_true_local_state() {
         "/api/v4/integrations/github",
         None,
         None,
-        StatusCode::CONFLICT,
+        StatusCode::NOT_FOUND,
     )
     .await;
     // Wallet status: no stripe link.

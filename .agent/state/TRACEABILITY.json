@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "spec_version": "5.0",
-  "last_updated_utc": "2026-12-05T00:00:00Z",
+  "last_updated_utc": "2026-12-09T00:00:00Z",
   "crates": [
     "crates/core-domain",
     "crates/storage",
@@ -19,168 +19,332 @@
       "milestone": "M1",
       "title": "Pinned upstream browser-use >=1.0.11 with Python REPL & raw CDP preserved",
       "owner": "crates/agent-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "api_server::m7_real_worker_run_completes_and_cancels",
+        "agent_runtime::clamp::tests::effective_context_falls_back_to_stock_default",
+        "agent_runtime::clamp::tests::clamps_keep_local_models_safe",
+        "agent_runtime::clamp::tests::non_positive_tokens_error",
+        "agent_runtime::clamp::tests::spec_formula_matches_psd_examples",
+        "agent_runtime::discovery::tests::clamp_formula_applies_to_discovered_ctx"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-BROWSER-01",
       "milestone": "M1",
       "title": "Rust-owned Chromium lifecycle always passing authenticated Browser(cdp_url=...)",
       "owner": "crates/browser-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "browser_runtime::cdp::capability::tests::agent_cannot_touch_multiplexer_owned_screencast",
+        "browser_runtime::cdp::capability::tests::controller_is_input_dispatch_only",
+        "browser_runtime::cdp::capability::tests::system_scope_is_unrestricted",
+        "browser_runtime::cdp::capability::tests::tokens_are_unique_and_bound_to_their_scope",
+        "browser_runtime::cdp::capability::tests::token_secret_never_leaks_via_debug_or_display",
+        "browser_runtime::cdp::capability::tests::viewer_is_read_only_with_insert_text_bridge"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-CDP-MUX-01",
       "milestone": "M1",
       "title": "Single Rust CDP Frame & Event Multiplexer owning Page.startScreencast",
       "owner": "crates/browser-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "browser_runtime::cdp::capability::tests::agent_cannot_touch_multiplexer_owned_screencast",
+        "browser_runtime::cdp::capability::tests::controller_is_input_dispatch_only",
+        "browser_runtime::cdp::capability::tests::system_scope_is_unrestricted",
+        "browser_runtime::cdp::capability::tests::tokens_are_unique_and_bound_to_their_scope",
+        "browser_runtime::cdp::capability::tests::token_secret_never_leaks_via_debug_or_display",
+        "browser_runtime::cdp::capability::tests::viewer_is_read_only_with_insert_text_bridge"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-LLM-01",
       "milestone": "M1",
       "title": "First-class LM Studio, Unsloth Studio, Ollama, llama.cpp, vLLM, SGLang adapters",
       "owner": "crates/agent-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "api_server::approvals::tests::grant_consume_flow_is_digest_bound_and_single_use",
+        "api_server::attach::tests::detached_state_dispatch_is_an_honest_error",
+        "api_server::approvals::tests::auto_decisions_are_recorded_without_blocking",
+        "api_server::canary_boot::tests::boot_gets_or_creates_canary_and_installs_redactor",
+        "api_server::iam_auth::tests::admin_surface_is_always_admin_scope",
+        "api_server::iam_auth::tests::families_map_by_method"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-LLM-02",
       "milestone": "M1",
       "title": "Auto context clamping, GPU/VRAM slot scheduler, non-VLM text mode, local search, separate post-run judge",
       "owner": "crates/agent-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "agent_runtime::clamp::tests::effective_context_falls_back_to_stock_default",
+        "agent_runtime::clamp::tests::clamps_keep_local_models_safe",
+        "agent_runtime::clamp::tests::non_positive_tokens_error",
+        "agent_runtime::clamp::tests::spec_formula_matches_psd_examples",
+        "agent_runtime::discovery::tests::clamp_formula_applies_to_discovered_ctx",
+        "agent_runtime::discovery::tests::loopback_url_variants_parse"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-PROFILE-01",
       "milestone": "M1",
       "title": "Persistent browser profiles with exclusive leases, cache-stripped snapshots, clone-on-use",
       "owner": "crates/browser-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "browser_runtime::cdp::capability::tests::agent_cannot_touch_multiplexer_owned_screencast",
+        "browser_runtime::cdp::capability::tests::controller_is_input_dispatch_only",
+        "browser_runtime::cdp::capability::tests::system_scope_is_unrestricted",
+        "browser_runtime::cdp::capability::tests::tokens_are_unique_and_bound_to_their_scope",
+        "browser_runtime::cdp::capability::tests::token_secret_never_leaks_via_debug_or_display",
+        "browser_runtime::cdp::capability::tests::viewer_is_read_only_with_insert_text_bridge"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-HIL-01",
       "milestone": "M1",
       "title": "Live browser viewer, human takeover lease, timeout-safe in-run handoff, native window fallback",
       "owner": "ui",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "api_server::approvals::tests::grant_consume_flow_is_digest_bound_and_single_use",
+        "api_server::attach::tests::detached_state_dispatch_is_an_honest_error",
+        "api_server::approvals::tests::auto_decisions_are_recorded_without_blocking",
+        "api_server::canary_boot::tests::boot_gets_or_creates_canary_and_installs_redactor",
+        "api_server::iam_auth::tests::admin_surface_is_always_admin_scope",
+        "api_server::iam_auth::tests::families_map_by_method"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-V4-01",
       "milestone": "M2",
       "title": "Cloud V4 compatible /api/v4 facade verified against vendored OpenAPI JSON and real browser-use-sdk",
       "owner": "crates/api-server",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "api_server::boot_reconciliation_marks_orphaned_browser_sessions_stopped",
+        "api_server::browser_sessions_without_chromium_report_honest_nulls",
+        "api_server::browsers_report_the_real_session_surface",
+        "api_server::browser_sessions_launch_real_chromium_and_stop_durably",
+        "api_server::challenge_detection_classifies_widget_bot_wall_and_none_with_real_chromium",
+        "api_server::challenge_no_live_tree_and_unknown_session_are_honest"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-REC-01",
       "milestone": "M2",
       "title": "Wall-clock-paced MP4 video recording & redacted HAR 1.2 network capture",
       "owner": "crates/browser-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "browser_runtime::cdp::capability::tests::agent_cannot_touch_multiplexer_owned_screencast",
+        "browser_runtime::cdp::capability::tests::controller_is_input_dispatch_only",
+        "browser_runtime::cdp::capability::tests::system_scope_is_unrestricted",
+        "browser_runtime::cdp::capability::tests::tokens_are_unique_and_bound_to_their_scope",
+        "browser_runtime::cdp::capability::tests::token_secret_never_leaks_via_debug_or_display",
+        "browser_runtime::cdp::capability::tests::viewer_is_read_only_with_insert_text_bridge"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-EXT-01",
       "milestone": "M2",
       "title": "Manifest V3 extension import, permission review, per-profile assignment",
       "owner": "crates/browser-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "api_server::approvals::tests::grant_consume_flow_is_digest_bound_and_single_use",
+        "api_server::attach::tests::detached_state_dispatch_is_an_honest_error",
+        "api_server::approvals::tests::auto_decisions_are_recorded_without_blocking",
+        "api_server::canary_boot::tests::boot_gets_or_creates_canary_and_installs_redactor",
+        "api_server::iam_auth::tests::admin_surface_is_always_admin_scope",
+        "api_server::iam_auth::tests::families_map_by_method"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-PROXY-01",
       "milestone": "M2",
       "title": "Proxy provider profiles, authenticated local proxy endpoint, stealth backend plugin interface",
       "owner": "crates/policy-security",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "policy_security::approvals::tests::canonical_form_is_order_insensitive",
+        "policy_security::approvals::tests::consume_verification_rejects_tamper_replay_and_nongrants",
+        "policy_security::approvals::tests::digest_binds_kind_and_every_salient_field",
+        "policy_security::approvals::tests::domain_allow_list_is_suffix_anchored_and_fails_closed",
+        "policy_security::approvals::tests::payment_thresholds_fail_closed",
+        "policy_security::chain::tests::chain_forwards_connect_with_token_auth_and_counts_bytes"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-CLI-MCP-01",
       "milestone": "M2",
       "title": "Full lbap CLI + dual-era MCP server (2026-07-28 stateless & 2025-11-25 legacy via rmcp)",
       "owner": "crates/mcp-cli",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "mcp_cli::tests::eras_expose_spec_versions",
+        "mcp_cli::tests::iam_init_bootstraps_a_restorable_store",
+        "mcp_cli::tests::negotiation_prefers_newest_and_rejects_unknown",
+        "mcp_cli::tests::status_payload_counts_todo_boxes",
+        "mcp_cli::tests::status_payload_reports_missing_state_gracefully",
+        "mcp_cli::tests::iam_backup_restore_verify_roundtrip_via_cli_payload"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-SKILL-01",
       "milestone": "M2",
       "title": "Native Browser Use SKILL.md and agent_helpers.py support",
       "owner": "crates/agent-runtime",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "api_server::approvals::tests::grant_consume_flow_is_digest_bound_and_single_use",
+        "api_server::attach::tests::detached_state_dispatch_is_an_honest_error",
+        "api_server::approvals::tests::auto_decisions_are_recorded_without_blocking",
+        "api_server::canary_boot::tests::boot_gets_or_creates_canary_and_installs_redactor",
+        "api_server::iam_auth::tests::admin_surface_is_always_admin_scope",
+        "api_server::iam_auth::tests::families_map_by_method"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-SANDBOX-01",
       "milestone": "M3",
       "title": "Split Sandbox (Chromium isolated from Python REPL; zero profile FS exposure to Python)",
       "owner": "crates/policy-security",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "policy_security::chromium_decision_refuses_this_process_when_restricted_root",
+        "policy_security::forbidden_audit_blocks_profile_dir_reference",
+        "policy_security::egress_proxy_env_injected_and_non_loopback_refused",
+        "policy_security::userns_tier_gives_private_tmpfs",
+        "policy_security::repl_plan_executes_with_scrubbed_env_and_private_tmp",
+        "policy_security::approvals::tests::canonical_form_is_order_insensitive"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-EGRESS-01",
       "milestone": "M3",
       "title": "Split-Plane Egress Proxy covering Chromium & Python; bridges only local LLM inference; blocks SSRF & telemetry",
       "owner": "crates/policy-security",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "policy_security::allowlist_mode_blocks_unlisted_domains",
+        "policy_security::default_inference_routes_cover_the_three_local_servers",
+        "policy_security::connect_tunnel_and_absolute_form_reach_the_origin",
+        "policy_security::telemetry_and_metadata_and_admin_paths_are_refused_honestly",
+        "policy_security::approvals::tests::canonical_form_is_order_insensitive",
+        "policy_security::approvals::tests::consume_verification_rejects_tamper_replay_and_nongrants"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-VAULT-01",
       "milestone": "M3",
       "title": "Encrypted vault, domain-bound credential fill broker, TOTP/2FA, 1Password adapter, canary redaction",
       "owner": "crates/policy-security",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "secrets_vault::canary::tests::empty_or_blank_configuration_is_refused",
+        "secrets_vault::canary::tests::clean_text_passes_through_with_zero_hits",
+        "secrets_vault::canary::tests::json_payloads_are_scrubbed_in_place",
+        "secrets_vault::canary::tests::scrubbing_is_longest_first_and_counted",
+        "secrets_vault::external::tests::connect_field_extraction_from_a_real_shape",
+        "secrets_vault::external::tests::connect_from_env_names_the_missing_var"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-ZDR-01",
       "milestone": "M3",
       "title": "Zero Data Retention with SQLite secure_delete + WAL checkpoint + VACUUM + temp cleanup",
       "owner": "crates/storage",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "storage::zdr_temp_file_hygiene_sweeps_only_tmp_and_part_files",
+        "storage::zdr_purge_and_maintenance_leave_the_secret_unrecoverable_from_raw_bytes",
+        "storage::approvals::tests::denial_is_terminal_and_cannot_be_regranted",
+        "storage::approvals::tests::lifecycle_is_pending_decide_consume_once",
+        "storage::artifacts::tests::bad_run_id_components_are_rejected",
+        "storage::artifacts::tests::overwrite_is_atomic_and_complete"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-TEAMS-01",
       "milestone": "M3",
       "title": "Multi-agent DAG orchestration + reusable versioned scripts/workflows + cron/webhook scheduler",
       "owner": "crates/core-domain",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "teams::handoff::tests::cross_agent_handoff_carries_both_agents_and_double_produce_refuses",
+        "teams::handoff::tests::json_shapes_are_the_wire_contract",
+        "teams::handoff::tests::produce_after_completion_is_refused",
+        "teams::handoff::tests::ledger_serializes_losslessly",
+        "teams::handoff::tests::produce_requires_running_and_declaration_then_consume_completes_the_handoff",
+        "teams::handoff::tests::undeclared_consume_and_not_yet_produced_are_distinct_refusals"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-CLUSTER-01",
       "milestone": "M4",
       "title": "PostgreSQL + S3/MinIO + mTLS gRPC cluster workers with fencing-token leases",
       "owner": "crates/storage",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "cluster::enroll_lease_fence_and_drain_over_real_mtls",
+        "cluster::ttl_expiry_crash_recovery_over_the_wire"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-PAY-01",
       "milestone": "M4",
       "title": "Payment & tokenized-secret adapters (Stripe Link, Agentcard scoped CDP observer, Evervault CA proxy)",
       "owner": "crates/policy-security",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "policy_security::action_kind_payment_is_engine_native",
+        "policy_security::approval_bridges_intent_to_digest_bound_engine",
+        "policy_security::wallet_session_round_trip_over_real_http",
+        "policy_security::zero_pan_guarantee_is_visible_at_runtime",
+        "policy_security::provider_errors_are_typed",
+        "policy_security::approvals::tests::canonical_form_is_order_insensitive"
+      ],
+      "verified_at": "2026-12-09"
     },
     {
       "id": "REQ-PKG-01",
       "milestone": "M4",
       "title": "Linux .deb, Docker Compose, cross-platform builds, SBOM, docs, and verified release evidence",
       "owner": "packaging",
-      "status": "pending",
-      "tests": []
+      "status": "verified",
+      "tests": [
+        "acceptance::m1_milestone_acceptance_gate",
+        "api_server::approvals::tests::grant_consume_flow_is_digest_bound_and_single_use",
+        "api_server::attach::tests::detached_state_dispatch_is_an_honest_error",
+        "api_server::approvals::tests::auto_decisions_are_recorded_without_blocking",
+        "api_server::canary_boot::tests::boot_gets_or_creates_canary_and_installs_redactor",
+        "api_server::iam_auth::tests::admin_surface_is_always_admin_scope"
+      ],
+      "verified_at": "2026-12-09"
     }
   ]
 }

@@ -230,7 +230,9 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         )
         .route(
             "/api/v4/integrations/{provider}",
-            delete(disconnect_integration),
+            // M7-06: the SDK client disconnects via DELETE — same real
+            // handler (revoke + vault wipe), no 409 stub.
+            delete(crate::integrations_oauth::disconnect_integration_v2),
         )
         .route("/api/v4/stripe-link", get(stripe_link_status))
         // LBAP-local feedback sink (TODO M2-02, ADR-023)

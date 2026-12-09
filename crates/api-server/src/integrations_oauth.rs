@@ -338,6 +338,9 @@ pub async fn integration_status_v2(
     let Some(row) = row else {
         return ok(json!({
             "provider": provider,
+            // SDK parity: the vendored ConnectionStatusResponse validates
+            // the snake_case key (harness-verified, M7-09).
+            "is_connected": false,
             "isConnected": false,
             "status": "disconnected",
         }));
@@ -345,6 +348,7 @@ pub async fn integration_status_v2(
     let has_refresh = refresh_token_in_vault(&state, &provider);
     ok(json!({
         "provider": provider,
+        "is_connected": row.status == "connected",
         "isConnected": row.status == "connected",
         "status": row.status,
         "scopes": row.scopes,

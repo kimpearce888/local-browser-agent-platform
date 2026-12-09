@@ -137,7 +137,7 @@
     {
       "method": "sessions.create_share schema",
       "result": "PASS",
-      "detail": "token=01a24a65\u2026 url=http://127.0.0.1:55479/api/v4/share/01a24a65eed2730fbfbdeab306a76607"
+      "detail": "token=01a25a3e\u2026 url=http://127.0.0.1:53451/api/v4/share/01a25a3ed44977cca36c933ab37887da"
     },
     {
       "method": "sessions.create_share reuses the token",
@@ -250,14 +250,14 @@
       "detail": "returned ConnectionStatusResponse"
     },
     {
-      "method": "integrations.authorize (501 local-only)",
+      "method": "integrations.authorize (400 unconfigured provider, M7-06)",
       "result": "EXPECTED-FAIL",
-      "detail": "HTTP 501 (declared gap)"
+      "detail": "HTTP 400 (declared gap)"
     },
     {
-      "method": "integrations.disconnect (409 nothing connected)",
+      "method": "integrations.disconnect (404 nothing connected, M7-06)",
       "result": "EXPECTED-FAIL",
-      "detail": "HTTP 409 (declared gap)"
+      "detail": "HTTP 404 (declared gap)"
     }
   ]
 }

@@ -76,3 +76,23 @@ python3 scripts/sdk_compat_harness.py   # exit 0 ⇔ no surprise incompatibiliti
 The harness requires `pip install browser-use-sdk==3.12.1`; it records the
 matrix to `docs/compat/sdk-matrix-latest.json` and fails the run if any
 method result is a plain FAIL (declared gaps must stay EXPECTED-FAIL).
+
+## Matrix (M7-09 rerun, 2026-12-09 — ServerMeta v1.0)
+
+Harness: `scripts/sdk_compat_harness.py` vs `browser-use-sdk==3.12.1`
+(live HTTP against a freshly booted `lbap-api-server`).
+
+Summary: **49 PASS · 2 EXPECTED-FAIL (declared gaps) · 0 FAIL**.
+
+Declared gaps (honest, still local-only):
+1. `share create/update -> 501` (M2-07 — shares remain a local boundary).
+2. `browser proxy update -> 501` (M2-06 — proxies are launch-time in the
+   v4 facade; per-session rotation is the chain endpoint instead).
+
+M7-06 changes reflected: `integrations.authorize` on an unconfigured
+provider is now **400 with the exact missing env vars** (was 501);
+`integrations.disconnect` with nothing connected is **404** (was 409);
+`integrations.status` returns `is_connected` (SDK-validated) alongside
+the camelCase UI alias.
+
+Full result matrix: `docs/compat/sdk-matrix-latest.json`.

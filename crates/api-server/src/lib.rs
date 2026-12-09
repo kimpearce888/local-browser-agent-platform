@@ -54,7 +54,7 @@ impl ServerMeta {
             name: "local-browser-agent-platform",
             version: env!("CARGO_PKG_VERSION"),
             spec: "5.0",
-            milestone: "M2",
+            milestone: "v1.0",
         }
     }
 }
@@ -350,7 +350,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["name"], "local-browser-agent-platform");
         assert_eq!(v["spec"], "5.0");
-        assert_eq!(v["milestone"], "M2");
+        assert_eq!(v["milestone"], "v1.0");
         assert_eq!(v["cloud_fallback"], false);
     }
 
