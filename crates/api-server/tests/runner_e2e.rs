@@ -1347,6 +1347,32 @@ async fn m7_real_worker_run_completes_and_cancels() {
     );
     eprintln!("[m7] signed webhook leg complete");
 
+    // M7-07: the stealth descriptor is HONEST — stock kind, no
+    // stealth-patch claims, the not-a-fork note.
+    let stealth: Value = client
+        .get(format!("{base}/api/v4/stealth"))
+        .send()
+        .await
+        .expect("stealth status")
+        .json()
+        .await
+        .expect("stealth status json");
+    assert_eq!(
+        stealth["kind"], "stock",
+        "default backend is stock: {stealth}"
+    );
+    assert_eq!(stealth["origin"], "stock-chromium");
+    let caps = stealth["capabilities"].as_array().expect("caps");
+    assert!(
+        caps.iter().any(|c| c == "no-stealth-patches"),
+        "honest caps: {caps:?}"
+    );
+    assert!(stealth["honestNote"]
+        .as_str()
+        .map(|n| n.contains("not a stealth fork"))
+        .unwrap_or(false));
+    eprintln!("[m7] stealth descriptor leg complete");
+
     // Cleanup: stop EVERY session (legs 1/2 auto-launched trees; a test
     // must never leave a browser behind on a shared machine).
     let sessions: Value = client

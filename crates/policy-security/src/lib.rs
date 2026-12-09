@@ -11,6 +11,7 @@ pub mod gateway;
 pub mod netd;
 pub mod payments;
 pub mod sandbox;
+pub mod stealth;
 pub mod tls_relay;
 
 pub use approvals::{

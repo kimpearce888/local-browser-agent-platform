@@ -75,6 +75,9 @@ pub struct LaunchOptions {
     pub term_grace_ms: u64,
     /// SIGKILL grace before declaring the tree unreapable.
     pub kill_grace_ms: u64,
+    /// M7-07 (ADR-062): the resolved stealth backend (consistent
+    /// fingerprint + optional user-supplied binary). None = stock.
+    pub stealth: Option<policy_security::stealth::StealthBackend>,
 }
 
 impl Default for LaunchOptions {
@@ -92,6 +95,7 @@ impl Default for LaunchOptions {
             devtools_timeout_ms: 10_000,
             term_grace_ms: 3_000,
             kill_grace_ms: 2_000,
+            stealth: None,
         }
     }
 }
@@ -254,9 +258,24 @@ impl ChromiumSupervisor {
             None => self.prepare_user_data_dir(&lease.profile_id)?,
         };
 
-        let mut cmd = Command::new(executable);
+        // M7-07 (ADR-062): a patched/external stealth binary REPLACES
+        // the stock executable (honest — the descriptor names what
+        // really runs); stock keeps the managed binary and only gains
+        // the consistent locale/TZ env + --lang.
+        let effective_executable = opts
+            .stealth
+            .as_ref()
+            .and_then(|s| s.binary_path.clone())
+            .unwrap_or_else(|| executable.to_path_buf());
+        let mut cmd = Command::new(&effective_executable);
         for arg in chromium_command_args(opts, &user_data_dir) {
             cmd.arg(arg);
+        }
+        if let Some(stealth) = &opts.stealth {
+            for arg in stealth.launch_args() {
+                cmd.arg(arg);
+            }
+            cmd.envs(stealth.env_vars());
         }
         cmd.process_group(0); // child leads its own process group
 
@@ -265,7 +284,7 @@ impl ChromiumSupervisor {
             pid: child.id(),
             pgid,
             user_data_dir,
-            executable: executable.to_path_buf(),
+            executable: effective_executable,
             cdp_port: None,
             ws_path: None,
             child,

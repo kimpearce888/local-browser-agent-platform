@@ -178,6 +178,9 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
                 .patch(update_extension)
                 .delete(delete_extension),
         )
+        // M7-07 (ADR-062): the stealth backend descriptor — HONEST
+        // origin + capabilities, never claiming stock = stealth fork.
+        .route("/api/v4/stealth", get(crate::v4b::stealth_status))
         // M7-06 (ADR-061): signed outbound webhooks + delivery ledger.
         .route(
             "/api/v4/webhooks",

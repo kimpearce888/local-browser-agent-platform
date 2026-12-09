@@ -666,6 +666,10 @@ pub(crate) fn launch_options(mode: policy_security::SandboxMode) -> Result<Launc
             headless: true,
             extra_args,
             devtools_timeout_ms: 20_000,
+            // M7-07 (ADR-062): the resolved stealth backend rides with
+            // every launch (stock = consistent profile only; the note
+            // surfaces on /api/v4/stealth, not in the session).
+            stealth: policy_security::stealth::StealthBackend::from_env().map(|(b, _)| b),
             ..LaunchOptions::default()
         }),
         policy_security::ChromiumDecision::Refused(reason) => Err(reason),
@@ -677,6 +681,21 @@ fn lock_lease(lease: &Arc<Mutex<ProfileLease>>) -> MutexGuard<'_, ProfileLease> 
     lease
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// M7-07 (ADR-062): the stealth backend surface — what REALLY runs
+/// underneath sessions, with its coherent fingerprint, capabilities,
+/// and any honest resolution note (missing binary = INACTIVE, not a
+/// silent stock fallback dressed up as the plugin).
+pub async fn stealth_status() -> impl IntoResponse {
+    match policy_security::stealth::StealthBackend::from_env() {
+        Some((backend, note)) => Json(backend.describe(note.as_deref())),
+        None => Json(json!({
+            "kind": "none",
+            "origin": "unresolved",
+            "error": "stealth backend could not be resolved",
+        })),
+    }
 }
 
 /// M7-06: a fresh single-use id (OAuth state, webhook delivery ids).
