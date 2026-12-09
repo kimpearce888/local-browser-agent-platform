@@ -197,6 +197,41 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
             updated_at       TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS integrations (
+            provider         TEXT PRIMARY KEY,
+            status           TEXT NOT NULL DEFAULT 'disconnected',
+            state            TEXT,
+            code_verifier    TEXT,
+            scopes           TEXT,
+            redirect_uri     TEXT,
+            token_expires_at TEXT,
+            updated_at       TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS webhooks (
+            id         TEXT PRIMARY KEY,
+            url        TEXT NOT NULL,
+            secret     TEXT NOT NULL,
+            events     TEXT NOT NULL DEFAULT '[]',
+            format     TEXT NOT NULL DEFAULT 'json',
+            enabled    INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            id              TEXT PRIMARY KEY,
+            webhook_id      TEXT NOT NULL,
+            event           TEXT NOT NULL,
+            payload         TEXT NOT NULL,
+            status          TEXT NOT NULL DEFAULT 'pending',
+            attempts        INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT,
+            response_code   INTEGER,
+            last_error      TEXT,
+            created_at      TEXT NOT NULL,
+            updated_at      TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS extensions (
             id         TEXT PRIMARY KEY,
             name       TEXT NOT NULL,

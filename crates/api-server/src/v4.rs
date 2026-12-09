@@ -178,6 +178,24 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
                 .patch(update_extension)
                 .delete(delete_extension),
         )
+        // M7-06 (ADR-061): signed outbound webhooks + delivery ledger.
+        .route(
+            "/api/v4/webhooks",
+            get(crate::webhooks::list_webhooks).post(crate::webhooks::create_webhook),
+        )
+        .route(
+            "/api/v4/webhooks/{webhook_id}",
+            axum::routing::patch(crate::webhooks::update_webhook)
+                .delete(crate::webhooks::delete_webhook),
+        )
+        .route(
+            "/api/v4/webhooks/{webhook_id}/deliveries",
+            get(crate::webhooks::list_webhook_deliveries),
+        )
+        .route(
+            "/api/v4/webhooks/{webhook_id}/test",
+            axum::routing::post(crate::webhooks::test_webhook),
+        )
         // integrations + wallet (true local state)
         .route("/api/v4/integrations", get(list_integrations))
         .route(
@@ -186,11 +204,26 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         )
         .route(
             "/api/v4/integrations/{provider}/status",
-            get(integration_status),
+            get(crate::integrations_oauth::integration_status_v2),
         )
         .route(
             "/api/v4/integrations/{provider}/authorize",
-            post(authorize_integration),
+            post(crate::integrations_oauth::authorize_integration),
+        )
+        // M7-06 (ADR-061): the OAuth2 redirect target + refresh +
+        // disconnect are REAL now (see ADR-061 for the honest env
+        // configuration contract).
+        .route(
+            "/api/v4/integrations/{provider}/callback",
+            get(crate::integrations_oauth::callback_integration),
+        )
+        .route(
+            "/api/v4/integrations/{provider}/refresh",
+            post(crate::integrations_oauth::refresh_integration),
+        )
+        .route(
+            "/api/v4/integrations/{provider}/disconnect",
+            post(crate::integrations_oauth::disconnect_integration_v2),
         )
         .route(
             "/api/v4/integrations/{provider}",
@@ -227,6 +260,10 @@ pub(crate) fn err(e: storage::StorageError) -> (StatusCode, Json<Value>) {
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(json!({"error": msg})))
+}
+
+pub(crate) fn bad_request_pub(msg: &str) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
 }
 
 pub(crate) fn not_found(what: &str) -> (StatusCode, Json<Value>) {

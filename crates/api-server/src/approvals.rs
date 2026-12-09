@@ -285,6 +285,16 @@ async fn consume_endpoint(
             })),
         ));
     }
+    // M7-06 (ADR-061): fan the consumption out to the webhook pipeline.
+    crate::webhooks::emit_event(
+        &state,
+        "approval.consumed",
+        json!({
+            "approvalId": id,
+            "actionKind": row.action_kind,
+            "outcome": if outcome.consumed { "consumed" } else { "unknown" },
+        }),
+    );
     if let Ok(run_id) = parse_id(&row.run_id) {
         let _ = EventStore::append_for_run(
             &state.db,

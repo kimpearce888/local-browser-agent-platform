@@ -8,14 +8,17 @@ pub mod artifacts;
 pub mod engine;
 pub mod events;
 pub mod iam;
+pub mod integrations;
 pub mod migrations;
 pub mod profiles;
 pub mod proxies;
 pub mod queue;
 pub mod redaction;
 pub mod registries;
+pub mod webhooks;
 pub use approvals::{ApprovalRow, ApprovalStore, ConsumeOutcome, NewApproval};
 pub use challenge::{ChallengeRow, ChallengeStore};
+pub use integrations::{IntegrationRow, IntegrationStore};
 pub use proxies::{ProxyProviderRow, ProxyProviderStore};
 pub use queue::{QueueStore, SessionMessageRow, CLAIM_PRIORITY};
 pub use registries::{
@@ -29,6 +32,7 @@ pub use teams::{
     facts_from_rows, produce_and_record, TeamArtifactRow, TeamArtifactStore, TeamRow, TeamStore,
     TeamTaskRow, TeamTaskStore,
 };
+pub use webhooks::{WebhookDeliveryRow, WebhookRow, WebhookStore};
 pub use workflows::{WorkflowExecutionRow, WorkflowExecutionStore, WorkflowRow, WorkflowStore};
 pub use workspaces::{WorkspaceFileRow, WorkspaceRow, WorkspaceSize, WorkspaceStore};
 pub use zdr::{disclosures as zdr_disclosures, maintenance as zdr_maintenance, ZdrReport};

@@ -420,6 +420,12 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
     drop_egress(state, &id).await;
     // M7-04 (ADR-060): the chain proxy dies with the session too.
     drop_proxy_chain(state, &id).await;
+    // M7-06 (ADR-061): session.stopped fans out to the webhook pipeline.
+    crate::webhooks::emit_event(
+        state,
+        "session.stopped",
+        json!({ "sessionId": id.to_string() }),
+    );
     let LiveBrowser {
         handle: mut lb_handle,
         lease: lb_lease,
@@ -671,6 +677,11 @@ fn lock_lease(lease: &Arc<Mutex<ProfileLease>>) -> MutexGuard<'_, ProfileLease> 
     lease
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// M7-06: a fresh single-use id (OAuth state, webhook delivery ids).
+pub(crate) fn new_lbap_id() -> String {
+    LbapId::generate().to_string()
 }
 
 /// M7-04: 400 with a human reason.
@@ -2739,7 +2750,7 @@ pub async fn delete_extension(
 /// Local integration catalog (ADR-023): LBAP runs local-only, so every
 /// provider reports the true disconnected state. New providers appear as
 /// the features that need them ship.
-const INTEGRATION_CATALOG: &[(&str, &str, &str, &str)] = &[
+pub(crate) const INTEGRATION_CATALOG: &[(&str, &str, &str, &str)] = &[
     (
         "agentmail",
         "AgentMail",

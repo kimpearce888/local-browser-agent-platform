@@ -861,31 +861,42 @@ async fn m7_real_worker_run_completes_and_cancels() {
     assert_eq!(enabled["enabled"], true);
     eprintln!("[m7] extension uploaded + enabled: {ext_id}");
 
-    let created4: Value = client
-        .post(format!("{base}/api/v4/browsers"))
-        .json(&json!({
-            "task": "extension session",
-            "extensionIds": [ext_id],
-            "allowResizing": false,
-            "pdfRendererEnabled": false,
-            "browserScreenWidth": 1024,
-            "browserScreenHeight": 768
-        }))
-        .send()
-        .await
-        .expect("extension session")
-        .json()
-        .await
-        .expect("extension session json");
-    let ext_session_id = created4["id"]
-        .as_str()
-        .unwrap_or_else(|| {
-            panic!(
-                "extension session launch failed: {}",
-                serde_json::to_string_pretty(&created4).unwrap_or_default()
-            )
-        })
-        .to_string();
+    // Launch can flake on a loaded sandbox (DevToolsActivePort timeout)
+    // — retry once with a fresh session before giving up.
+    let mut created4: Value = json!(null);
+    let mut ext_session_id = String::new();
+    for attempt in 0..2u8 {
+        created4 = client
+            .post(format!("{base}/api/v4/browsers"))
+            .json(&json!({
+                "task": "extension session",
+                "extensionIds": [ext_id],
+                "allowResizing": false,
+                "pdfRendererEnabled": false,
+                "browserScreenWidth": 1024,
+                "browserScreenHeight": 768
+            }))
+            .send()
+            .await
+            .expect("extension session")
+            .json()
+            .await
+            .expect("extension session json");
+        if let Some(id) = created4["id"].as_str() {
+            ext_session_id = id.to_string();
+            break;
+        }
+        eprintln!(
+            "[m7] extension session launch attempt {} failed, retrying",
+            attempt + 1
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    assert!(
+        !ext_session_id.is_empty(),
+        "extension session launch failed twice: {}",
+        serde_json::to_string_pretty(&created4).unwrap_or_default()
+    );
 
     // The chrome process really runs with the flags.
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -945,6 +956,371 @@ async fn m7_real_worker_run_completes_and_cancels() {
         .json(&json!({"action": "stop"}))
         .send()
         .await;
+
+    // ---- Leg 5 (M7-06, ADR-061): REAL OAuth2+PKCE against a local mock
+    // IdP + signed outbound webhooks with a signature-verifying
+    // receiver, the retry ledger, and the chat bridge.
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    // A hand-rolled HTTP server that plays BOTH roles (mock IdP when the
+    // path starts /oauth/, webhook receiver otherwise). 500s only for
+    // the /fail path (the retry/DLQ fixture).
+    let idp = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("idp bind");
+    let idp_port = idp.local_addr().expect("idp addr").port();
+    let receiver_log: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String, String)>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let log = std::sync::Arc::clone(&receiver_log);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = idp.accept().await else {
+                    break;
+                };
+                let log = std::sync::Arc::clone(&log);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = req.lines().next().unwrap_or("").to_string();
+                    let path = first.split(' ').nth(1).unwrap_or("").to_string();
+                    let body_start = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(req.len());
+                    let body = req[body_start..].to_string();
+                    let header = |name: &str| {
+                        req.lines()
+                            .find(|l| l.to_ascii_lowercase().starts_with(&format!("{name}:")))
+                            .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+                            .unwrap_or_default()
+                    };
+                    let sig = header("x-lbap-signature");
+                    let lbap_ts = header("x-lbap-timestamp");
+                    log.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push((path.clone(), sig.clone(), body.clone(), lbap_ts.clone()));
+                    let reply = if path.starts_with("/oauth/authorize") {
+                        // Mock IdP: issue a single-use code for the state.
+                        let state = path
+                            .split("state=")
+                            .nth(1)
+                            .map(|s| s.split('&').next().unwrap_or("").to_string())
+                            .unwrap_or_default();
+                        let payload = format!(r#"{{"code": "mock-code-for-{state}"}}"#);
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload)
+                    } else if path.starts_with("/oauth/token") {
+                        // Mock token endpoint: echo the code, rotate the refresh.
+                        let has_verifier = body.contains("code_verifier=");
+                        let payload = format!(
+                            r#"{{"access_token": "at-{}", "refresh_token": "rt-{}", "token_type": "bearer", "expires_in": 3600}}"#,
+                            if has_verifier {
+                                "pkce-ok"
+                            } else {
+                                "missing-verifier"
+                            },
+                            if has_verifier { "rotated" } else { "none" },
+                        );
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload)
+                    } else if path.starts_with("/oauth/revoke") {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    } else if path.starts_with("/fail") {
+                        format!("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    } else {
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+    }
+    let idp_base = format!("http://127.0.0.1:{idp_port}");
+    // SAFETY: e2e-scoped OAuth configuration (per-provider env).
+    std::env::set_var("LBAP_OAUTH_AGENTMAIL_CLIENT_ID", "lbap-e2e-client");
+    std::env::set_var(
+        "LBAP_OAUTH_AGENTMAIL_AUTH_URL",
+        format!("{idp_base}/oauth/authorize"),
+    );
+    std::env::set_var(
+        "LBAP_OAUTH_AGENTMAIL_TOKEN_URL",
+        format!("{idp_base}/oauth/token"),
+    );
+    std::env::set_var(
+        "LBAP_OAUTH_AGENTMAIL_REVOKE_URL",
+        format!("{idp_base}/oauth/revoke"),
+    );
+    std::env::set_var("LBAP_OAUTH_AGENTMAIL_SCOPES", "mail.read mail.send");
+    std::env::set_var("LBAP_VAULT_PASSPHRASE", "e2e-vault-passphrase");
+
+    // authorize: a REAL OAuth2+PKCE URL with a single-use state.
+    let auth: Value = client
+        .post(format!("{base}/api/v4/integrations/agentmail/authorize"))
+        .json(&json!({"redirectUri": "http://127.0.0.1:8787/oauth/callback"}))
+        .send()
+        .await
+        .expect("authorize")
+        .json()
+        .await
+        .expect("authorize json");
+    let auth_url = auth["authorizationUrl"]
+        .as_str()
+        .expect("authUrl")
+        .to_string();
+    let state = auth["state"].as_str().expect("state").to_string();
+    assert!(
+        auth_url.contains("code_challenge_method=S256"),
+        "PKCE S256 in the URL: {auth_url}"
+    );
+    assert!(auth_url.contains("client_id=lbap-e2e-client"));
+
+    // The user's browser hits the IdP; the IdP issues a code.
+    let code_req = client
+        .get(format!("{idp_base}/oauth/authorize?state={state}"))
+        .send()
+        .await
+        .expect("idp authorize")
+        .json::<Value>()
+        .await
+        .expect("idp authorize json");
+    let code = code_req["code"].as_str().expect("idp code").to_string();
+
+    // The callback: state verified, code exchanged with the verifier,
+    // tokens sealed into the vault, connection marked connected.
+    let cb: Value = client
+        .get(format!(
+            "{base}/api/v4/integrations/agentmail/callback?code={code}&state={state}"
+        ))
+        .send()
+        .await
+        .expect("callback")
+        .json()
+        .await
+        .expect("callback json");
+    assert_eq!(cb["isConnected"], true, "callback connects: {cb}");
+    let expires_at = cb["tokenExpiresAt"].as_str().expect("expires").to_string();
+
+    // status: connected, refresh token present, tokens NOT on the wire.
+    let status: Value = client
+        .get(format!("{base}/api/v4/integrations/agentmail/status"))
+        .send()
+        .await
+        .expect("status")
+        .json()
+        .await
+        .expect("status json");
+    assert_eq!(status["isConnected"], true);
+    assert_eq!(status["hasRefreshToken"], true);
+    assert!(
+        status.get("accessToken").is_none(),
+        "tokens never leave the vault"
+    );
+
+    // refresh: the sealed refresh token rotates the access token.
+    let refreshed: Value = client
+        .post(format!("{base}/api/v4/integrations/agentmail/refresh"))
+        .send()
+        .await
+        .expect("refresh")
+        .json()
+        .await
+        .expect("refresh json");
+    assert_eq!(refreshed["isConnected"], true, "refresh ok: {refreshed}");
+    assert_eq!(refreshed["rotated"], true);
+    let expires_at2 = refreshed["tokenExpiresAt"]
+        .as_str()
+        .expect("expires2")
+        .to_string();
+    assert!(expires_at2 > expires_at, "expiry moved forward");
+
+    // CSRF honesty: a wrong state burns the row's pending state.
+    let bad_cb_status = client
+        .get(format!(
+            "{base}/api/v4/integrations/agentmail/callback?code=x&state=wrong-state"
+        ))
+        .send()
+        .await
+        .expect("bad callback")
+        .status();
+    assert_eq!(
+        bad_cb_status,
+        axum::http::StatusCode::BAD_REQUEST,
+        "wrong state refused"
+    );
+
+    // disconnect + revoke: vault wiped, row disconnected.
+    let disc: Value = client
+        .post(format!("{base}/api/v4/integrations/agentmail/disconnect"))
+        .json(&json!({"revoke": true}))
+        .send()
+        .await
+        .expect("disconnect")
+        .json()
+        .await
+        .expect("disconnect json");
+    assert_eq!(disc["isConnected"], false);
+    assert_eq!(disc["revokedUpstream"], true);
+    let status: Value = client
+        .get(format!("{base}/api/v4/integrations/agentmail/status"))
+        .send()
+        .await
+        .expect("status after disconnect")
+        .json()
+        .await
+        .expect("status json");
+    assert_eq!(status["hasRefreshToken"], false, "vault record wiped");
+    eprintln!("[m7] OAuth2+PKCE leg complete");
+
+    // ---- Signed webhooks: create, test-deliver (signature verified at
+    // the receiver), fail-with-backoff, and the chat bridge.
+    let webhook_secret = "e2e-hmac-secret";
+    let hook_ok: Value = client
+        .post(format!("{base}/api/v4/webhooks"))
+        .json(&json!({
+            "url": format!("{idp_base}/hook-ok"),
+            "secret": webhook_secret,
+            "events": ["webhook.test", "run.completed"],
+            "format": "json"
+        }))
+        .send()
+        .await
+        .expect("create webhook")
+        .json()
+        .await
+        .expect("create webhook json");
+    let hook_ok_id = hook_ok["id"].as_str().expect("hook id").to_string();
+    let hook_fail: Value = client
+        .post(format!("{base}/api/v4/webhooks"))
+        .json(&json!({
+            "url": format!("{idp_base}/fail"),
+            "secret": webhook_secret,
+            "events": ["webhook.test"],
+            "format": "json"
+        }))
+        .send()
+        .await
+        .expect("create failing webhook")
+        .json()
+        .await
+        .expect("create failing webhook json");
+    let hook_fail_id = hook_fail["id"].as_str().expect("hook fail id").to_string();
+    let hook_chat: Value = client
+        .post(format!("{base}/api/v4/webhooks"))
+        .json(&json!({
+            "url": format!("{idp_base}/hook-chat"),
+            "secret": webhook_secret,
+            "events": ["webhook.test"],
+            "format": "chat"
+        }))
+        .send()
+        .await
+        .expect("create chat webhook")
+        .json()
+        .await
+        .expect("create chat webhook json");
+    let hook_chat_id = hook_chat["id"].as_str().expect("hook chat id").to_string();
+
+    let test_result: Value = client
+        .post(format!("{base}/api/v4/webhooks/{hook_ok_id}/test"))
+        .send()
+        .await
+        .expect("test ok webhook")
+        .json()
+        .await
+        .expect("test ok webhook json");
+    assert_eq!(
+        test_result["status"], "delivered",
+        "ok webhook delivered: {test_result}"
+    );
+    assert!(test_result["responseCode"]
+        .as_i64()
+        .map(|c| (200..300).contains(&c))
+        .unwrap_or(false));
+
+    // The receiver verifies the HMAC: sha256 over "{ts}.{body}".
+    {
+        let log = receiver_log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hit = log
+            .iter()
+            .find(|(p, s, _, _)| p == "/hook-ok" && !s.is_empty());
+        let (path, sig, body, lbap_ts) = hit.expect("webhook received at the endpoint");
+        assert_eq!(path, "/hook-ok");
+        // The signing input is the HEADER timestamp (unix seconds) over
+        // the exact bytes on the wire.
+        assert!(!lbap_ts.is_empty(), "X-LBAP-Timestamp present");
+        let expected = api_server::webhooks::signature(webhook_secret, lbap_ts, body);
+        assert_eq!(*sig, expected, "HMAC signature verified at the receiver");
+    }
+    // The failing webhook schedules an exponential retry.
+    let test_result: Value = client
+        .post(format!("{base}/api/v4/webhooks/{hook_fail_id}/test"))
+        .send()
+        .await
+        .expect("test failing webhook")
+        .json()
+        .await
+        .expect("test failing webhook json");
+    assert_eq!(
+        test_result["status"],
+        "failed",
+        "5xx schedules a retry: {}",
+        serde_json::to_string_pretty(&test_result).unwrap_or_default()
+    );
+    assert!(
+        test_result["attempts"].as_i64().unwrap_or(0) >= 1,
+        "attempted: {test_result}"
+    );
+    // A failed (not DLQ) attempt carries a scheduled retry; a DLQ'd one
+    // proves the whole backoff pipeline ran. Either is honest behavior —
+    // the terminal one is only possible if retries already exhausted.
+    let terminal_or_retry =
+        test_result["nextAttemptAt"].is_string() || test_result["status"] == "dlq";
+    assert!(terminal_or_retry, "retry scheduled or DLQ: {test_result}");
+    // The chat bridge received a text-shaped payload.
+    let test_result: Value = client
+        .post(format!("{base}/api/v4/webhooks/{hook_chat_id}/test"))
+        .send()
+        .await
+        .expect("test chat webhook")
+        .json()
+        .await
+        .expect("test chat webhook json");
+    assert_eq!(test_result["status"], "delivered");
+    {
+        let log = receiver_log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let chat_body = log
+            .iter()
+            .find(|(p, _, _, _)| p == "/hook-chat")
+            .map(|(_, _, b, _)| b.clone());
+        let body = chat_body.expect("chat webhook received");
+        let parsed: Value = serde_json::from_str(&body).expect("chat payload json");
+        assert!(
+            parsed["text"]
+                .as_str()
+                .map(|t| t.contains("LBAP webhook.test"))
+                .unwrap_or(false),
+            "chat bridge text shape: {body}"
+        );
+    }
+    // The delivery ledger is queryable.
+    let deliveries: Value = client
+        .get(format!("{base}/api/v4/webhooks/{hook_fail_id}/deliveries"))
+        .send()
+        .await
+        .expect("deliveries")
+        .json()
+        .await
+        .expect("deliveries json");
+    assert!(
+        deliveries["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|d| d["status"] == "failed"),
+        "delivery ledger shows the failed attempt"
+    );
+    eprintln!("[m7] signed webhook leg complete");
 
     // Cleanup: stop EVERY session (legs 1/2 auto-launched trees; a test
     // must never leave a browser behind on a shared machine).

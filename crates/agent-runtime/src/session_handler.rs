@@ -23,6 +23,24 @@ pub struct StorageSessionHandler {
     session_id: LbapId,
 }
 
+/// M7-06 (ADR-061): a process-wide hook the API layer installs at
+/// serve setup — run-terminal events fan out to the signed webhook
+/// pipeline. The runtime itself stays db-only (no state dependency).
+pub type EventHook = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+static EVENT_HOOK: std::sync::OnceLock<EventHook> = std::sync::OnceLock::new();
+
+/// Install the fan-out hook (called once from the api-server setup).
+pub fn set_event_hook(hook: EventHook) {
+    let _ = EVENT_HOOK.set(hook);
+}
+
+fn dispatch_event(event: &str, data: serde_json::Value) {
+    if let Some(hook) = EVENT_HOOK.get() {
+        hook(event, data);
+    }
+}
+
 impl StorageSessionHandler {
     pub fn new(db: Arc<Db>, project_id: LbapId, session_id: LbapId) -> Self {
         Self {
@@ -144,6 +162,20 @@ impl SessionHandler for StorageSessionHandler {
             kind,
             json!({ "from": row.run_status.to_string(), "to": terminal.to_string() }),
         )?;
+        // M7-06: the terminal event fans out to the webhook pipeline.
+        dispatch_event(
+            match terminal {
+                RunState::Completed => "run.completed",
+                RunState::Failed => "run.failed",
+                RunState::TimedOut => "run.timed_out",
+                _ => "run.cancelled",
+            },
+            json!({
+                "runId": run_id.to_string(),
+                "from": row.run_status.to_string(),
+                "to": terminal.to_string(),
+            }),
+        );
         if let Some(result) = final_result {
             RunStore::set_final_result(&self.db, run_id, result).map_err(|e| e.to_string())?;
         }

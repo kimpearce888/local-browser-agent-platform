@@ -43,7 +43,7 @@ pub struct SecretsHandle {
 }
 
 impl SecretsHandle {
-    fn get_or_open(
+    pub(crate) fn get_or_open(
         &self,
     ) -> Result<Arc<Mutex<Vault>>, (axum::http::StatusCode, axum::response::Json<Value>)> {
         let mut guard = self

@@ -23,6 +23,7 @@ pub mod attach;
 pub mod canary_boot;
 pub mod challenge;
 mod iam_auth;
+pub mod integrations_oauth;
 pub mod queries;
 pub mod runner;
 pub mod schedules;
@@ -32,6 +33,7 @@ pub mod teams;
 pub mod v4;
 pub mod v4b;
 pub mod viewer;
+pub mod webhooks;
 pub mod workflows;
 pub mod zdr;
 
@@ -254,6 +256,17 @@ pub fn control_plane_router_in(
     }
     if worker_runtime.is_some() {
         crate::runner::HostWorkerRuntime::install(&state);
+    }
+    // M7-06 (ADR-061): the webhook retry pump — due deliveries are
+    // re-POSTed with exponential backoff until delivered or DLQ'd.
+    crate::webhooks::spawn_retry_pump(Arc::clone(&state));
+    // M7-06: run-terminal events from the worker runtime fan out to the
+    // signed webhook pipeline.
+    {
+        let hook_state = Arc::clone(&state);
+        agent_runtime::set_event_hook(std::sync::Arc::new(move |event, data| {
+            crate::webhooks::emit_event(&hook_state, event, data);
+        }));
     }
     // M7-02b (ADR-058): the HAR capture gate resolves ONCE at serve
     // setup (LBAP_HAR_CAPTURE=1); unset keeps every existing

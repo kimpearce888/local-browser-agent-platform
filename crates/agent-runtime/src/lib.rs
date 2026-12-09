@@ -23,6 +23,6 @@ pub use ipc::{FrameDecoder, IpcError, PROTOCOL_NAME};
 #[cfg(unix)]
 pub use ipc_server::{IpcServerError, ServedOutcome, SessionHandler, SessionIpcServer};
 pub use providers::{default_ports, ProviderKind};
-pub use session_handler::PinnedRunHandler;
 #[cfg(unix)]
 pub use session_handler::StorageSessionHandler;
+pub use session_handler::{set_event_hook, PinnedRunHandler};
