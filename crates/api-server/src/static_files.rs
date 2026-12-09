@@ -50,10 +50,14 @@ fn mime_for(path: &str) -> &'static str {
 /// Read a file INSIDE the dist dir; refuses anything that is not a
 /// regular file directly under it (no traversal, no absolute paths).
 fn read_dist_file(dist: &Path, rel: &str) -> Option<(Vec<u8>, &'static str)> {
-    if rel.contains("..") || rel.contains('\\') || rel.starts_with('/') {
+    // Strip the leading slash FIRST, then refuse traversal — request
+    // paths are absolute by definition, the resolved file must stay
+    // inside the dist dir.
+    let rel = rel.trim_start_matches('/');
+    if rel.contains("..") || rel.contains('\\') || rel.is_empty() {
         return None;
     }
-    let full = dist.join(rel.trim_start_matches('/'));
+    let full = dist.join(rel);
     let canonical_dist = dist.canonicalize().ok()?;
     let canonical = full.canonicalize().ok()?;
     if !canonical.starts_with(&canonical_dist) || !canonical.is_file() {

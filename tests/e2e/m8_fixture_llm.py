@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""M8-01: multi-page fixture site + OpenAI-compatible mock LLM (LM Studio
+dialect). Serves on one port:
+
+- /v1/models + /v1/chat/completions (+ /chat/completions): the mock LLM —
+  returns the SAME tool-call plan the M7 e2e proved completes real runs
+  (navigate to the fixture home page, then finish with success=true).
+- /, /products, /cart, /form, /done: a REAL multi-page local site the
+  agent drives (links, a form, dynamic content per visit).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+VISITS: dict[str, int] = {}
+
+PAGES = {
+    "/": ("LBAP Fixture — Home", "<h1>Fixture Home</h1><p id='welcome'>Welcome to the local fixture site.</p>"
+          "<ul><li><a href='/products'>Products</a></li><li><a href='/form'>Form</a></li></ul>"),
+    "/products": ("LBAP Fixture — Products", "<h1>Products</h1><ul>"
+                  "<li data-sku='fx-1'>Fixture Widget — 19.90</li><li data-sku='fx-2'>Fixture Gizmo — 42.00</li></ul>"
+                  "<p><a href='/cart'>Cart</a></p>"),
+    "/cart": ("LBAP Fixture — Cart", "<h1>Cart</h1><p id='count'>0 items</p><p><a href='/form'>Checkout</a></p>"),
+    "/form": ("LBAP Fixture — Form", "<h1>Checkout</h1><form action='/done' method='get'>"
+              "<input name='email' placeholder='email' aria-label='email'>"
+              "<button type='submit'>Place order</button></form>"),
+    "/done": ("LBAP Fixture — Order placed", "<h1>Order placed</h1><p id='ok'>Thanks — order recorded.</p>"),
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # noqa: N802 — keep the walkthrough stdout clean
+        return
+
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if path.startswith("/v1/models"):
+            body = json.dumps({"data": [{"id": "fixture-agent", "object": "model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if "chat/completions" in path and self.command == "POST":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            VISITS["llm"] = VISITS.get("llm", 0) + 1
+            # The proven plan: first call navigates, second finishes.
+            if VISITS.get("llm", 0) % 2 == 1:
+                tool = {
+                    "function": {
+                        "name": "agent:done" if False else "browser:Navigate",
+                        "arguments": json.dumps({"url": "http://127.0.0.1:" + PORT + "/"}),
+                    }
+                }
+            else:
+                tool = {"function": {"name": "agent:done", "arguments": json.dumps({"result": "fixture task completed", "success": True})}}
+            payload = {
+                "id": "chatcmpl-m8",
+                "object": "chat.completion",
+                "model": body.get("model", "fixture-agent"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [tool]}}],
+            }
+            out = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
+        page = PAGES.get(path)
+        if page is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        title, html = page
+        VISITS[path] = VISITS.get(path, 0) + 1
+        # /cart reflects the visit count — dynamic content a real agent must read.
+        html = re.sub(r"<p id='count'>\d+ items</p>", f"<p id='count'>{VISITS[path]} items</p>", html)
+        doc = f"<!doctype html><html><head><title>{title}</title></head><body>{html}<p>visit {VISITS[path]}</p></body></html>"
+        data = doc.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def main() -> None:
+    global PORT
+    import sys
+    PORT = sys.argv[1] if len(sys.argv) > 1 else "8919"
+    server = ThreadingHTTPServer(("127.0.0.1", int(PORT)), Handler)
+    print(f"m8 fixture+llm ready on 127.0.0.1:{PORT}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

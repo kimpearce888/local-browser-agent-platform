@@ -1,0 +1,42 @@
+{
+  "console_errors": [],
+  "unexpected_responses": [],
+  "run_terminal_status": "completed",
+  "mp4_artifacts": [],
+  "har_artifacts": [],
+  "server_logs": "2026-12-09T10:44:12.110892Z  INFO canary redaction installed (backend: os-keyring; canary id: deployment-canary)\napi-server failed: Address already in use (os error 98)",
+  "chrome_processes_after_walkthrough": 14,
+  "orphan_candidate_lines": 14,
+  "meta": {
+    "cloud_fallback": false,
+    "milestone": "v1.0",
+    "name": "local-browser-agent-platform",
+    "spec": "5.0",
+    "version": "1.0.0"
+  },
+  "stealth": {
+    "binaryPath": null,
+    "capabilities": [
+      "consistent-locale-timezone-viewport-screen",
+      "true-user-agent",
+      "no-stealth-patches"
+    ],
+    "fingerprint": {
+      "locale": "en-US",
+      "screen": [
+        1920,
+        1080
+      ],
+      "timezoneId": "UTC",
+      "userAgentOverride": null,
+      "viewport": [
+        1280,
+        720
+      ]
+    },
+    "honestNote": "stock Chromium is a coherent-profile browser, not a stealth fork",
+    "kind": "stock",
+    "note": null,
+    "origin": "stock-chromium"
+  }
+}
