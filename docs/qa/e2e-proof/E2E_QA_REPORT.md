@@ -50,10 +50,11 @@ not-yet-built UI pages.
 - **sdk_compat_harness stdout** (vs browser-use-sdk==3.12.1): **49 PASS,
   2 EXPECTED-FAIL (declared gaps: share create/update 501, browser
   proxy update 501), 0 FAIL** — matrix at `docs/compat/sdk-matrix-latest.json`.
-- **Real artifacts on disk**: the run's session produced
-  `recording.mp4` + redacted `network.har` under the data root
-  (session-scoped artifact dirs), produced during the runs captured in
-  screenshots 04–06.
+- **Real artifacts on disk (committed as durable proof)**:
+  `docs/qa/e2e-proof/artifacts/recording.mp4` — ffprobe: `mov,mp4`
+  container, **h264 1280x576, 8.87 s** — and
+  `docs/qa/e2e-proof/artifacts/network.har` (41 KB redacted HAR 1.2),
+  both produced by the walkthrough's real worker session.
 - **Playwright-over-CDP**: the walkthrough itself is Playwright driving
   Chromium; the platform's own viewer is CDP-over-WS (M1-11) — both
   proven live (human takeover screenshot 05).
