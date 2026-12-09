@@ -1347,6 +1347,56 @@ async fn m7_real_worker_run_completes_and_cancels() {
     );
     eprintln!("[m7] signed webhook leg complete");
 
+    // M7-08 (ADR-063): the built UI is served at / with SPA fallback.
+    let home = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .expect("ui home")
+        .text()
+        .await
+        .expect("ui home text");
+    assert!(home.contains("<main id="), "index.html served at /");
+    assert!(
+        home.contains("assets/index-"),
+        "the built bundle is referenced"
+    );
+    let spa = client
+        .get(format!("{base}/overview"))
+        .send()
+        .await
+        .expect("spa fallback")
+        .text()
+        .await
+        .expect("spa fallback text");
+    assert!(
+        spa.contains("<main id="),
+        "client-side routes render index.html"
+    );
+    let missing_asset = client
+        .get(format!("{base}/assets/definitely-missing.js"))
+        .send()
+        .await
+        .expect("missing asset")
+        .status();
+    assert_eq!(
+        missing_asset,
+        axum::http::StatusCode::NOT_FOUND,
+        "missing assets are honest 404s"
+    );
+    let api_404 = client
+        .get(format!("{base}/api/v4/definitely-not-a-route"))
+        .send()
+        .await
+        .expect("api 404")
+        .status();
+    assert_eq!(
+        api_404,
+        axum::http::StatusCode::NOT_FOUND,
+        "API paths stay honest 404s (never index.html)"
+    );
+    eprintln!("[m7] static UI serving leg complete");
+
     // M7-07: the stealth descriptor is HONEST — stock kind, no
     // stealth-patch claims, the not-a-fork note.
     let stealth: Value = client

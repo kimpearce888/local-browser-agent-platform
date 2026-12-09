@@ -8,7 +8,15 @@
 import type { ControlPlaneApi } from "./controlPlane";
 import type { Check } from "./controlPlane";
 import { aggregateOverview, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
-import { ViewerClient, drawFrame, leaseStatus, type LeaseState, type ServerMessage } from "./viewer";
+import {
+  ViewerClient,
+  drawFrame,
+  leaseStatus,
+  mouseEventToInput,
+  wheelEventToInput,
+  type LeaseState,
+  type ServerMessage,
+} from "./viewer";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -25,6 +33,55 @@ function setStateMessage(container: HTMLElement, message: string, kind: "loading
   const note = el("p", `state-note ${kind}`);
   text(note, message);
   container.append(note);
+}
+
+/**
+ * M7-08: a REAL mutation affordance — a labeled form row whose button
+ * calls the API and re-renders the view. Server refusals render (the
+ * server is the law), no disabled placeholders anywhere.
+ */
+function mutationRow(
+  label: string,
+  fields: Array<{ key: string; placeholder: string; value?: string }>,
+  submitLabel: string,
+  action: (values: Record<string, string>) => Promise<string>,
+  onDone: () => void,
+): HTMLElement {
+  const wrap = el("p", "mutation-row");
+  const inputs: Record<string, HTMLInputElement> = {};
+  for (const f of fields) {
+    const input = el("input");
+    input.type = "text";
+    input.placeholder = f.placeholder;
+    input.value = f.value ?? "";
+    inputs[f.key] = input;
+    wrap.append(input);
+  }
+  const feedback = el("span", "mutation-feedback");
+  const btn = el("button");
+  btn.type = "button";
+  text(btn, submitLabel);
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    const values: Record<string, string> = {};
+    for (const [k, input] of Object.entries(inputs)) values[k] = input.value.trim();
+    void action(values)
+      .then((message) => {
+        text(feedback, ` ${message}`);
+        wrap.append(feedback);
+        btn.disabled = false;
+        onDone();
+      })
+      .catch((err: unknown) => {
+        text(feedback, ` ${String(err)}`);
+        wrap.append(feedback);
+        btn.disabled = false;
+      });
+  });
+  const lbl = el("strong");
+  text(lbl, label);
+  wrap.append(lbl, btn);
+  return wrap;
 }
 
 function statusBadge(status: Check["status"]): HTMLElement {
@@ -47,18 +104,6 @@ function kvTable(rows: Array<[string, string | number | boolean | null]>): HTMLE
   }
   table.append(body);
   return table;
-}
-
-function disabledMutation(label: string): HTMLElement {
-  const wrap = el("p", "mutation-note");
-  const btn = el("button");
-  btn.type = "button";
-  btn.disabled = true;
-  text(btn, label);
-  const note = el("span");
-  text(note, " read-only in M1-10 — arrives with the M1-11 acceptance flow");
-  wrap.append(btn, note);
-  return wrap;
 }
 
 // ------------------------------------------------------------- diagnostics
@@ -192,8 +237,19 @@ export async function renderProfiles(container: HTMLElement, api: ControlPlaneAp
     return;
   }
   if (rows.length === 0) {
-    setStateMessage(container, "No profiles yet — profile creation arrives with the M1-11 acceptance flow.", "empty");
-    container.append(disabledMutation("New profile"));
+    setStateMessage(container, "No profiles yet — create the first one below.", "empty");
+    container.append(
+      mutationRow(
+        "New profile",
+        [{ key: "name", placeholder: "profile name (default: profile)" }],
+        "Create",
+        async (values) => {
+          const created = await api.createProfile(values.name || "profile");
+          return `profile ${created.id} created`;
+        },
+        () => void renderProfiles(container, api),
+      ),
+    );
     return;
   }
   const table = el("table", "data");
@@ -213,7 +269,19 @@ export async function renderProfiles(container: HTMLElement, api: ControlPlaneAp
     }
     table.append(tr);
   }
-  container.replaceChildren(table, disabledMutation("New profile"));
+  container.replaceChildren(
+    table,
+    mutationRow(
+      "New profile",
+      [{ key: "name", placeholder: "profile name (default: profile)" }],
+      "Create",
+      async (values) => {
+        const created = await api.createProfile(values.name || "profile");
+        return `profile ${created.id} created`;
+      },
+      () => void renderProfiles(container, api),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------- sessions
@@ -293,7 +361,24 @@ export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, v
     }
     wrap.append(table);
   }
-  wrap.append(el("h2", "section-h"), viewerTarget, disabledMutation("New run"));
+  wrap.append(
+    el("h2", "section-h"),
+    viewerTarget,
+    mutationRow(
+      "New run",
+      [
+        { key: "task", placeholder: "task for the agent" },
+        { key: "model", placeholder: "model (default bu-4.0-mini)", value: "" },
+      ],
+      "Create run",
+      async (values) => {
+        if (!values.task) throw new Error("task is required");
+        const created = await api.createRun(values.task, values.model || undefined);
+        return `run ${created.id ?? created.sessionId ?? "created"} accepted`;
+      },
+      () => void renderRuns(container, api, viewerTarget),
+    ),
+  );
   container.replaceChildren(wrap);
 }
 
@@ -322,7 +407,20 @@ export async function renderBrowsers(container: HTMLElement, api: ControlPlaneAp
     ["Viewport", `${browsers.defaults.viewport.width}x${browsers.defaults.viewport.height}`],
     ["Download available", browsers.download_available],
   ]);
-  container.replaceChildren(banner, facts, disabledMutation("Install / launch"));
+  container.replaceChildren(
+    banner,
+    facts,
+    mutationRow(
+      "Launch browser session",
+      [{ key: "task", placeholder: "what the session is for" }],
+      "Launch",
+      async (values) => {
+        const created = await api.launchBrowser(values.task || "interactive session");
+        return `session ${created.id} launching`;
+      },
+      () => void renderBrowsers(container, api),
+    ),
+  );
 }
 
 // ------------------------------------------------------------------ models
@@ -431,8 +529,39 @@ export function buildViewer(): ViewerHandles {
   const release = el("button");
   release.type = "button";
   release.disabled = true;
-  text(release, "Release");
-  target.append(status, canvas, take, release);
+  text(release, "Return to agent");
+  const native = el("button");
+  native.type = "button";
+  text(native, "Open native window");
+  native.addEventListener("click", () => {
+    window.open("/api/v1/viewer/local/live", "_blank", "width=1280,height=800");
+  });
+  target.append(status, canvas, take, release, native);
+  // M7-08: REAL human input — pointer, wheel, and keyboard events map
+  // to the viewer protocol and are dispatched server-side ONLY while
+  // the human holds the control lease (the server is the law).
+  const sendPointer = (ev: PointerEvent): void => {
+    if (ev.type === "mousemove" && ev.buttons === 0) return;
+    client.send({ kind: "input", input: mouseEventToInput(canvas, ev) });
+  };
+  canvas.addEventListener("pointerdown", sendPointer);
+  canvas.addEventListener("pointerup", sendPointer);
+  canvas.addEventListener("pointermove", sendPointer);
+  canvas.addEventListener("click", sendPointer);
+  canvas.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    client.send({ kind: "input", input: wheelEventToInput(canvas, ev) });
+  }, { passive: false });
+  canvas.addEventListener("keydown", (ev) => {
+    if (ev.key.length === 1) {
+      client.send({ kind: "input", input: { type: "insert_text", text: ev.key } });
+    } else {
+      client.send({
+        kind: "input",
+        input: { type: "key", event_type: ev.type, key: ev.key, code: ev.code },
+      });
+    }
+  });
 
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const client = new ViewerClient(`${proto}://${window.location.host}/api/v1/viewer/local`);

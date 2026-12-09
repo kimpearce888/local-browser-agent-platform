@@ -1,7 +1,8 @@
 /**
- * Typed read-model client for the `/api/v1` control-plane surface
- * (M1-10, ADR-020). GET-only by contract — the platform is read-only
- * from the UI until M1-11's acceptance flow.
+ * Typed client for the control plane (M1-10 read model, ADR-020; M7-08
+ * adds the REAL write surface — profiles, runs, sessions — plus the
+ * stealth descriptor and webhook ledger. Writes go through the same
+ * v4 API the tests drive; the server is the law, refusals render.
  */
 
 export interface Check {
@@ -81,6 +82,42 @@ export interface AgentsContract {
   note: string;
 }
 
+export interface StealthDescriptor {
+  kind: string;
+  origin: string;
+  binaryPath?: string | null;
+  fingerprint: {
+    locale: string;
+    timezoneId: string;
+    viewport: [number, number];
+    screen: [number, number];
+    userAgentOverride?: string | null;
+  };
+  capabilities: string[];
+  honestNote: string;
+  note?: string | null;
+}
+
+export interface WebhookRow {
+  id: string;
+  url: string;
+  events: string[];
+  format: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  event: string;
+  status: string;
+  attempts: number;
+  nextAttemptAt?: string | null;
+  responseCode?: number | null;
+  lastError?: string | null;
+  createdAt: string;
+}
+
 export class QueryError extends Error {
   constructor(
     readonly path: string,
@@ -131,5 +168,53 @@ export class ControlPlaneApi {
     const res = await fetch(`${this.baseUrl}${path}`, { headers: { Accept: "application/json" } });
     if (!res.ok) throw new QueryError(path, res.status);
     return (await res.json()) as T;
+  }
+
+  /** M7-08: the write surface — POST/PATCH/DELETE with JSON bodies. */
+  private async sendJson<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) throw new QueryError(path, res.status);
+    return (await res.json().catch(() => ({}))) as T;
+  }
+
+  // ------------------------------------------------------- writes (M7-08)
+
+  createProfile(name: string): Promise<{ id: string; name: string }> {
+    return this.sendJson("POST", "/api/v4/profiles", { name });
+  }
+
+  createRun(task: string, model?: string, sessionId?: string): Promise<{ sessionId?: string; id?: string; [k: string]: unknown }> {
+    const body: Record<string, string> = { task };
+    if (model) body.model = model;
+    if (sessionId) body.session_id = sessionId;
+    return this.sendJson("POST", "/api/v4/runs", body);
+  }
+
+  launchBrowser(task: string): Promise<{ id: string; [k: string]: unknown }> {
+    return this.sendJson("POST", "/api/v4/browsers", { task });
+  }
+
+  stopBrowser(sessionId: string): Promise<unknown> {
+    return this.sendJson("POST", `/api/v4/browsers/${encodeURIComponent(sessionId)}`, { action: "stop" });
+  }
+
+  // ------------------------------------------------- reads (M7-08 extras)
+
+  stealth(): Promise<StealthDescriptor> {
+    return this.getJson<StealthDescriptor>("/api/v4/stealth");
+  }
+
+  webhooks(): Promise<{ items: WebhookRow[] }> {
+    return this.getJson<{ items: WebhookRow[] }>("/api/v4/webhooks");
+  }
+
+  webhookDeliveries(webhookId: string): Promise<{ items: WebhookDelivery[] }> {
+    return this.getJson<{ items: WebhookDelivery[] }>(
+      `/api/v4/webhooks/${encodeURIComponent(webhookId)}/deliveries`,
+    );
   }
 }

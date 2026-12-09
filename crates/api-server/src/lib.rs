@@ -29,6 +29,7 @@ pub mod runner;
 pub mod schedules;
 pub mod secrets;
 pub mod skills;
+pub mod static_files;
 pub mod teams;
 pub mod v4;
 pub mod v4b;
@@ -302,7 +303,10 @@ pub fn control_plane_router_in(
         width: 1280,
         height: 720,
     });
-    Ok(queries::build_router(state, viewer))
+    // M7-08 (ADR-063): the built UI is served at / with SPA fallback —
+    // unmatched paths fall through to the dist assets (honest 404 JSON
+    // when no dist is built).
+    Ok(queries::build_router(state, viewer).fallback(crate::static_files::spa_fallback))
 }
 
 #[cfg(test)]
