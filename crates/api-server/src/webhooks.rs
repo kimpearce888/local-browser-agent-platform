@@ -351,6 +351,7 @@ pub async fn test_webhook(
         "deliveryId": delivery_id,
         "status": delivery.status,
         "attempts": delivery.attempts,
+        "nextAttemptAt": delivery.next_attempt_at,
         "responseCode": delivery.response_code,
         "lastError": delivery.last_error,
     }))

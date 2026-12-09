@@ -960,7 +960,6 @@ async fn m7_real_worker_run_completes_and_cancels() {
     // ---- Leg 5 (M7-06, ADR-061): REAL OAuth2+PKCE against a local mock
     // IdP + signed outbound webhooks with a signature-verifying
     // receiver, the retry ledger, and the chat bridge.
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     // A hand-rolled HTTP server that plays BOTH roles (mock IdP when the
     // path starts /oauth/, webhook receiver otherwise). 500s only for
     // the /fail path (the retry/DLQ fixture).
@@ -968,7 +967,9 @@ async fn m7_real_worker_run_completes_and_cancels() {
         .await
         .expect("idp bind");
     let idp_port = idp.local_addr().expect("idp addr").port();
-    let receiver_log: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String, String)>>> =
+    /// (path, signature, body, X-LBAP-Timestamp) per received request.
+    type ReceiverHit = (String, String, String, String);
+    let receiver_log: std::sync::Arc<std::sync::Mutex<Vec<ReceiverHit>>> =
         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     {
         let log = std::sync::Arc::clone(&receiver_log);
@@ -1023,9 +1024,10 @@ async fn m7_real_worker_run_completes_and_cancels() {
                         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                             .to_string()
                     } else if path.starts_with("/fail") {
-                        format!("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
                     } else {
-                        format!("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
                     };
                     let _ = sock.write_all(reply.as_bytes()).await;
                 });
@@ -1225,9 +1227,32 @@ async fn m7_real_worker_run_completes_and_cancels() {
         .json()
         .await
         .expect("test ok webhook json");
-    assert_eq!(
-        test_result["status"], "delivered",
-        "ok webhook delivered: {test_result}"
+    // The 1s retry pump may race the synchronous attempt (last writer
+    // wins) — if the response is not yet delivered, poll the LEDGER
+    // for the delivered row instead of firing more test events.
+    let mut ok_delivered = test_result["status"] == "delivered";
+    for _ in 0..8 {
+        if ok_delivered {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let ledger: Value = client
+            .get(format!("{base}/api/v4/webhooks/{hook_ok_id}/deliveries"))
+            .send()
+            .await
+            .expect("ok deliveries")
+            .json()
+            .await
+            .expect("ok deliveries json");
+        ok_delivered = ledger["items"]
+            .as_array()
+            .map(|items| items.iter().any(|d| d["status"] == "delivered"))
+            .unwrap_or(false);
+    }
+    assert!(
+        ok_delivered,
+        "ok webhook delivered: {}",
+        serde_json::to_string_pretty(&test_result).unwrap_or_default()
     );
     assert!(test_result["responseCode"]
         .as_i64()
