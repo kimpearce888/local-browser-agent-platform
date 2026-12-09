@@ -101,6 +101,7 @@ pub fn verify_and_unpack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// A minimal but REAL MV3 extension zip.
     fn mv3_zip(dir: &Path) -> (PathBuf, String) {
