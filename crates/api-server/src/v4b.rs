@@ -67,6 +67,10 @@ pub struct LiveBrowser {
 /// (sessions are created with `cdpUrl: null`).
 pub struct BrowserRuntimeState {
     pub supervisor: Arc<ChromiumSupervisor>,
+    /// M7-01 (ADR-057): the real worker runtime, installed once at serve
+    /// setup when uv + worker checkout + Chromium all resolve. `None`
+    /// keeps the honest Unavailable runner defaults (hermetic tests).
+    pub worker: std::sync::OnceLock<Option<Arc<crate::runner::HostWorkerRuntime>>>,
     pub executable: Option<PathBuf>,
     pub live: Mutex<HashMap<LbapId, LiveBrowser>>,
     /// ADR-034: per-session egress proxies (spawned when
@@ -77,6 +81,11 @@ pub struct BrowserRuntimeState {
 
 impl BrowserRuntimeState {
     #[must_use]
+    pub fn worker(&self) -> Option<Arc<crate::runner::HostWorkerRuntime>> {
+        self.worker.get().cloned().flatten()
+    }
+
+    #[must_use]
     pub fn from_config(config: &crate::queries::ControlPlaneConfig) -> Self {
         // The supervisor writes profile user_data under this root; a fresh
         // deployment starts with it missing, so create it up front.
@@ -84,6 +93,7 @@ impl BrowserRuntimeState {
         Self {
             supervisor: Arc::new(ChromiumSupervisor::new(&config.browsers_cache_root)),
             executable: resolve_chromium(config),
+            worker: std::sync::OnceLock::new(),
             live: Mutex::new(HashMap::new()),
             egress: Mutex::new(HashMap::new()),
         }
@@ -297,7 +307,7 @@ pub async fn reap_expired_browsers(state: &Arc<ControlPlaneState>) -> usize {
 /// Restricted mode keeps the native sandbox (filters `--no-sandbox`, refuses
 /// root honestly); TrustedHost is the explicit opt-in that restores the
 /// M1-11 root-in-sandbox behavior.
-fn launch_options(mode: policy_security::SandboxMode) -> Result<LaunchOptions, String> {
+pub(crate) fn launch_options(mode: policy_security::SandboxMode) -> Result<LaunchOptions, String> {
     // M1-11 probe lessons: `--no-sandbox` is required when running as
     // root, and `--disable-gpu` kills compositing in this sandbox
     // (software GL paints fine).

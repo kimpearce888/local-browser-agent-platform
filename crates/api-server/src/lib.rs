@@ -24,6 +24,7 @@ pub mod canary_boot;
 pub mod challenge;
 mod iam_auth;
 pub mod queries;
+pub mod runner;
 pub mod schedules;
 pub mod secrets;
 pub mod skills;
@@ -191,6 +192,39 @@ pub fn control_plane_router_in(
         eprintln!("lbap: reconciled {reconciled} orphaned browser session(s) at boot");
     }
     let browser_rt = crate::v4b::BrowserRuntimeState::from_config(&config);
+    // M7-01 (ADR-057): install the REAL worker runtime when the host can
+    // run workers (uv + worker checkout + Chromium); Unavailable keeps
+    // reporting honestly otherwise. State is assembled before Arc::new
+    // so the runner swap needs no interior mutability.
+    let worker_runtime = crate::runner::HostWorkerRuntime::from_config(
+        Arc::clone(&db),
+        &config,
+        browser_rt.executable.is_some(),
+    );
+    let real_step = worker_runtime.as_ref().map(|w| {
+        Arc::new(crate::runner::RealStepRunner {
+            runtime: Arc::clone(w),
+            state: std::sync::OnceLock::new(),
+        })
+    });
+    let real_task = worker_runtime.as_ref().map(|w| {
+        Arc::new(crate::runner::RealTaskRunner {
+            runtime: Arc::clone(w),
+            state: std::sync::OnceLock::new(),
+        })
+    });
+    let step_runner: Arc<dyn workflow_engine::StepRunner + Send + Sync> = match &real_step {
+        Some(r) => Arc::clone(r) as Arc<dyn workflow_engine::StepRunner + Send + Sync>,
+        None => Arc::new(workflow_engine::UnavailableRunner {
+            reason: "host worker runtime not available in this process".to_string(),
+        }),
+    };
+    let task_runner: Arc<dyn ::teams::TaskRunner + Send + Sync> = match &real_task {
+        Some(r) => Arc::clone(r) as Arc<dyn ::teams::TaskRunner + Send + Sync>,
+        None => Arc::new(::teams::UnavailableTaskRunner {
+            reason: "host worker runtime not available in this process".to_string(),
+        }),
+    };
     let state = Arc::new(queries::ControlPlaneState {
         iam_required,
         db,
@@ -201,14 +235,21 @@ pub fn control_plane_router_in(
         // M3-07 (ADR-040): honest defaults — the runners report WHY
         // they cannot run (no host worker in this process) instead of
         // pretending; per-step on_failure semantics still exercise.
-        step_runner: Some(Arc::new(workflow_engine::UnavailableRunner {
-            reason: "host worker not configured in this process".to_string(),
-        })),
-        task_runner: Some(Arc::new(::teams::UnavailableTaskRunner {
-            reason: "host worker not configured in this process".to_string(),
-        })),
+        step_runner: Some(step_runner),
+        task_runner: Some(task_runner),
         slot_scheduler: Default::default(),
     });
+    // Attach the state handle the sync runners need for drives, then
+    // install the worker into browser_rt (OnceLock) for create_run.
+    if let Some(r) = &real_step {
+        r.attach_state(Arc::clone(&state));
+    }
+    if let Some(r) = &real_task {
+        r.attach_state(Arc::clone(&state));
+    }
+    if worker_runtime.is_some() {
+        crate::runner::HostWorkerRuntime::install(&state);
+    }
     // ADR-027: browser session timeout reaper — the background loop reaps
     // every live tree past config.browser_session_timeout_secs. Spawned
     // only when a runtime already exists (serve context); tests drive

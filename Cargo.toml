@@ -62,7 +62,7 @@ hex = "0.4.3"
 # M4-02 cluster transport (ADR-042; tonic 0.14.9 family verified live 2026-12-07)
 tokio-stream = "0.1"
 axum = { version = "0.8", features = ["ws", "multipart"] }
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process"] }
 clap = { version = "4.6", features = ["derive"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "base64", "transport-io", "transport-streamable-http-server"] }
 

@@ -356,6 +356,15 @@ pub fn wait_for_devtools_port(
     }
 }
 
+/// Kill a process group outright (SIGKILL, ESRCH-tolerant). Exposed for
+/// the api-server worker runner (M7-01 ADR-057): the worker child leads
+/// its own group the same way Chromium does.
+#[cfg(unix)]
+#[must_use]
+pub fn kill_process_group(pgid: u32) -> bool {
+    matches!(signal_group(pgid, libc::SIGKILL), Ok(()))
+}
+
 /// Send a signal to a process group. Returns `Err(errno)` on failure; ESRCH
 /// (group already gone) maps to `Ok(GroupGone)` semantics at the call sites.
 #[cfg(unix)]

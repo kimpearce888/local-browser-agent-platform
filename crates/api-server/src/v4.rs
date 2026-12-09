@@ -402,6 +402,30 @@ async fn create_run(
     )
     .map_err(err)?;
 
+    // M7-01 (ADR-057): when the real worker runtime is installed, drive
+    // the run in the background — the 201 still returns `queued` (the
+    // SDK poll contract); events/usage/verdict stream in over IPC.
+    if let Some(worker) = state.browser_rt.worker() {
+        let drive = crate::runner::DriveRequest {
+            run_id: run.id,
+            task: task.clone(),
+            model: model.clone(),
+            session_id: session.id,
+            idempotency_key: body
+                .get("idempotencyKey")
+                .and_then(Value::as_str)
+                .map(String::from),
+            skills: skill_names.clone(),
+        };
+        let drive_state = Arc::clone(&state);
+        let drive_worker = Arc::clone(&worker);
+        tokio::spawn(async move {
+            if let Err(what) = drive_worker.drive_run(drive_state, drive, Vec::new()).await {
+                eprintln!("lbap: run drive failed: {what}");
+            }
+        });
+    }
+
     ok(json!({
         "id": run.id.to_string(),
         "status": v4_run_status(run.run_status),
@@ -508,6 +532,13 @@ async fn cancel_run(
         json!({"to": "cancelled", "via": "api"}),
     )
     .map_err(err)?;
+    // M7-01 (ADR-057): a live worker process group dies with the cancel;
+    // its serve loop then ends and run_done is a no-op on the same
+    // terminal state.
+    if let Some(worker) = state.browser_rt.worker() {
+        let _signalled = worker.cancel(&id.to_string());
+        let _ = _signalled;
+    }
     // v4 contract: cancel returns the full RunSummary (the SDK validates it).
     let skills = storage::RunStore::skills(&state.db, run.id).map_err(err)?;
     ok(run_summary(&run, skills.as_deref()))

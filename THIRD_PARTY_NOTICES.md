@@ -33,7 +33,7 @@ Workspace crates of this repository; they carry the workspace license and are fi
 - **teams** 1.0.0 — Apache-2.0
 - **workflow-engine** 1.0.0 — Apache-2.0
 
-## Third-party dependencies (459)
+## Third-party dependencies (460)
 
 - **aead** 0.5.2 — `MIT OR Apache-2.0` (https://github.com/RustCrypto/traits)
 - **aead** 0.6.1 — `MIT OR Apache-2.0` (https://github.com/RustCrypto/traits)
@@ -358,6 +358,7 @@ Workspace crates of this repository; they carry the workspace license and are fi
 - **sha2** 0.11.3 — `MIT OR Apache-2.0` (https://github.com/RustCrypto/hashes)
 - **sharded-slab** 0.1.7 — `MIT` (https://github.com/hawkw/sharded-slab)
 - **shlex** 2.0.1 — `MIT OR Apache-2.0` (https://github.com/comex/rust-shlex)
+- **signal-hook-registry** 1.4.9 — `MIT OR Apache-2.0` (https://github.com/vorner/signal-hook)
 - **signature** 3.0.0 — `Apache-2.0 OR MIT` (https://github.com/RustCrypto/traits)
 - **simd-adler32** 0.3.10 — `MIT` (https://github.com/mcountryman/simd-adler32)
 - **simd_cesu8** 1.2.0 — `Apache-2.0 OR MIT` (https://github.com/seancroach/simd_cesu8)

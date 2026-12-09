@@ -38,14 +38,7 @@ impl StorageSessionHandler {
         from: RunState,
         to: RunState,
     ) -> Result<(), String> {
-        EventStore::append_for_run(
-            &self.db,
-            run_id,
-            EventKind::RunStateChanged,
-            json!({ "from": from.to_string(), "to": to.to_string() }),
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        append_state_event(&self.db, run_id, from, to)
     }
 
     fn append_kind_event(
@@ -54,9 +47,7 @@ impl StorageSessionHandler {
         kind: EventKind,
         payload: Value,
     ) -> Result<(), String> {
-        EventStore::append_for_run(&self.db, run_id, kind, payload)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        append_kind_event(&self.db, run_id, kind, payload)
     }
 
     fn parse_run(run_id: &str) -> Result<LbapId, String> {
@@ -159,5 +150,256 @@ impl SessionHandler for StorageSessionHandler {
             RunStore::set_usage(&self.db, run_id, usage).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+}
+
+/// Shared: append a run-state-change event (M7-01 ADR-057 — both the
+/// creating handler and the pinned handler evolve the SAME graph).
+fn append_state_event(db: &Db, run_id: LbapId, from: RunState, to: RunState) -> Result<(), String> {
+    EventStore::append_for_run(
+        db,
+        run_id,
+        EventKind::RunStateChanged,
+        json!({ "from": from.to_string(), "to": to.to_string() }),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Shared: append one kinded run event.
+fn append_kind_event(
+    db: &Db,
+    run_id: LbapId,
+    kind: EventKind,
+    payload: Value,
+) -> Result<(), String> {
+    EventStore::append_for_run(db, run_id, kind, payload)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Shared: queued -> provisioning -> running for a turn.
+fn begin_turn(db: &Db, run_id: LbapId, prompt: &str) -> Result<(), String> {
+    let row = RunStore::get(db, run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("run {run_id} not found"))?;
+    match row.run_status {
+        RunState::Queued => {
+            RunStore::transition(db, run_id, RunState::Provisioning).map_err(|e| e.to_string())?;
+            append_state_event(db, run_id, RunState::Queued, RunState::Provisioning)?;
+            RunStore::transition(db, run_id, RunState::Running).map_err(|e| e.to_string())?;
+            append_state_event(db, run_id, RunState::Provisioning, RunState::Running)?;
+        }
+        // Multi-turn runs (sequential `add_new_task`): already running.
+        RunState::Running => {}
+        other => {
+            return Err(format!(
+                "run {run_id} is {other}; a turn requires queued or running"
+            ))
+        }
+    }
+    append_kind_event(
+        db,
+        run_id,
+        EventKind::LlmTurnStarted,
+        json!({ "prompt_chars": prompt.chars().count() }),
+    )
+}
+
+/// Shared: append one worker output item; returns the durable sequence.
+fn append_output(db: &Db, run_id: LbapId, event: &Value) -> Result<u64, String> {
+    let envelope = EventStore::append_for_run(db, run_id, EventKind::RunOutputItem, event.clone())
+        .map_err(|e| e.to_string())?;
+    u64::try_from(envelope.sequence).map_err(|e| e.to_string())
+}
+
+/// Shared: terminal transition + result/usage persistence. Tolerant of
+/// the run ALREADY being in the requested terminal state (the v4 cancel
+/// route may have transitioned first — M7-01 ADR-057).
+fn finish_run(
+    db: &Db,
+    run_id: LbapId,
+    outcome: &str,
+    final_result: Option<&str>,
+    usage: Option<&Value>,
+) -> Result<(), String> {
+    let terminal = match outcome {
+        crate::ipc_server::OUTCOME_COMPLETED => RunState::Completed,
+        crate::ipc_server::OUTCOME_FAILED => RunState::Failed,
+        crate::ipc_server::OUTCOME_TIMED_OUT => RunState::TimedOut,
+        crate::ipc_server::OUTCOME_CANCELLED => RunState::Cancelled,
+        other => return Err(format!("unknown outcome {other:?}")),
+    };
+    let row = RunStore::get(db, run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("run {run_id} not found"))?;
+    if row.run_status == terminal {
+        return Ok(());
+    }
+    RunStore::transition(db, run_id, terminal).map_err(|e| e.to_string())?;
+    let kind = match terminal {
+        RunState::Completed => EventKind::RunCompleted,
+        RunState::Failed => EventKind::RunFailed,
+        _ => EventKind::RunStateChanged,
+    };
+    append_kind_event(
+        db,
+        run_id,
+        kind,
+        json!({ "from": row.run_status.to_string(), "to": terminal.to_string() }),
+    )?;
+    if let Some(result) = final_result {
+        RunStore::set_final_result(db, run_id, result).map_err(|e| e.to_string())?;
+    }
+    if let Some(usage) = usage {
+        RunStore::set_usage(db, run_id, usage).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A `SessionHandler` pinned to the run row the API ALREADY created
+/// (M7-01 ADR-057): `run_start` returns the pinned id instead of
+/// inserting a second row; turn/event/done share the exact state graph
+/// of `StorageSessionHandler` via the free functions above.
+pub struct PinnedRunHandler {
+    db: Arc<Db>,
+    run_id: String,
+}
+
+impl PinnedRunHandler {
+    #[must_use]
+    pub fn new(db: Arc<Db>, run_id: String) -> Self {
+        Self { db, run_id }
+    }
+
+    fn parse_run(run_id: &str) -> Result<LbapId, String> {
+        LbapId::parse(run_id).map_err(|e| format!("invalid run_id {run_id:?}: {e}"))
+    }
+}
+
+impl SessionHandler for PinnedRunHandler {
+    fn run_start(&mut self, task: &str, idempotency_key: Option<&str>) -> Result<String, String> {
+        // The run row EXISTS (the API created it); nothing to insert. A
+        // fresh `created` row still needs the legal warm-up walk the
+        // creating handler does (created -> validating -> queued).
+        let run_id = Self::parse_run(&self.run_id)?;
+        let row = RunStore::get(&self.db, run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("run {run_id} not found"))?;
+        if row.run_status == RunState::Created {
+            RunStore::transition(&self.db, run_id, RunState::Validating)
+                .map_err(|e| e.to_string())?;
+            append_kind_event(
+                &self.db,
+                run_id,
+                EventKind::RunCreated,
+                json!({ "task": task, "idempotency_key": idempotency_key, "via": "api-drive" }),
+            )?;
+            append_state_event(&self.db, run_id, RunState::Created, RunState::Validating)?;
+            RunStore::transition(&self.db, run_id, RunState::Queued).map_err(|e| e.to_string())?;
+            append_state_event(&self.db, run_id, RunState::Validating, RunState::Queued)?;
+        }
+        Ok(self.run_id.clone())
+    }
+
+    fn run_turn(&mut self, run_id: &str, prompt: &str) -> Result<(), String> {
+        begin_turn(&self.db, Self::parse_run(run_id)?, prompt)
+    }
+
+    fn run_event(&mut self, run_id: &str, event: &Value) -> Result<u64, String> {
+        append_output(&self.db, Self::parse_run(run_id)?, event)
+    }
+
+    fn run_done(
+        &mut self,
+        run_id: &str,
+        outcome: &str,
+        final_result: Option<&str>,
+        usage: Option<&Value>,
+    ) -> Result<(), String> {
+        finish_run(
+            &self.db,
+            Self::parse_run(run_id)?,
+            outcome,
+            final_result,
+            usage,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc_server::{OUTCOME_COMPLETED, OUTCOME_FAILED};
+    use storage::migrations;
+
+    fn test_db() -> std::sync::Arc<Db> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("test.sqlite")).expect("open");
+        migrations::apply(&db).expect("migrate");
+        std::mem::forget(dir); // the db outlives the guard on purpose
+        std::sync::Arc::new(db)
+    }
+
+    #[test]
+    fn pinned_handler_drives_the_api_created_run_row() {
+        let db = test_db();
+        let project = LbapId::generate();
+        let session = LbapId::generate();
+        // The API creates the row FIRST (create_run, status queued).
+        let created = RunStore::create(&db, project, session, None).expect("create");
+        let run_id = created.record.id.to_string();
+        assert_eq!(RunStore::list(&db, None, 100).expect("list").len(), 1);
+
+        let mut handler = PinnedRunHandler::new(std::sync::Arc::clone(&db), run_id.clone());
+        // run_start returns the PINNED id and inserts NOTHING.
+        let started = handler.run_start("fixture task", None).expect("start");
+        assert_eq!(started, run_id, "pinned id, not a new row");
+        assert_eq!(RunStore::list(&db, None, 100).expect("list").len(), 1);
+
+        handler.run_turn(&run_id, "turn one").expect("turn");
+        let row = RunStore::get(&db, LbapId::parse(&run_id).expect("id"))
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.run_status, RunState::Running, "queued -> .. -> running");
+
+        let seq = handler
+            .run_event(&run_id, &serde_json::json!({"step": "navigate"}))
+            .expect("event");
+        assert!(seq >= 1, "durable sequence");
+
+        handler
+            .run_done(
+                &run_id,
+                OUTCOME_COMPLETED,
+                Some("{\"ok\": true}"),
+                Some(&serde_json::json!({"inputTokens": 3})),
+            )
+            .expect("done");
+        let row = RunStore::get(&db, LbapId::parse(&run_id).expect("id"))
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.run_status, RunState::Completed);
+        assert_eq!(row.final_result.as_deref(), Some("{\"ok\": true}"));
+        assert!(row.usage.is_some(), "usage persisted");
+
+        // Idempotent same-terminal done (the v4 cancel raced us).
+        handler
+            .run_done(&run_id, OUTCOME_COMPLETED, None, None)
+            .expect("idempotent terminal");
+
+        // A DIFFERENT terminal after completion is still illegal.
+        assert!(handler
+            .run_done(&run_id, OUTCOME_FAILED, None, None)
+            .is_err());
+
+        // Events: state graph + output + completion all durable.
+        let events =
+            EventStore::list_for_run(&db, LbapId::parse(&run_id).expect("id")).expect("events");
+        assert!(
+            events.len() >= 4,
+            "turn + output + terminal events: {}",
+            events.len()
+        );
     }
 }
