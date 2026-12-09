@@ -7,6 +7,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 
+use axum::extract::State as AxumState;
 use axum::response::IntoResponse;
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -18,14 +19,28 @@ fn python_dir() -> PathBuf {
         .expect("python checkout")
 }
 
-/// One-shot fixture LLM: the agent turn is answered with the browser-use
-/// `done` tool call (success) so the run finishes on the first step.
-async fn serve_fixture_llm() -> u16 {
+/// Per-test-process agent-turn counter: cells 0/2 navigate (runs 1/2),
+/// cells 1/3 deliver via the real `finish` tool.
+static AGENT_TURN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+async fn serve_fixture_llm(port_cell: std::sync::Arc<std::sync::atomic::AtomicU16>) -> u16 {
     async fn handle_models() -> impl IntoResponse {
         Json(json!({"data": [{"id": "fixture-agent"}]}))
     }
-    async fn handle_chat(Json(body): Json<Value>) -> impl IntoResponse {
-        let has_done_tool = body
+    async fn fixture_page() -> impl IntoResponse {
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/html".to_string())],
+            "<html><head><title>LBAP HAR Fixture</title></head><body><h1>fixture</h1></body></html>",
+        )
+    }
+    async fn handle_chat(
+        AxumState(port_cell): AxumState<std::sync::Arc<std::sync::atomic::AtomicU16>>,
+        Json(body): Json<Value>,
+    ) -> impl IntoResponse {
+        // browser-use 1.0.9's DELIVERY tool is `finish` (agent/loop.py:
+        // DELIVERY_TOOLS = ['finish_from_repl', 'finish']) — the agent
+        // turn is identified by THAT tool being offered.
+        let is_agent_turn = body
             .get("tools")
             .and_then(Value::as_array)
             .map(|tools| {
@@ -33,21 +48,44 @@ async fn serve_fixture_llm() -> u16 {
                     t.get("function")
                         .and_then(|f| f.get("name"))
                         .and_then(Value::as_str)
-                        == Some("done")
+                        == Some("finish")
                 })
             })
             .unwrap_or(false);
-        let message = if has_done_tool {
-            json!({
-                "role": "assistant",
-                "content": null,
-                "tool_calls": [{
-                    "id": "call_done_1",
-                    "type": "function",
-                    "function": {"name": "done",
-                                 "arguments": "{\"success\": true, \"data\": \"fixture task completed\"}"}
-                }]
-            })
+        let message = if is_agent_turn {
+            let turn = AGENT_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if turn == 0 || turn == 2 {
+                // 1.0.9 is a REPL agent: `python` runs against the live
+                // page (raw cdp() pre-imported). Cell 1 NAVIGATES — a
+                // real page load whose Network.* events the session's
+                // HAR collector collapses into entries. Cell 2 delivers.
+                let url = format!(
+                    "http://127.0.0.1:{}/fixture",
+                    port_cell.load(std::sync::atomic::Ordering::SeqCst)
+                );
+                let code = format!("cdp('Page.navigate', url='{url}')");
+                json!({
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_nav",
+                        "type": "function",
+                        "function": {"name": "python",
+                                     "arguments": json!({"code": code}).to_string()}
+                    }]
+                })
+            } else {
+                json!({
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_finish_1",
+                        "type": "function",
+                        "function": {"name": "finish",
+                                     "arguments": "{\"result\": \"fixture task completed\", \"success\": true}"}
+                    }]
+                })
+            }
         } else {
             json!({"role": "assistant", "content": "OK"})
         };
@@ -62,12 +100,20 @@ async fn serve_fixture_llm() -> u16 {
     }
     let app = Router::new()
         .route("/v1/models", axum::routing::get(handle_models))
-        .route("/v1/chat/completions", axum::routing::post(handle_chat))
-        .route("/chat/completions", axum::routing::post(handle_chat));
+        .route(
+            "/v1/chat/completions",
+            axum::routing::post(handle_chat).with_state(std::sync::Arc::clone(&port_cell)),
+        )
+        .route(
+            "/chat/completions",
+            axum::routing::post(handle_chat).with_state(std::sync::Arc::clone(&port_cell)),
+        )
+        .route("/fixture", axum::routing::get(fixture_page));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
     let port = listener.local_addr().expect("addr").port();
+    port_cell.store(port, std::sync::atomic::Ordering::SeqCst);
     tokio::spawn(async move { axum::serve(listener, app).await.expect("serve fixture") });
     port
 }
@@ -99,7 +145,8 @@ async fn m7_real_worker_run_completes_and_cancels() {
         eprintln!("SKIP: set LBAP_M7_GATE=1 to run the M7 real-worker e2e");
         return;
     }
-    let llm_port = serve_fixture_llm().await;
+    let port_cell = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(0));
+    let llm_port = serve_fixture_llm(std::sync::Arc::clone(&port_cell)).await;
 
     // Chromium: operator binary > system > pre-fetched zip (LBAP_M7_CFT_ZIP)
     // > pinned CfT install. Browsers root is PERSISTENT (env override —
@@ -143,8 +190,12 @@ async fn m7_real_worker_run_completes_and_cancels() {
     std::env::set_var("LBAP_CHROMIUM_PATH", &executable);
     std::env::set_var("LBAP_WORKER_DIR", python_dir().join("host_worker"));
     std::env::set_var("LBAP_LMSTUDIO_URL", format!("http://127.0.0.1:{llm_port}"));
+    // M7-02b (ADR-058): the HAR capture gate resolves at router build —
+    // this leg proves the whole ownership chain (launch -> pump ->
+    // traffic -> stop -> artifact store).
+    std::env::set_var("LBAP_HAR_CAPTURE", "1");
     let data_root = root.path().join("data");
-    let app = api_server::control_plane_router_in(data_root, false).expect("router");
+    let app = api_server::control_plane_router_in(data_root.clone(), false).expect("router");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -184,6 +235,36 @@ async fn m7_real_worker_run_completes_and_cancels() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
+    if final_summary.is_null() {
+        let evs: Value = client
+            .get(format!("{base}/api/v4/runs/{run_id}/events"))
+            .send()
+            .await
+            .expect("events on failure")
+            .json()
+            .await
+            .expect("events json on failure");
+        eprintln!(
+            "[m7][diag] events: {}",
+            serde_json::to_string_pretty(&evs).unwrap_or_default()
+        );
+        let log_path = data_root
+            .join("worker-runs")
+            .join(&run_id)
+            .join("worker.log");
+        if let Ok(log) = std::fs::read_to_string(&log_path) {
+            eprintln!(
+                "[m7][diag] worker.log tail: {}",
+                log.chars()
+                    .rev()
+                    .take(3000)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            );
+        }
+    }
     assert_eq!(
         final_summary["status"],
         "completed",
@@ -215,6 +296,143 @@ async fn m7_real_worker_run_completes_and_cancels() {
             .iter()
             .any(|t| t.contains("created") || t.contains("run")),
         "run lifecycle events present: {types:?}"
+    );
+
+    // ---- Leg 1.5 (M7-02b): stop the session -> HAR finalized into the
+    // artifact store. The agent navigated to the fixture page FIRST, so
+    // the collector collapsed real Network events into entries.
+    let session_id = created["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_string();
+    // Deterministic real traffic: open a NEW TAB on the live DevTools
+    // endpoint pointed at the fixture page — a real page load whose
+    // Network.* events the session collector collapses into entries.
+    let view: Value = client
+        .get(format!("{base}/api/v4/browsers/{session_id}"))
+        .send()
+        .await
+        .expect("session view")
+        .json()
+        .await
+        .expect("session view json");
+    let cdp_url = view["cdpUrl"].as_str().expect("live cdpUrl").to_string();
+    let cdp_port: u16 = cdp_url
+        .rsplit("127.0.0.1:")
+        .next()
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|p| p.parse().ok())
+        .expect("cdp port from url");
+    let new_tab = format!(
+        "http://127.0.0.1:{cdp_port}/json/new?http://127.0.0.1:{}/fixture",
+        port_cell.load(std::sync::atomic::Ordering::SeqCst)
+    );
+    let tab = client.put(&new_tab).send().await.expect("cdp /json/new");
+    eprintln!(
+        "[m7] devtools new-tab: {} {}",
+        tab.status(),
+        tab.text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect::<String>()
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let stopped: Value = client
+        .patch(format!("{base}/api/v4/browsers/{session_id}"))
+        .json(&json!({"action": "stop"}))
+        .send()
+        .await
+        .expect("stop session")
+        .json()
+        .await
+        .expect("stop json");
+    eprintln!(
+        "[m7] stop reply status: {}",
+        stopped
+            .get("status")
+            .map(Value::to_string)
+            .unwrap_or_default()
+    );
+    // ArtifactStore layout: <root>/artifacts/<component>/<name>.
+    let mut har_path: Option<PathBuf> = None;
+    let storage_dir = data_root.join("storage").join("artifacts");
+    let dir_opt = std::fs::read_dir(&storage_dir).ok();
+    if dir_opt.is_none() {
+        // Diagnose: session metadata + the worker's own log.
+        let view: Value = client
+            .get(format!("{base}/api/v4/browsers/{session_id}"))
+            .send()
+            .await
+            .expect("view on diag")
+            .json()
+            .await
+            .expect("view json on diag");
+        eprintln!(
+            "[m7][diag] session: {}",
+            serde_json::to_string_pretty(&view).unwrap_or_default()
+        );
+        let log_path = data_root
+            .join("worker-runs")
+            .join(&run_id)
+            .join("worker.log");
+        if let Ok(log) = std::fs::read_to_string(&log_path) {
+            let tail: String = log.chars().rev().take(2500).collect();
+            eprintln!(
+                "[m7][diag] worker.log tail: {}",
+                tail.chars().rev().collect::<String>()
+            );
+        } else {
+            eprintln!("[m7][diag] worker.log missing at {}", log_path.display());
+        }
+    }
+    for entry in dir_opt.expect("storage dir") {
+        let p = entry.expect("entry").path();
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.starts_with("session-"))
+            .unwrap_or(false)
+            && p.join("network.har").is_file()
+        {
+            har_path = Some(p.join("network.har"));
+        }
+    }
+    let har_path = har_path.unwrap_or_else(|| {
+        // Recursive fallback: the artifact store's exact layout is an
+        // implementation detail — find the file, then pin the layout.
+        fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, out);
+                    } else if p.file_name().and_then(|n| n.to_str()) == Some("network.har") {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&data_root, &mut found);
+        let _ = &stopped;
+        found
+            .first()
+            .cloned()
+            .unwrap_or_else(|| panic!("redacted HAR 1.2 registered in the artifact store on stop"))
+    });
+    let har: Value = serde_json::from_slice(&std::fs::read(&har_path).expect("har bytes"))
+        .expect("har 1.2 json");
+    assert_eq!(har["log"]["version"], "1.2");
+    let har_entries = har["log"]["entries"].as_array().expect("entries");
+    assert!(
+        !har_entries.is_empty(),
+        "real navigation traffic was captured"
+    );
+    eprintln!(
+        "[m7] HAR registered: {} entries at {}",
+        har_entries.len(),
+        har_path.display()
     );
 
     // ---- Leg 2: cancel kills the worker process group.
@@ -269,4 +487,26 @@ async fn m7_real_worker_run_completes_and_cancels() {
         alive.is_empty(),
         "orphaned worker processes after cancel: {alive:?}"
     );
+
+    // Cleanup: stop EVERY session (legs 1/2 auto-launched trees; a test
+    // must never leave a browser behind on a shared machine).
+    let sessions: Value = client
+        .get(format!("{base}/api/v4/browsers?pageSize=100"))
+        .send()
+        .await
+        .expect("list sessions for cleanup")
+        .json()
+        .await
+        .expect("list json");
+    for item in sessions["items"].as_array().cloned().unwrap_or_default() {
+        let sid = item["id"].as_str().unwrap_or_default().to_string();
+        if sid.is_empty() {
+            continue;
+        }
+        let _ = client
+            .patch(format!("{base}/api/v4/browsers/{sid}"))
+            .json(&json!({"action": "stop"}))
+            .send()
+            .await;
+    }
 }

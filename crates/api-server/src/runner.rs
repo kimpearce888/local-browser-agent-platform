@@ -137,6 +137,14 @@ impl HostWorkerRuntime {
         // 2. Session IPC: socket + one-time token under the run dir.
         let session_dir = state.config.data_root.join("worker-runs").join(&run_id_s);
         let server = SessionIpcServer::bind(&session_dir).map_err(|e| e.to_string())?;
+        // ADR-057: the worker's stderr is durable diagnostics — a file
+        // next to the socket, not a lost pipe (M7-02b debugging paid
+        // for this three times over).
+        let worker_log = std::fs::File::create(session_dir.join("worker.log"))
+            .map_err(|e| format!("worker log: {e}"))?;
+        let worker_log_err = worker_log
+            .try_clone()
+            .map_err(|e| format!("worker log clone: {e}"))?;
         let mut handler = PinnedRunHandler::new(Arc::clone(&self.db), run_id_s.clone());
         // 3. Follow-up queue: pushed tasks, then channel close -> bye.
         let (task_tx, task_rx) = tokio::sync::mpsc::channel::<(String, Option<String>)>(8);
@@ -176,7 +184,7 @@ impl HostWorkerRuntime {
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(worker_log_err)
         .kill_on_drop(true)
         .process_group(0);
         if !req.skills.is_empty() {
@@ -290,6 +298,26 @@ impl HostWorkerRuntime {
             (Some(_), Some(ws_path)) => format!("ws://127.0.0.1:{port}{ws_path}"),
             _ => String::new(),
         };
+        // M7-02b (ADR-058): the runner-launched tree gets the same
+        // viewer attach (its gateway is the HAR capture seam) — failure
+        // is honest and non-fatal: the browser still runs, worker
+        // drives CDP directly, only the live URL stays null.
+        let (viewer, viewer_state, live_url, gateway_for_har) =
+            match crate::v4b::attach_session_viewer(port).await {
+                Ok((attached, vs)) => {
+                    let gateway = Arc::clone(&attached.gateway);
+                    (
+                        Some(attached),
+                        Some(vs),
+                        Some(format!(
+                            "http://127.0.0.1/api/v1/viewer/{}/live",
+                            session_id
+                        )),
+                        Some(gateway),
+                    )
+                }
+                Err(_what) => (None, None, None, None),
+            };
         state
             .browser_rt
             .live
@@ -303,11 +331,15 @@ impl HostWorkerRuntime {
                     profile_id,
                     cdp_url,
                     cdp_port: Some(port),
-                    viewer: None,
-                    viewer_state: None,
-                    live_url: None,
+                    viewer,
+                    viewer_state,
+                    live_url,
+                    har: None,
                 },
             );
+        if let Some(gateway) = gateway_for_har {
+            state.browser_rt.start_har_capture(session_id, gateway);
+        }
         // Mirror the browsers-handler session metadata (reaper reads it).
         if let Ok(Some(s)) = SessionStore::get(&state.db, session_id) {
             let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));

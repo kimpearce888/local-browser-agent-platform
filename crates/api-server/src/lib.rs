@@ -182,7 +182,12 @@ pub fn control_plane_router_in(
     let db =
         storage::Db::open(&data_root.join("control_plane.sqlite")).map_err(|e| e.to_string())?;
     storage::migrations::apply(&db).map_err(|e| e.to_string())?;
-    let config = queries::ControlPlaneConfig::from_env();
+    let mut config = queries::ControlPlaneConfig::from_env();
+    // ADR-047 §4 contract honored for REAL: the explicit data_root is
+    // not just the sqlite location — the whole config runs on it (the
+    // worker-runs dirs, the artifact store). from_env's XDG default
+    // would leak worker logs + artifacts outside the chosen root.
+    config.data_root = data_root.clone();
     let db = Arc::new(db);
     // ADR-026: browser sessions marked `launched` whose process tree died
     // with the previous server are reconciled to the terminal state before
@@ -250,6 +255,14 @@ pub fn control_plane_router_in(
     if worker_runtime.is_some() {
         crate::runner::HostWorkerRuntime::install(&state);
     }
+    // M7-02b (ADR-058): the HAR capture gate resolves ONCE at serve
+    // setup (LBAP_HAR_CAPTURE=1); unset keeps every existing
+    // deployment and hermetic test at zero-capture behavior.
+    let _ = state.browser_rt.har_enabled.set(
+        std::env::var("LBAP_HAR_CAPTURE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+    );
     // ADR-027: browser session timeout reaper — the background loop reaps
     // every live tree past config.browser_session_timeout_secs. Spawned
     // only when a runtime already exists (serve context); tests drive

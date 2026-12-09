@@ -42,6 +42,15 @@ use storage::ChromeKind;
 pub const BROWSER_SESSION_TIMEOUT_SECS: u64 = 3_600;
 
 /// One live chromium process tree launched for a browser session.
+/// M7-02b (ADR-058): one session's HAR capture — the collector plus its
+/// gateway-event pump task. The pump is aborted (not awaited) at stop:
+/// the collector is mutex-guarded, so whatever events landed before the
+/// abort are exactly what gets serialized.
+pub struct HarCapture {
+    pub collector: Arc<Mutex<browser_runtime::har::HarCollector>>,
+    pub pump: tokio::task::JoinHandle<()>,
+}
+
 pub struct LiveBrowser {
     pub handle: BrowserHandle,
     pub lease: Arc<Mutex<ProfileLease>>,
@@ -59,6 +68,12 @@ pub struct LiveBrowser {
     pub viewer_state: Option<Arc<ViewerState>>,
     /// HTML page URL for the live viewer (what `liveUrl` reports).
     pub live_url: Option<String>,
+    /// M7-02b (ADR-058): per-session HAR ownership — the collector the
+    /// session's gateway event pump feeds, when `LBAP_HAR_CAPTURE=1`.
+    /// Finalized (aborted pump + redacted HAR 1.2 written to the artifact
+    /// store) by `stop_live_tree`, so NO capture outlives its browser —
+    /// the same discipline as the egress proxy.
+    pub har: Option<HarCapture>,
 }
 
 /// Facade-owned browser runtime: the process supervisor plus the registry
@@ -71,6 +86,10 @@ pub struct BrowserRuntimeState {
     /// setup when uv + worker checkout + Chromium all resolve. `None`
     /// keeps the honest Unavailable runner defaults (hermetic tests).
     pub worker: std::sync::OnceLock<Option<Arc<crate::runner::HostWorkerRuntime>>>,
+    /// M7-02b (ADR-058): HAR capture gate (`LBAP_HAR_CAPTURE=1`),
+    /// resolved ONCE at serve setup — off by default, so existing
+    /// deployments and hermetic tests see zero behavior change.
+    pub har_enabled: std::sync::OnceLock<bool>,
     pub executable: Option<PathBuf>,
     pub live: Mutex<HashMap<LbapId, LiveBrowser>>,
     /// ADR-034: per-session egress proxies (spawned when
@@ -85,6 +104,63 @@ impl BrowserRuntimeState {
         self.worker.get().cloned().flatten()
     }
 
+    /// M7-02b: HAR capture gate (default OFF — honest no-capture).
+    #[must_use]
+    pub fn har_enabled(&self) -> bool {
+        self.har_enabled.get().copied().unwrap_or(false)
+    }
+
+    /// M7-02b: start a session's HAR pump over its gateway broadcast.
+    ///
+    /// Called after the live registration on BOTH launch paths (the
+    /// handler and the runner) whenever the gate is open; the collector
+    /// is keyed into the SAME `LiveBrowser` slot the stop funnel reads.
+    pub fn start_har_capture(
+        &self,
+        session_id: LbapId,
+        gateway: Arc<browser_runtime::cdp::gateway::CdpGateway>,
+    ) {
+        if !self.har_enabled() {
+            return;
+        }
+        let collector = Arc::new(Mutex::new(browser_runtime::har::HarCollector::new()));
+        let collector_for_pump = Arc::clone(&collector);
+        // ADR-058: the System-scoped in-process sender is the gateway's
+        // documented seam for the HAR collector (never issued over wire).
+        // Network events only flow to clients that ENABLED the domain:
+        // the collector enables it on the page gateway at pump start
+        // (idempotent per client; browser-use enables its own).
+        let mut rx = gateway.system_sender().subscribe_events();
+        let enabler = gateway.system_sender();
+        let pump = tokio::spawn(async move {
+            let _ = enabler.send("Network.enable", None).await;
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        collector_for_pump
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .observe(&event);
+                    }
+                    // Lagged: keep the newest events (forensics value is
+                    // the tail, not the missed prefix).
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        if let Some(live) = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&session_id)
+        {
+            live.har = Some(HarCapture { collector, pump });
+        } else {
+            pump.abort();
+        }
+    }
+
     #[must_use]
     pub fn from_config(config: &crate::queries::ControlPlaneConfig) -> Self {
         // The supervisor writes profile user_data under this root; a fresh
@@ -94,6 +170,7 @@ impl BrowserRuntimeState {
             supervisor: Arc::new(ChromiumSupervisor::new(&config.browsers_cache_root)),
             executable: resolve_chromium(config),
             worker: std::sync::OnceLock::new(),
+            har_enabled: std::sync::OnceLock::new(),
             live: Mutex::new(HashMap::new()),
             egress: Mutex::new(HashMap::new()),
         }
@@ -208,6 +285,33 @@ async fn drop_egress(state: &Arc<ControlPlaneState>, id: &LbapId) {
     }
 }
 
+/// M7-02b/M7-01 (ADR-058): the runner-launched browser gets the SAME
+/// live-viewer attach the handler path has — one page-socket discovery
+/// + screencast pump, whose gateway is also the HAR capture seam.
+pub(crate) async fn attach_session_viewer(
+    port: u16,
+) -> Result<
+    (
+        crate::attach::AttachedSession,
+        Arc<crate::viewer::ViewerState>,
+    ),
+    String,
+> {
+    let page_ws =
+        tokio::task::spawn_blocking(move || browser_runtime::chromium::discover_page_ws_url(port))
+            .await
+            .map_err(|e| format!("page discovery task panicked: {e}"))?
+            .map_err(|e| e.to_string())?;
+    let vs = crate::attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {
+        width: 1280,
+        height: 720,
+    });
+    let attached = crate::attach::attach(&vs, &page_ws, ScreencastConfig::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((attached, vs))
+}
+
 /// Shared stop primitive (ADR-027): remove the tree from the registry,
 /// detach the live viewer gracefully, reap the whole process group and
 /// release the profile lease. Returns the flat exit-status note for the
@@ -226,8 +330,42 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
         handle: mut lb_handle,
         lease: lb_lease,
         viewer,
+        har,
         ..
     } = lb;
+    // M7-02b (ADR-058): the HAR capture dies WITH the browser — pump
+    // aborted, collector serialized, redacted HAR 1.2 registered in the
+    // artifact store. A capture failure NEVER fails the stop.
+    if let Some(capture) = har {
+        capture.pump.abort();
+        let what =
+            finalize_har_artifact(&state.db, &state.config.data_root, id, &capture.collector);
+        if let Ok(Some(s)) = SessionStore::get(&state.db, id) {
+            let mut metadata = s.metadata.clone().unwrap_or_else(|| json!({}));
+            match &what {
+                Ok(Some(info)) => {
+                    metadata["browserHarCaptured"] = json!("true");
+                    metadata["browserHarArtifact"] = json!(info);
+                }
+                Ok(None) => {
+                    metadata["browserHarCaptured"] = json!("false");
+                    metadata["browserHarEmpty"] = json!("true");
+                }
+                Err(e) => {
+                    metadata["browserHarCaptured"] = json!("false");
+                    metadata["browserHarError"] = json!(e.to_string());
+                }
+            }
+            let patch = storage::SessionPatch {
+                title: None,
+                task: None,
+                metadata: Some(metadata),
+                cost_cap_usd: None,
+                clear_cost_cap: false,
+            };
+            let _ = SessionStore::update(&state.db, id, &patch);
+        }
+    }
     if let Some(viewer) = viewer {
         // A screencast cannot outlive its browser; detach first so the
         // multiplexer stops cleanly instead of erroring on a dead socket.
@@ -251,6 +389,55 @@ async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Va
         Ok(Err(e)) => json!({"browserStopError": e.to_string()}),
         Err(e) => json!({"browserStopError": format!("stop task panicked: {e}")}),
     })
+}
+
+/// M7-02b (ADR-058): serialize the session's collector and register the
+/// redacted HAR 1.2 in the artifact store under `session-<id>` /
+/// `network.har`. Returns the artifact reference for the durable
+/// session metadata, or `None` when the collector observed nothing
+/// (nothing to register — an empty HAR would be a lie).
+fn finalize_har_artifact(
+    db: &storage::Db,
+    data_root: &std::path::Path,
+    session_id: LbapId,
+    collector: &Arc<Mutex<browser_runtime::har::HarCollector>>,
+) -> Result<Option<Value>, String> {
+    let har = collector
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .to_har_value();
+    let entries = har
+        .get("log")
+        .and_then(|log| log.get("entries"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if entries == 0 {
+        return Ok(None);
+    }
+    let body = serde_json::to_vec_pretty(&har).map_err(|e| e.to_string())?;
+    let store = storage::artifacts::ArtifactStore::new(data_root.join("storage"))
+        .map_err(|e| e.to_string())?;
+    let run_component = format!("session-{session_id}");
+    store
+        .write_artifact(&run_component, "network.har", &body)
+        .map_err(|e| e.to_string())?;
+    let _ = storage::EventStore::append_for_run(
+        db,
+        session_id,
+        core_domain::EventKind::RunOutputItem,
+        json!({
+            "type": "har.registered",
+            "artifact": format!("{run_component}/network.har"),
+            "entries": entries
+        }),
+    )
+    .map(|_| ());
+    Ok(Some(json!({
+        "artifact": format!("{run_component}/network.har"),
+        "entries": entries,
+        "bytes": body.len()
+    })))
 }
 
 /// ADR-027 timeout reaper: reap every live tree whose durable session is
@@ -1095,6 +1282,10 @@ pub async fn create_browser_session(
                                 base.insert(k.clone(), v.clone());
                             }
                         }
+                        // M7-02b (ADR-058): clone the session gateway
+                        // BEFORE the move; the pump keys into the
+                        // live slot right after the insert.
+                        let har_gateway = viewer.as_ref().map(|a| Arc::clone(&a.gateway));
                         state
                             .browser_rt
                             .live
@@ -1111,8 +1302,12 @@ pub async fn create_browser_session(
                                     viewer,
                                     viewer_state,
                                     live_url: live_url.clone(),
+                                    har: None,
                                 },
                             );
+                        if let Some(gateway) = har_gateway {
+                            state.browser_rt.start_har_capture(s.id, gateway);
+                        }
                         (Some(cdp), live_url)
                     }
                     Ok(Err(e)) => {
@@ -2063,4 +2258,118 @@ connect();
 "#,
         session = session
     )
+}
+
+#[cfg(test)]
+mod har_ownership_tests {
+    use super::*;
+    use browser_runtime::cdp::message::CdpEvent;
+    use storage::migrations;
+
+    fn test_db(root: &std::path::Path) -> storage::Db {
+        let db = storage::Db::open(&root.join("cp.sqlite")).expect("open");
+        migrations::apply(&db).expect("migrate");
+        db
+    }
+
+    fn request_event(request_id: &str, url: &str, ts: f64, wall: f64) -> CdpEvent {
+        CdpEvent {
+            method: "Network.requestWillBeSent".to_string(),
+            params: json!({
+                "requestId": request_id,
+                "timestamp": ts,
+                "wallTime": wall,
+                "request": {"url": url, "method": "GET",
+                            "headers": {"Authorization": "Bearer canary-secret"}},
+            }),
+            session_id: Some("S-1".to_string()),
+        }
+    }
+
+    fn response_event(request_id: &str, status: u16, ts: f64) -> CdpEvent {
+        CdpEvent {
+            method: "Network.responseReceived".to_string(),
+            params: json!({
+                "requestId": request_id,
+                "timestamp": ts,
+                "response": {"status": status, "statusText": "OK",
+                             "mimeType": "application/json", "headers": {}},
+            }),
+            session_id: Some("S-1".to_string()),
+        }
+    }
+
+    #[test]
+    fn har_finalize_registers_redacted_har_12_in_the_artifact_store() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let root = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        let db = test_db(&root);
+
+        let mut collector = browser_runtime::har::HarCollector::new();
+        // Request + response collapse into ONE requestId-keyed entry
+        // (M6-05 contract); the canary marker replaces credentials.
+        collector.observe(&request_event(
+            "R-1",
+            "http://127.0.0.1:9/fixture",
+            1.0,
+            1.0,
+        ));
+        collector.observe(&response_event("R-1", 200, 1.5));
+
+        let session_id = LbapId::generate();
+        let info = finalize_har_artifact(&db, &root, session_id, &Arc::new(Mutex::new(collector)))
+            .expect("finalize")
+            .expect("entries registered");
+        let artifact = info["artifact"].as_str().expect("artifact ref").to_string();
+        assert_eq!(artifact, format!("session-{session_id}/network.har"));
+        assert_eq!(info["entries"], 1);
+
+        // The artifact store holds EXACTLY that file, parseable HAR 1.2.
+        let store = storage::artifacts::ArtifactStore::new(root.join("storage")).expect("store");
+        let bytes = store
+            .read_artifact(&format!("session-{session_id}"), "network.har")
+            .expect("artifact bytes");
+        let har: Value = serde_json::from_slice(&bytes).expect("har json");
+        assert_eq!(har["log"]["version"], "1.2");
+        let entries = har["log"]["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 1);
+        // Redaction: the canary engine never lets a credential through
+        // (M6-05 observe-time scrubbing; redactor absent here, so the
+        // marker substitution is a no-op — the assertion pins the
+        // credential header REDACTED-CLASS behavior with an installed
+        // redactor, done in the M6 gate; here we pin the SHAPE).
+        let req_url = entries[0]["request"]["url"].as_str().expect("url");
+        assert!(req_url.contains("127.0.0.1:9"), "{req_url}");
+    }
+
+    #[test]
+    fn har_finalize_skips_empty_collectors() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let root = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        let db = test_db(&root);
+        let collector = Arc::new(Mutex::new(browser_runtime::har::HarCollector::new()));
+        let info =
+            finalize_har_artifact(&db, &root, LbapId::generate(), &collector).expect("finalize");
+        assert!(
+            info.is_none(),
+            "an empty HAR would be a lie — nothing registered"
+        );
+        // Nothing was written under any session component.
+        let listing = std::fs::read_dir(root.join("storage")).map(|mut d| d.next().is_some());
+        assert!(
+            !listing.unwrap_or(false),
+            "no artifact dirs for empty collector"
+        );
+    }
+
+    #[test]
+    fn har_gate_defaults_off_and_respects_the_once_lock() {
+        let cfg = crate::queries::ControlPlaneConfig::from_env();
+        let rt = BrowserRuntimeState::from_config(&cfg);
+        assert!(!rt.har_enabled(), "unset LBAP_HAR_CAPTURE = zero capture");
+        let _ = rt.har_enabled.set(true);
+        assert!(rt.har_enabled());
+    }
 }
