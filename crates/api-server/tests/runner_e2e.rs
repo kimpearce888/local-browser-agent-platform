@@ -804,6 +804,140 @@ async fn m7_real_worker_run_completes_and_cancels() {
     assert!(teardown["localProxy"].is_null());
     eprintln!("[m7] proxy provider leg complete");
 
+    // ---- Leg 4 (M7-05): MV3 extension loading + real launch flags.
+    // A REAL minimal MV3 zip is uploaded, registered, then a browser
+    // session is created with it enabled + allowResizing=false +
+    // pdfRendererEnabled=false — the chrome process cmdline must carry
+    // --load-extension (unpacked, sha-verified), --window-size and
+    // --disable-features=PdfOopif.
+    use sha2::{Digest, Sha256};
+    let manifest_json = br#"{"manifest_version": 3, "name": "e2e-ext", "version": "1.0.0"}"#;
+    let mut zip_buf = Vec::new();
+    {
+        let writer = std::io::Cursor::new(&mut zip_buf);
+        let mut zip = zip::ZipWriter::new(writer);
+        let opts: zip::write::SimpleFileOptions = Default::default();
+        zip.start_file("manifest.json", opts).expect("manifest entry");
+        std::io::Write::write_all(&mut zip, manifest_json).expect("manifest bytes");
+        zip.start_file("background.js", opts).expect("bg entry");
+        std::io::Write::write_all(&mut zip, b"// service worker").expect("bg bytes");
+        zip.finish().expect("zip finish");
+    }
+    let digest = Sha256::digest(&zip_buf);
+    let sha_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let part = reqwest::multipart::Part::bytes(zip_buf.clone())
+        .file_name("e2e-ext.zip")
+        .mime_str("application/zip")
+        .expect("mime");
+    let form = reqwest::multipart::Form::new()
+        .text("name", "e2e-ext")
+        .text("version", "1.0.0")
+        .part("zip", part);
+    let uploaded: Value = client
+        .post(format!("{base}/api/v4/extensions"))
+        .multipart(form)
+        .send()
+        .await
+        .expect("upload extension")
+        .json()
+        .await
+        .expect("upload extension json");
+    let ext_id = uploaded["id"].as_str().expect("extension id").to_string();
+    assert_eq!(uploaded["enabled"], false, "extensions start disabled until reviewed");
+    // Enable it (permission review accepted) via the update surface.
+    let enabled: Value = client
+        .patch(format!("{base}/api/v4/extensions/{ext_id}"))
+        .json(&json!({"enabled": true}))
+        .send()
+        .await
+        .expect("enable extension")
+        .json()
+        .await
+        .expect("enable extension json");
+    assert_eq!(enabled["enabled"], true);
+    eprintln!("[m7] extension uploaded + enabled: {ext_id}");
+
+    let created4: Value = client
+        .post(format!("{base}/api/v4/browsers"))
+        .json(&json!({
+            "task": "extension session",
+            "extensionIds": [ext_id],
+            "allowResizing": false,
+            "pdfRendererEnabled": false,
+            "browserScreenWidth": 1024,
+            "browserScreenHeight": 768
+        }))
+        .send()
+        .await
+        .expect("extension session")
+        .json()
+        .await
+        .expect("extension session json");
+    let ext_session_id = created4["id"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "extension session launch failed: {}",
+                serde_json::to_string_pretty(&created4).unwrap_or_default()
+            )
+        })
+        .to_string();
+
+    // The chrome process really runs with the flags.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    // proc_cmdline_contains returns "pid N" labels — verify the REAL
+    // cmdline of the hit.
+    // proc_cmdline_contains returns "pid N" labels — the scan can hit
+    // THIS test's own shell (the script text contains the needle), so
+    // only CHROME processes count.
+    let load_hits: Vec<String> = proc_cmdline_contains("--load-extension=")
+        .into_iter()
+        .filter(|hit| {
+            std::fs::read_to_string(format!(
+                "/proc/{}/comm",
+                hit.strip_prefix("pid ").unwrap_or("0")
+            ))
+            .map(|c| c.trim().contains("chrome"))
+            .unwrap_or(false)
+        })
+        .collect();
+    assert!(
+        !load_hits.is_empty(),
+        "chrome carries --load-extension (none found)"
+    );
+    let pid = load_hits[0]
+        .strip_prefix("pid ")
+        .expect("pid label")
+        .to_string();
+    let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+        .unwrap_or_default()
+        .replace('\0', " ");
+    assert!(
+        cmdline.contains(&format!("extensions/{ext_id}")),
+        "--load-extension points at the unpacked dir: {cmdline}"
+    );
+    assert!(
+        cmdline.contains("--window-size=1024,768"),
+        "allowResizing=false locks the window: {cmdline}"
+    );
+    assert!(
+        cmdline.contains("--disable-features=PdfOopif"),
+        "pdfRendererEnabled=false is real: {cmdline}"
+    );
+    // The unpacked dir has the verified manifest.
+    let manifest_path = data_root
+        .join("extensions")
+        .join(&ext_id)
+        .join("manifest.json");
+    assert!(manifest_path.is_file(), "extension unpacked to {}", manifest_path.display());
+    eprintln!("[m7] extension loaded + flags verified");
+
+    let _ = client
+        .patch(format!("{base}/api/v4/browsers/{ext_session_id}"))
+        .json(&json!({"action": "stop"}))
+        .send()
+        .await;
+
     // Cleanup: stop EVERY session (legs 1/2 auto-launched trees; a test
     // must never leave a browser behind on a shared machine).
     let sessions: Value = client

@@ -60,6 +60,15 @@ pub struct LaunchOptions {
     /// (`--proxy-bypass-list=<-loopback>`), so local inference stays
     /// off-proxy while every public request crosses the policy gate.
     pub proxy_url: Option<String>,
+    /// M7-05: unpacked MV3 extension dirs to load (`--load-extension`,
+    /// paired with `--disable-extensions-except`).
+    pub load_extensions: Vec<PathBuf>,
+    /// M7-05: v4 `allowResizing=false` locks the window size.
+    pub allow_resizing: Option<bool>,
+    /// M7-05: v4 `pdfRendererEnabled=false` degrades the PDF renderer.
+    pub pdf_renderer_enabled: Option<bool>,
+    /// M7-05: window size for the locked-resizing mode.
+    pub window_size: Option<(u32, u32)>,
     /// How long to wait for `<user_data_dir>/DevToolsActivePort`.
     pub devtools_timeout_ms: u64,
     /// SIGTERM grace before SIGKILL escalation.
@@ -73,6 +82,10 @@ impl Default for LaunchOptions {
         Self {
             headless: true,
             extra_args: Vec::new(),
+            load_extensions: Vec::new(),
+            allow_resizing: None,
+            pdf_renderer_enabled: None,
+            window_size: None,
             user_data_dir_override: None,
             remote_debugging_port: 0,
             proxy_url: None,
@@ -316,6 +329,27 @@ pub fn chromium_command_args(opts: &LaunchOptions, user_data_dir: &Path) -> Vec<
     ];
     if opts.headless {
         args.push("--headless=new".to_string());
+    }
+    // M7-05: MV3 extensions (unpacked, sha-verified at unpack time).
+    if !opts.load_extensions.is_empty() {
+        let joined: Vec<String> = opts
+            .load_extensions
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        args.push(format!("--load-extension={}", joined.join(",")));
+        args.push(format!("--disable-extensions-except={}", joined.join(",")));
+    }
+    // M7-05: allowResizing=false locks the window (real window-size flag;
+    // true/absent keeps the free-resize default).
+    if opts.allow_resizing == Some(false) {
+        let (w, h) = opts.window_size.unwrap_or((1280, 720));
+        args.push(format!("--window-size={w},{h}"));
+    }
+    // M7-05: pdfRendererEnabled=false degrades the PDF renderer (PdfOopif
+    // is the real feature name in the vendored Chromium).
+    if opts.pdf_renderer_enabled == Some(false) {
+        args.push("--disable-features=PdfOopif".to_string());
     }
     if let Some(proxy) = &opts.proxy_url {
         args.push(format!("--proxy-server={proxy}"));

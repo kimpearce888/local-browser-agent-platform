@@ -1187,6 +1187,54 @@ async fn upload_workspace_files_multipart(
 /// `BrowserSessionView.metadata` the SDK models as `dict[str, str]`):
 /// booleans become "true"/"false", numbers their decimal form, absent
 /// entries stay absent.
+/// M7-05: resolve the session's ENABLED extensions to unpacked,
+/// sha-verified dirs for `--load-extension`. A disabled extension is
+/// skipped (recorded); a sha mismatch or bad zip is skipped too — LBAP
+/// NEVER loads unverified code, and a bad extension must not take the
+/// browser down (durable metadata notes the skip).
+#[must_use]
+pub(crate) fn resolve_launch_extensions(
+    state: &ControlPlaneState,
+    metadata: &Value,
+) -> (Vec<PathBuf>, Vec<String>) {
+    let mut dirs = Vec::new();
+    let mut skipped = Vec::new();
+    let Some(ids) = metadata
+        .get("extensionIds")
+        .and_then(Value::as_str)
+        .map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>())
+    else {
+        return (dirs, skipped);
+    };
+    for raw_id in ids {
+        let id = match parse_id(raw_id.trim()) {
+            Ok(id) => id,
+            Err(_) => {
+                skipped.push(raw_id.clone());
+                continue;
+            }
+        };
+        let Some(row) = (|| storage::ExtensionStore::get(&state.db, id).ok().flatten())() else {
+            skipped.push(raw_id.clone());
+            continue;
+        };
+        if !row.enabled {
+            skipped.push(raw_id.clone());
+            continue;
+        }
+        let dest = state.config.data_root.join("extensions").join(id.to_string());
+        match browser_runtime::extensions::verify_and_unpack(
+            std::path::Path::new(&row.path),
+            &row.sha256,
+            &dest,
+        ) {
+            Ok(()) => dirs.push(dest),
+            Err(_) => skipped.push(raw_id.clone()),
+        }
+    }
+    (dirs, skipped)
+}
+
 fn browser_metadata(body: &Value) -> Value {
     let truthy = |key: &str| {
         body.get(key)
@@ -1363,6 +1411,32 @@ pub async fn create_browser_session(
             let supervisor = Arc::clone(&state.browser_rt.supervisor);
             let mut opts = launch_options(state.config.sandbox_mode)
                 .map_err(|reason| launch_failure(s.id, &reason))?;
+            // M7-05: MV3 extensions (sha-verified unpack) + the real
+            // launch flags from the session's browser settings.
+            let (ext_dirs, ext_skipped) = resolve_launch_extensions(&state, &metadata);
+            if !ext_dirs.is_empty() {
+                opts.load_extensions = ext_dirs;
+            }
+            if !ext_skipped.is_empty() {
+                metadata["extensionSkippedIds"] = json!(ext_skipped.join(","));
+            }
+            if metadata.get("allowResizing").and_then(Value::as_str) == Some("false") {
+                opts.allow_resizing = Some(false);
+                let w = metadata
+                    .get("browserScreenWidth")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(1280);
+                let h = metadata
+                    .get("browserScreenHeight")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(720);
+                opts.window_size = Some((w, h));
+            }
+            if metadata.get("pdfRendererEnabled").and_then(Value::as_str) == Some("false") {
+                opts.pdf_renderer_enabled = Some(false);
+            }
             // ADR-034: per-session egress gateway. Spawned BEFORE the
             // browser so Chromium is born with --proxy-server already
             // set; a spawn failure is an honest 502 (no unsandboxed
@@ -2573,6 +2647,24 @@ fn extension_json(e: &storage::ExtensionRow) -> Value {
         "enabled": e.enabled,
         "createdAt": e.created_at,
     })
+}
+
+/// M7-05: the permission-review verdict on an uploaded extension
+/// ({enabled: true|false}; only ENABLED extensions are unpacked + loaded
+/// at launch).
+pub async fn update_extension(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(extension_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let id = parse_id(&extension_id)?;
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return Err(bad_request("enabled (bool) is required"));
+    };
+    let row = storage::ExtensionStore::set_enabled(&state.db, id, enabled)
+        .map_err(err)?
+        .ok_or_else(|| not_found("extension"))?;
+    ok(extension_json(&row))
 }
 
 pub async fn list_extensions(

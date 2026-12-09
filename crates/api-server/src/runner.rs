@@ -280,7 +280,34 @@ impl HostWorkerRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .acquire(session_id)
             .map_err(|e| format!("profile lease: {e}"))?;
-        let opts = v4b::launch_options(state.config.sandbox_mode)?;
+        let mut opts = v4b::launch_options(state.config.sandbox_mode)?;
+        // M7-05: the runner-launched tree honors the session's browser
+        // settings too (extensions + launch flags) — one row fetch, the
+        // same resolve path as the browsers handler.
+        if let Ok(Some(s)) = SessionStore::get(&state.db, session_id) {
+            let meta = s.metadata.clone().unwrap_or_else(|| json!({}));
+            let (ext_dirs, _ext_skipped) = v4b::resolve_launch_extensions(state, &meta);
+            if !ext_dirs.is_empty() {
+                opts.load_extensions = ext_dirs;
+            }
+            if meta.get("allowResizing").and_then(Value::as_str) == Some("false") {
+                opts.allow_resizing = Some(false);
+                let w = meta
+                    .get("browserScreenWidth")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(1280);
+                let h = meta
+                    .get("browserScreenHeight")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(720);
+                opts.window_size = Some((w, h));
+            }
+            if meta.get("pdfRendererEnabled").and_then(Value::as_str) == Some("false") {
+                opts.pdf_renderer_enabled = Some(false);
+            }
+        }
         let lease_for_launch = Arc::clone(&lease);
         let launched = tokio::task::spawn_blocking(move || {
             let guard = lease_for_launch

@@ -313,6 +313,24 @@ impl ExtensionStore {
 
     /// Delete the registration row (the zip on disk is removed by the API
     /// layer, which owns the path).
+    /// M7-05: the permission-review verdict — enable or disable an
+    /// extension. Only ENABLED extensions get unpacked + loaded.
+    pub fn set_enabled(
+        db: &Db,
+        extension_id: LbapId,
+        enabled: bool,
+    ) -> Result<Option<ExtensionRow>, StorageError> {
+        let id = extension_id.to_string();
+        let changed = db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE extensions SET enabled = ?2 WHERE id = ?1",
+                rusqlite::params![id, i64::from(enabled)],
+            )?;
+            Ok(conn.changes() > 0)
+        })?;
+        Ok(if changed { Self::get(db, extension_id)? } else { None })
+    }
+
     pub fn delete(db: &Db, extension_id: LbapId) -> Result<Option<String>, StorageError> {
         let id = extension_id.to_string();
         db.with_conn(|conn| {

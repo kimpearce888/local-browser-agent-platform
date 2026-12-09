@@ -174,7 +174,9 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         )
         .route(
             "/api/v4/extensions/{extension_id}",
-            get(get_extension).delete(delete_extension),
+            get(get_extension)
+                .patch(update_extension)
+                .delete(delete_extension),
         )
         // integrations + wallet (true local state)
         .route("/api/v4/integrations", get(list_integrations))
@@ -1226,5 +1228,5 @@ pub use crate::v4b::{
     list_network_policies, list_profiles, list_proxy_providers, list_workspace_files,
     stripe_link_status, submit_feedback, update_browser_proxy, update_browser_session,
     update_network_policy, update_profile, update_proxy_provider, update_workspace,
-    upload_extension, upload_workspace_files,
+    update_extension, upload_extension, upload_workspace_files,
 };
