@@ -164,13 +164,15 @@ pub trait SessionHandler: Send {
     /// Append one worker event; returns its durable monotonic sequence.
     fn run_event(&mut self, run_id: &str, event: &Value) -> Result<u64, String>;
 
-    /// Finalize the run with `outcome` and optional result/usage payloads.
+    /// Finalize the run with `outcome`, optional result/usage payloads and
+    /// the optional independent-judge verdict (M7-02, PSD §4 judgement).
     fn run_done(
         &mut self,
         run_id: &str,
         outcome: &str,
         final_result: Option<&str>,
         usage: Option<&Value>,
+        judgement: Option<&Value>,
     ) -> Result<(), String>;
 }
 
@@ -383,7 +385,10 @@ impl SessionIpcServer {
                     let outcome = msg.get("status").and_then(Value::as_str).unwrap_or("");
                     let final_result = msg.get("final_result").and_then(Value::as_str);
                     let usage = msg.get("usage").filter(|v| !v.is_null());
-                    match handler.run_done(run_id, outcome, final_result, usage) {
+                    // M7-02: structured judge verdict (absent on older
+                    // workers — the field is optional, never required).
+                    let judgement = msg.get("judgement").filter(|v| !v.is_null());
+                    match handler.run_done(run_id, outcome, final_result, usage, judgement) {
                         Ok(()) => {
                             write_frame(
                                 &mut write_half,
@@ -674,6 +679,7 @@ mod tests {
             outcome: &str,
             final_result: Option<&str>,
             _usage: Option<&Value>,
+            _judgement: Option<&Value>,
         ) -> Result<(), String> {
             self.done.push((
                 run_id.to_string(),

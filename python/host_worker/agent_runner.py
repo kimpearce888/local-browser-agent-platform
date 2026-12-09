@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -34,6 +35,10 @@ from .local_search import local_search_action
 EVENT_TURN_STARTED = "turn_started"
 EVENT_TURN_STEP = "turn_step"
 EVENT_TURN_FINISHED = "turn_finished"
+
+# M7-02: the independent judge's verdict event (persisted via run_event,
+# mirroring the browser-use turn events' envelope).
+EVENT_JUDGE_VERDICT = "judge_verdict"
 
 
 class RunnerEnvironmentError(RuntimeError):
@@ -69,6 +74,9 @@ class TurnOutcome:
     status: str  # "completed" | "failed"
     final_result: str | None = None
     usage: dict[str, Any] = field(default_factory=dict)
+    # M7-02: the INDEPENDENT judge's verdict JSON (PSD §4 `judgement`
+    # field), persisted verbatim next to the run record over IPC.
+    judgement: str | None = None
 
 
 @dataclass
@@ -234,6 +242,21 @@ class AgentRunner:
                     )
                 except Exception as exc:  # noqa: BLE001 — the run must be reported, not crash the session
                     outcome = TurnOutcome(status="failed", final_result=str(exc))
+                # M7-02: the INDEPENDENT post-run judge runs AFTER Agent.run()
+                # returned (replacing browser-use's stock judge — the Agent
+                # was built with judge=False when this is configured). A
+                # broken/absent judge is an honest no-op or an UNCERTAIN
+                # verdict, never a success or failure of the task itself.
+                if outcome.status == "completed" and self._config.independent_judge:
+                    outcome.judgement = await self._independent_judge(prompt, outcome)
+                    if outcome.judgement is not None:
+                        await emit(
+                            {
+                                "type": EVENT_JUDGE_VERDICT,
+                                "run_id": run_id,
+                                "judgement": outcome.judgement,
+                            }
+                        )
                 await emit(
                     {
                         "type": EVENT_TURN_FINISHED,
@@ -245,6 +268,35 @@ class AgentRunner:
                 return outcome
             finally:
                 self._turn_in_flight = False
+
+    async def _independent_judge(self, goal: str, outcome: TurnOutcome) -> str | None:
+        """One independent judge call; returns canonical verdict JSON.
+
+        None (honest no-op) when no `LBAP_JUDGE_SPEC_JSON` is configured —
+        enabling the independent judge without a spec is an operator
+        config gap, not a run failure.
+        """
+        from .judge import (
+            JudgeInput,
+            JudgeUnavailableError,
+            judge_completion,
+            judge_model_from_env,
+            verdict_to_json,
+        )
+
+        try:
+            model = judge_model_from_env()
+        except JudgeUnavailableError as exc:
+            return json.dumps(
+                {"is_successful": None, "is_done": False, "reasons": [str(exc)]},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        if model is None:
+            return None
+        judge_input = JudgeInput(goal=goal, final_result=outcome.final_result)
+        verdict = await judge_completion(judge_input, model)
+        return verdict_to_json(verdict)
 
     async def close(self) -> None:
         if self._browser is not None:
@@ -322,5 +374,6 @@ async def run_one_task(
         outcome.status,
         final_result=outcome.final_result,
         usage=outcome.usage or None,
+        judgement=outcome.judgement,
     )
     return outcome

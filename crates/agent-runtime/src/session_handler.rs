@@ -120,6 +120,7 @@ impl SessionHandler for StorageSessionHandler {
         outcome: &str,
         final_result: Option<&str>,
         usage: Option<&Value>,
+        judgement: Option<&Value>,
     ) -> Result<(), String> {
         let run_id = Self::parse_run(run_id)?;
         let terminal = match outcome {
@@ -148,6 +149,9 @@ impl SessionHandler for StorageSessionHandler {
         }
         if let Some(usage) = usage {
             RunStore::set_usage(&self.db, run_id, usage).map_err(|e| e.to_string())?;
+        }
+        if let Some(judgement) = judgement {
+            RunStore::set_judgement(&self.db, run_id, judgement).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -222,6 +226,7 @@ fn finish_run(
     outcome: &str,
     final_result: Option<&str>,
     usage: Option<&Value>,
+    judgement: Option<&Value>,
 ) -> Result<(), String> {
     let terminal = match outcome {
         crate::ipc_server::OUTCOME_COMPLETED => RunState::Completed,
@@ -253,6 +258,9 @@ fn finish_run(
     }
     if let Some(usage) = usage {
         RunStore::set_usage(db, run_id, usage).map_err(|e| e.to_string())?;
+    }
+    if let Some(judgement) = judgement {
+        RunStore::set_judgement(db, run_id, judgement).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -316,6 +324,7 @@ impl SessionHandler for PinnedRunHandler {
         outcome: &str,
         final_result: Option<&str>,
         usage: Option<&Value>,
+        judgement: Option<&Value>,
     ) -> Result<(), String> {
         finish_run(
             &self.db,
@@ -323,6 +332,7 @@ impl SessionHandler for PinnedRunHandler {
             outcome,
             final_result,
             usage,
+            judgement,
         )
     }
 }
@@ -374,6 +384,7 @@ mod tests {
                 OUTCOME_COMPLETED,
                 Some("{\"ok\": true}"),
                 Some(&serde_json::json!({"inputTokens": 3})),
+                Some(&serde_json::json!({"is_successful": true, "is_done": true})),
             )
             .expect("done");
         let row = RunStore::get(&db, LbapId::parse(&run_id).expect("id"))
@@ -382,15 +393,23 @@ mod tests {
         assert_eq!(row.run_status, RunState::Completed);
         assert_eq!(row.final_result.as_deref(), Some("{\"ok\": true}"));
         assert!(row.usage.is_some(), "usage persisted");
+        assert!(
+            row.judgement
+                .as_ref()
+                .and_then(|j| j.get("is_successful"))
+                .is_some(),
+            "judgement persisted: {:?}",
+            row.judgement
+        );
 
         // Idempotent same-terminal done (the v4 cancel raced us).
         handler
-            .run_done(&run_id, OUTCOME_COMPLETED, None, None)
+            .run_done(&run_id, OUTCOME_COMPLETED, None, None, None)
             .expect("idempotent terminal");
 
         // A DIFFERENT terminal after completion is still illegal.
         assert!(handler
-            .run_done(&run_id, OUTCOME_FAILED, None, None)
+            .run_done(&run_id, OUTCOME_FAILED, None, None, None)
             .is_err());
 
         // Events: state graph + output + completion all durable.

@@ -457,6 +457,7 @@ fn run_summary(run: &storage::RunRow, skills: Option<&[String]>) -> Value {
         "status": v4_run_status(run.run_status),
         "result": run.final_result,
         "output": run.structured_output,
+        "judgement": run.judgement,
         "outputSchema": Value::Null,
         "error": Value::Null,
         "sessionId": run.session_id.to_string(),

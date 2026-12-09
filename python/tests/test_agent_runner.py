@@ -5,6 +5,7 @@ locked venv (construction only: nothing connects, nothing runs).
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -373,3 +374,151 @@ def test_history_usage_counts_failed_run_tokens_without_cost() -> None:
     assert usage["outputTokens"] == 120
     assert usage["hasErrors"] is True
     assert "costUsd" not in usage
+
+
+# ---- M7-02: the independent judge actually runs after Agent.run() ----------
+
+class _FakeJudgeModel:
+    """Duck-typed pydantic-ai model: judge_completion only needs to exist."""
+
+
+def test_independent_judge_runs_and_verdict_rides_the_outcome(monkeypatch):
+    asyncio.run(_independent_judge_runs_and_verdict_rides_the_outcome(monkeypatch))
+
+
+async def _independent_judge_runs_and_verdict_rides_the_outcome(monkeypatch):
+    runner, _bu, _ = make_runner(independent_judge=True)
+
+    class _FakeHistory:
+        def final_result(self):
+            return "the page title is LBAP"
+
+    class _FakeAgent:
+        async def run(self, max_steps=None):
+            return _FakeHistory()
+
+        def add_new_task(self, _prompt):
+            raise AssertionError("first turn must construct, not continue")
+
+    def _fake_ensure_agent(first_task):
+        runner._agent = _FakeAgent()
+        return runner._agent
+
+    monkeypatch.setattr(runner, "ensure_agent", _fake_ensure_agent)
+
+    captured = {}
+
+    def _fake_judge_model_from_env():
+        captured["called"] = True
+        return _FakeJudgeModel()
+
+    async def _fake_judge_completion(judge_input, model):
+        captured["goal"] = judge_input.goal
+        captured["final_result"] = judge_input.final_result
+        from host_worker.judge import JudgeVerdict
+
+        return JudgeVerdict(is_successful=True, is_done=True, reasons=["evidence ok"])
+
+    import host_worker.judge as judge_mod
+
+    monkeypatch.setattr(judge_mod, "judge_model_from_env", _fake_judge_model_from_env)
+    monkeypatch.setattr(judge_mod, "judge_completion", _fake_judge_completion)
+
+    events = []
+
+    async def emit(event):
+        events.append(event)
+        return 1
+
+    outcome = await runner.execute_turn("run-1", "report the title", emit)
+    assert outcome.status == "completed"
+    assert captured.get("called") is True, "judge model must be built"
+    assert captured.get("goal") == "report the title"
+    assert captured.get("final_result") == "the page title is LBAP"
+    assert outcome.judgement is not None, "verdict must ride the outcome"
+    assert json.loads(outcome.judgement)["is_successful"] is True
+    verdict_events = [e for e in events if e.get("type") == "judge_verdict"]
+    assert len(verdict_events) == 1, "exactly one judge_verdict event"
+    assert verdict_events[0]["run_id"] == "run-1"
+
+
+def test_independent_judge_without_spec_is_an_honest_no_op(monkeypatch):
+    asyncio.run(_independent_judge_without_spec(monkeypatch))
+
+
+async def _independent_judge_without_spec(monkeypatch):
+    runner, _bu, _ = make_runner(independent_judge=True)
+
+    class _FakeHistory:
+        def final_result(self):
+            return "done"
+
+    class _FakeAgent:
+        async def run(self, max_steps=None):
+            return _FakeHistory()
+
+        def add_new_task(self, _prompt):
+            raise AssertionError("first turn must construct, not continue")
+
+    def _fake_ensure(first_task):
+        runner._agent = runner._agent or _FakeAgent()
+        return runner._agent
+
+    monkeypatch.setattr(runner, "ensure_agent", _fake_ensure)
+
+    import host_worker.judge as judge_mod
+
+    monkeypatch.setattr(judge_mod, "judge_model_from_env", lambda: None)
+
+    events = []
+
+    async def emit(event):
+        events.append(event)
+        return 1
+
+    outcome = await runner.execute_turn("run-2", "task", emit)
+    assert outcome.status == "completed"
+    assert outcome.judgement is None, "no spec configured = no verdict, never a fake one"
+    assert not [e for e in events if e.get("type") == "judge_verdict"]
+
+
+def test_independent_judge_failure_is_uncertain_not_failed(monkeypatch):
+    asyncio.run(_independent_judge_failure_is_uncertain(monkeypatch))
+
+
+async def _independent_judge_failure_is_uncertain(monkeypatch):
+    runner, _bu, _ = make_runner(independent_judge=True)
+
+    class _FakeHistory:
+        def final_result(self):
+            return "done"
+
+    class _FakeAgent:
+        async def run(self, max_steps=None):
+            return _FakeHistory()
+
+        def add_new_task(self, _prompt):
+            raise AssertionError("first turn must construct, not continue")
+
+    def _fake_ensure(first_task):
+        runner._agent = runner._agent or _FakeAgent()
+        return runner._agent
+
+    monkeypatch.setattr(runner, "ensure_agent", _fake_ensure)
+
+    import host_worker.judge as judge_mod
+
+    def _boom():
+        raise judge_mod.JudgeUnavailableError("invalid LBAP_JUDGE_SPEC_JSON: bad spec")
+
+    monkeypatch.setattr(judge_mod, "judge_model_from_env", _boom)
+
+    async def emit(event):
+        return 1
+
+    outcome = await runner.execute_turn("run-3", "task", emit)
+    assert outcome.status == "completed", "a broken judge config must not fail the run"
+    assert outcome.judgement is not None
+    verdict = json.loads(outcome.judgement)
+    assert verdict["is_successful"] is None, "broken judge = UNCERTAIN"
+    assert any("invalid LBAP_JUDGE_SPEC_JSON" in r for r in verdict["reasons"])

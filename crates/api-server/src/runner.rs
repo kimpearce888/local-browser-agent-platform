@@ -186,6 +186,14 @@ impl HostWorkerRuntime {
         if let Some(key) = &req.idempotency_key {
             cmd.env("LBAP_RUN_IDEMPOTENCY_KEY", key);
         }
+        // M7-02: the independent judge is supervisor-configured env the
+        // worker inherits (absent = worker's honest no-op).
+        if let Ok(v) = std::env::var("LBAP_INDEPENDENT_JUDGE") {
+            cmd.env("LBAP_INDEPENDENT_JUDGE", v);
+        }
+        if let Ok(v) = std::env::var("LBAP_JUDGE_SPEC_JSON") {
+            cmd.env("LBAP_JUDGE_SPEC_JSON", v);
+        }
         let mut child = cmd.spawn().map_err(|e| format!("worker spawn: {e}"))?;
         // With process_group(0) the child LEADS its group: pid == pgid.
         let pgid = child.id().ok_or("worker child vanished before pid")?;

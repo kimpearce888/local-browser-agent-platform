@@ -203,12 +203,20 @@ class IpcClient:
         status: str,
         final_result: str | None = None,
         usage: dict[str, Any] | None = None,
+        judgement: str | None = None,
     ) -> None:
         msg: dict[str, Any] = {"v": 1, "type": "run.done", "run_id": run_id, "status": status}
         if final_result is not None:
             msg["final_result"] = final_result
         if usage is not None:
             msg["usage"] = usage
+        if judgement is not None:
+            # The verdict travels as structured JSON (PSD §4 judgement
+            # field) — parsed here so the wire shape matches usage's.
+            try:
+                msg["judgement"] = json.loads(judgement)
+            except ValueError:
+                msg["judgement"] = {"raw": judgement}
         reply = await self.request(msg)
         if reply.get("type") != "run.done_ack":
             raise IpcProtocolError(f"unexpected run.done reply: {reply!r}")
