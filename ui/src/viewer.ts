@@ -84,7 +84,7 @@ export class ViewerClient {
   private ws: WebSocket | null = null;
   private readonly listeners = new Set<(msg: ServerMessage) => void>();
 
-  constructor(private readonly url: string) {}
+  constructor(public url: string) {}
 
   onMessage(listener: (msg: ServerMessage) => void): () => void {
     this.listeners.add(listener);

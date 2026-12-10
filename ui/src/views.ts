@@ -8,7 +8,7 @@
  * there are no disabled placeholders anywhere.
  */
 import type { ControlPlaneApi } from "./controlPlane";
-import type { Check, ScheduleRow, WorkflowExecutionRow, WorkflowRow } from "./controlPlane";
+import type { Check, HarSummary, RecordingRow, ScheduleRow, WorkflowExecutionRow, WorkflowRow } from "./controlPlane";
 import { aggregateOverview, formatJudgement, summarizeDeliveries, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
 import {
   ViewerClient,
@@ -370,7 +370,13 @@ export async function renderSessions(container: HTMLElement, api: ControlPlaneAp
 
 // -------------------------------------------------------------------- runs
 
-export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, viewerTarget: HTMLElement): Promise<void> {
+export async function renderRuns(
+  container: HTMLElement,
+  api: ControlPlaneApi,
+  viewer: ViewerHandles,
+): Promise<void> {
+  const viewerTarget = viewer.target;
+  const viewerHandles = viewer;
   setStateMessage(container, "Loading runs…", "loading");
   let runs;
   try {
@@ -387,7 +393,7 @@ export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, v
   } else {
     const table = el("table", "data");
     const head = el("tr");
-    for (const h of ["Run", "Status", "Done", "Successful", "Judgement", "Updated"]) {
+    for (const h of ["Run", "Status", "Done", "Successful", "Judgement", "Updated", "Actions"]) {
       const th = el("th");
       text(th, h);
       head.append(th);
@@ -409,6 +415,17 @@ export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, v
         text(td, String(cell));
         tr.append(td);
       }
+      // M10-05: watch THIS run's session — the canvas WS retargets to
+      // the session-scoped stream (the server sends an honest error
+      // frame when the session owns no live tree).
+      const actions = el("td");
+      actions.append(
+        rowAction("watch", async () => {
+          viewerHandles.watchSession(r.session_id);
+          return `watching session ${r.session_id.slice(0, 13)}…`;
+        }),
+      );
+      tr.append(actions);
       table.append(tr);
     }
     wrap.append(table);
@@ -428,7 +445,7 @@ export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, v
         const created = await api.createRun(values.task, values.model || undefined);
         return `run ${created.id ?? created.sessionId ?? "created"} accepted`;
       },
-      () => void renderRuns(container, api, viewerTarget),
+      () => void renderRuns(container, api, viewerHandles),
     ),
   );
   container.replaceChildren(wrap);
@@ -562,6 +579,9 @@ export interface ViewerHandles {
   target: HTMLElement;
   connect: () => void;
   disconnect: () => void;
+  /** M10-05: retarget the canvas WS to a SESSION-scoped stream (null =
+   * the honest detached trunk). Reconnects when already open. */
+  watchSession: (sessionId: string | null) => void;
 }
 
 export function buildViewer(): ViewerHandles {
@@ -585,9 +605,6 @@ export function buildViewer(): ViewerHandles {
   const native = el("button");
   native.type = "button";
   text(native, "Open native window");
-  native.addEventListener("click", () => {
-    window.open("/api/v1/viewer/local/live", "_blank", "width=1280,height=800");
-  });
   target.append(status, canvas, take, release, native);
   // M7-08: REAL human input — pointer, wheel, and keyboard events map
   // to the viewer protocol and are dispatched server-side ONLY while
@@ -617,6 +634,24 @@ export function buildViewer(): ViewerHandles {
 
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const client = new ViewerClient(`${proto}://${window.location.host}/api/v1/viewer/local`);
+  // M10-05: the watched session (null = the detached trunk). The native
+  // window opens the SAME session's /live page — never the dead /local one.
+  let watchedSession: string | null = null;
+  const watchSession = (sessionId: string | null): void => {
+    watchedSession = sessionId;
+    client.close();
+    client.url = `${proto}://${window.location.host}/api/v1/viewer/${
+      sessionId ?? "local"
+    }/stream`;
+    client.connect();
+  };
+  native.addEventListener("click", () => {
+    window.open(
+      `/api/v1/viewer/${watchedSession ?? "local"}/live`,
+      "_blank",
+      "width=1280,height=800",
+    );
+  });
   client.onMessage((msg: ServerMessage) => {
     if (msg.kind === "lease") {
       const state: LeaseState = { controller: msg.controller, viewportLocked: msg.viewport_locked === true };
@@ -633,7 +668,13 @@ export function buildViewer(): ViewerHandles {
   });
   take.addEventListener("click", () => client.takeControl());
   release.addEventListener("click", () => client.release());
-  return { client, target, connect: () => client.connect(), disconnect: () => client.close() };
+  return {
+    client,
+    target,
+    connect: () => client.connect(),
+    disconnect: () => client.close(),
+    watchSession,
+  };
 }
 
 export function renderView(
@@ -1344,6 +1385,15 @@ export async function renderWorkflows(container: HTMLElement, api: ControlPlaneA
       const execTd = el("td");
       execTd.colSpan = 5;
       actions.append(
+        rowAction("execute", async () => {
+          // M10-05: the interactive Execute control (the wire contract:
+          // POST /{id}/execute; approval-gated steps surface on Approvals).
+          await api.executeWorkflow(w.id);
+          void renderWorkflows(container, api);
+          return `execution started for ${w.name}`;
+        }),
+      );
+      actions.append(
         rowAction("executions", async () => {
           const ledger = await api.executions(w.id);
           execTd.replaceChildren(
@@ -1363,6 +1413,35 @@ export async function renderWorkflows(container: HTMLElement, api: ControlPlaneA
     );
     parts.push(table, note);
   }
+
+  // M10-05: the interactive Create control — a full WorkflowDef rides a
+  // single-line JSON input (the API is the power-user surface; this
+  // renders the SAME POST /api/v4/workflows the smoke seeds with).
+  parts.push(
+    mutationRow(
+      "New workflow",
+      [
+        {
+          key: "definition",
+          placeholder:
+            'definition JSON, e.g. {"name":"buy","steps":[{"id":"s1","kind":"navigate","payload":{"url":"https://example.com"}}]}',
+        },
+      ],
+      "Create",
+      async (values) => {
+        if (!values.definition) throw new Error("definition JSON is required");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(values.definition);
+        } catch {
+          throw new Error("definition is not valid JSON");
+        }
+        const created = await api.createWorkflow(parsed);
+        return `workflow ${created.workflowId} created (v${created.version})`;
+      },
+      () => void renderWorkflows(container, api),
+    ),
+  );
 
   const h2 = el("h2", "section-h");
   text(h2, "Schedules");
@@ -1409,5 +1488,92 @@ export async function renderWorkflows(container: HTMLElement, api: ControlPlaneA
     parts.push(table, note);
   }
 
+  container.replaceChildren(...parts);
+}
+
+// ------------------------------------------------------- recordings
+
+// M10-05: the #/recordings view — session MP4 recordings with <video>
+// playback/download + the REDACTED HAR 1.2 summary (host-only: no URLs,
+// headers, or bodies — the approvals/secrets precedent) with the verbatim
+// download for the full artifact.
+export async function renderRecordings(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading recordings…", "loading");
+  let items: RecordingRow[];
+  try {
+    items = (await api.recordings()).items;
+  } catch (err) {
+    setStateMessage(container, `Recordings unavailable: ${String(err)}`, "error");
+    return;
+  }
+  const parts: HTMLElement[] = [];
+  const h = el("h2", "section-h");
+  text(h, "Recordings");
+  parts.push(h);
+  if (items.length === 0) {
+    parts.push(
+      setStateNote(
+        "No recordings yet — enable LBAP_RECORDING=1 at serve setup; finished sessions land here with their MP4 and the HAR collector's output.",
+      ),
+    );
+  } else {
+    const table = el("table", "data");
+    const head = el("tr");
+    for (const th of ["Session", "Recording", "Size", "HAR", "Playback", "Actions"]) {
+      const thEl = el("th");
+      text(thEl, th);
+      head.append(thEl);
+    }
+    table.append(head);
+    for (const r of items) {
+      const tr = el("tr");
+      for (const cell of [
+        r.sessionId,
+        r.recording ? `recording.${r.recording.ext}` : "—",
+        r.recording ? `${(r.recording.sizeBytes / 1024).toFixed(0)} KiB` : "—",
+        r.hasHar ? `network.har (${((r.harSizeBytes ?? 0) / 1024).toFixed(0)} KiB)` : "—",
+      ]) {
+        const td = el("td");
+        text(td, String(cell));
+        tr.append(td);
+      }
+      const playback = el("td");
+      if (r.recording) {
+        const video = document.createElement("video");
+        video.controls = true;
+        video.width = 320;
+        video.preload = "metadata";
+        video.src = api.recordingVideoUrl(r.sessionId);
+        playback.append(video);
+      } else {
+        text(playback, "—");
+      }
+      tr.append(playback);
+      const actions = el("td");
+      if (r.hasHar) {
+        actions.append(
+          rowAction("har summary", async () => {
+            const summary: HarSummary = await api.harSummary(r.sessionId);
+            return `${summary.entryCount} entries, ${Object.keys(summary.hosts).length} host(s), ${summary.totalResponseBytes} B — ${summary.redaction}`;
+          }),
+          rowAction("har download", async () => {
+            window.open(api.recordingHarUrl(r.sessionId), "_blank");
+            return "opened the verbatim HAR 1.2";
+          }),
+        );
+      }
+      if (r.recording) {
+        actions.append(
+          rowAction("video download", async () => {
+            window.open(api.recordingVideoUrl(r.sessionId), "_blank");
+            return "opened the recording bytes";
+          }),
+        );
+      }
+      tr.append(actions);
+      table.append(tr);
+    }
+    parts.push(table);
+  }
   container.replaceChildren(...parts);
 }

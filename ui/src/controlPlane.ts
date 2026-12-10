@@ -247,6 +247,22 @@ export interface WorkflowExecutionRow {
   updated_at: string;
 }
 
+export interface RecordingRow {
+  sessionId: string;
+  recording: { ext: string; sizeBytes: number } | null;
+  hasHar: boolean;
+  harSizeBytes?: number;
+}
+
+export interface HarSummary {
+  sessionId: string;
+  entryCount: number;
+  totalResponseBytes: number;
+  hosts: Record<string, number>;
+  statusCounts: Record<string, number>;
+  redaction: string;
+}
+
 export interface ScheduleRow {
   id: string;
   name: string;
@@ -522,6 +538,41 @@ export class ControlPlaneApi {
     return this.sendJson("POST", `/api/v4/schedules/${encodeURIComponent(scheduleId)}/enable`, {
       enabled,
     });
+  }
+
+  // --------------------- M10-05: recordings + workflow controls
+
+  recordings(): Promise<{ items: RecordingRow[]; totalItems: number }> {
+    return this.getJson<{ items: RecordingRow[]; totalItems: number }>("/api/v4/recordings");
+  }
+
+  harSummary(sessionId: string): Promise<HarSummary> {
+    return this.getJson<HarSummary>(
+      `/api/v4/recordings/${encodeURIComponent(sessionId)}/har-summary`,
+    );
+  }
+
+  /** Raw <video>/<download> URLs (the wire serves bytes, not JSON). */
+  recordingVideoUrl(sessionId: string): string {
+    return `/api/v4/recordings/${encodeURIComponent(sessionId)}/video`;
+  }
+
+  recordingHarUrl(sessionId: string): string {
+    return `/api/v4/recordings/${encodeURIComponent(sessionId)}/har`;
+  }
+
+  /** M9-05 create passthrough — the Workflows page's Create control. */
+  createWorkflow(definition: unknown): Promise<{ workflowId: string; name: string; version: number }> {
+    return this.sendJson("POST", "/api/v4/workflows", { definition });
+  }
+
+  /** POST /{id}/execute — the Workflows page's Execute control. */
+  executeWorkflow(workflowId: string): Promise<Record<string, unknown>> {
+    return this.sendJson(
+      "POST",
+      `/api/v4/workflows/${encodeURIComponent(workflowId)}/execute`,
+      {},
+    );
   }
 
   /** Multipart variant of sendJson — no Content-Type (browser sets the boundary). */

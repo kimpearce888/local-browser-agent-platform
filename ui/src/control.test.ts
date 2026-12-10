@@ -30,8 +30,12 @@ describe("viewFromHash — M9-01 pages route like the originals", () => {
     expect(viewFromHash("#/workflows")).toBe("workflows");
   });
 
-  it("the nav now exposes exactly 17 views", () => {
-    expect(VIEWS.length).toBe(17);
+  it("the nav now exposes exactly 18 views", () => {
+    expect(VIEWS.length).toBe(18);
+  });
+
+  it("maps the M10-05 recordings page", () => {
+    expect(viewFromHash("#/recordings")).toBe("recordings");
   });
 });
 

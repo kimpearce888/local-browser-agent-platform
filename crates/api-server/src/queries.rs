@@ -202,6 +202,7 @@ pub fn build_router(
         .merge(crate::zdr::router().with_state(state.clone()))
         .merge(crate::workflows::router().with_state(state.clone()))
         .merge(crate::schedules::router().with_state(state.clone()))
+        .merge(crate::recordings::router().with_state(state.clone()))
         .merge(crate::teams::router().with_state(state.clone()))
         // M5-01 (ADR-047): the IAM management surface rides the same
         // trunk so the auth middleware below covers it too.

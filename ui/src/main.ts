@@ -12,6 +12,7 @@ import {
   renderModels,
   renderOverview,
   renderProfiles,
+  renderRecordings,
   renderProxies,
   renderRuns,
   renderSessions,
@@ -58,6 +59,7 @@ function labelFor(view: ViewId): string {
     teams: "Teams",
     workspaces: "Workspaces",
     workflows: "Workflows & Schedules",
+    recordings: "Recordings & HAR",
   };
   return labels[view];
 }
@@ -88,12 +90,13 @@ function wireControlPlane(): void {
     teams: document.createElement("section"),
     workspaces: document.createElement("section"),
     workflows: document.createElement("section"),
+    recordings: document.createElement("section"),
   };
   const loaders: Record<ViewId, () => Promise<void>> = {
     overview: () => renderOverview(views.overview, api, viewer.target),
     wizard: () => renderWizard(views.wizard, api),
     agents: () => renderAgents(views.agents, api),
-    runs: () => renderRuns(views.runs, api, viewer.target),
+    runs: () => renderRuns(views.runs, api, viewer),
     sessions: () => renderSessions(views.sessions, api),
     browsers: () => renderBrowsers(views.browsers, api),
     profiles: () => renderProfiles(views.profiles, api),
@@ -107,6 +110,7 @@ function wireControlPlane(): void {
     teams: () => renderTeams(views.teams, api),
     workspaces: () => renderWorkspaces(views.workspaces, api),
     workflows: () => renderWorkflows(views.workflows, api),
+    recordings: () => renderRecordings(views.recordings, api),
   };
   for (const section of Object.values(views)) app.append(section);
 

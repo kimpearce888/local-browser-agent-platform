@@ -25,6 +25,7 @@ pub mod challenge;
 mod iam_auth;
 pub mod integrations_oauth;
 pub mod queries;
+pub mod recordings;
 pub mod runner;
 pub mod schedules;
 pub mod secrets;
