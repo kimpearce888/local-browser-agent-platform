@@ -198,7 +198,7 @@ async fn m7_real_worker_run_completes_and_cancels() {
     // stop leg then proves a REAL playable MP4 (ffprobe below).
     std::env::set_var("LBAP_RECORDING", "1");
     let data_root = root.path().join("data");
-    let app = api_server::control_plane_router_in(data_root.clone(), false).expect("router");
+    let app = api_server::control_plane_router_in(data_root.clone()).expect("router");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");

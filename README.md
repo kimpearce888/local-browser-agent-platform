@@ -28,12 +28,12 @@ The image bundles Chromium, FFmpeg, the `uv`-managed host worker, and the built 
 ### Native Linux build
 
 ```bash
-# prerequisites: rustup (stable), node22 + pnpm (corepack enable), uv, python3.12
+# prerequisites: rustup (stable), node22 (npm ships with node), uv, python3.12
 ./packaging/build-linux.sh          # release build + UI + .deb under target/deb/
 sudo dpkg -i target/deb/lbap_*.deb  # binaries in /usr/bin, UI in /usr/share/lbap/ui-dist
 ```
 
-`LBAP_UI_DIST` points at the staged UI (set by the package's environment file). Build it yourself with `cd ui && pnpm install && pnpm build`.
+`LBAP_UI_DIST` points at the staged UI (set by the package's environment file). Build it yourself with `cd ui && npm install && npm run build`.
 
 ## Run
 
@@ -77,7 +77,7 @@ LBAP_API_PORT=9000 lbap-api-server       # port-only override, still loopback
 ```bash
 cargo test --workspace            # Rust suites (CARGO_PROFILE_TEST_DEBUG=0 recommended)
 cd python && uv run --group dev pytest tests -q   # worker suites
-cd ui && pnpm test                # UI suites (vitest)
+cd ui && npm run test             # UI suites (vitest)
 LBAP_UI_SMOKE=1 python3 tests/e2e/ui_pages_smoke.py   # 9-leg UI smoke (real Chromium)
 python3 scripts/agent_status.py --strict               # state/ledger gate
 ```

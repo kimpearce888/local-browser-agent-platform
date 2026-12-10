@@ -20,16 +20,12 @@ Workspace crates of this repository; they carry the workspace license and are fi
 - **acceptance** 0.1.0 — NOASSERTION
 - **agent-runtime** 1.0.0 — Apache-2.0
 - **api-server** 1.0.0 — Apache-2.0
-- **artifacts-s3** 1.0.0 — Apache-2.0
 - **browser-runtime** 1.0.0 — Apache-2.0
-- **cluster** 1.0.0 — Apache-2.0
 - **core-domain** 1.0.0 — Apache-2.0
-- **iam** 1.0.0 — Apache-2.0
 - **mcp-cli** 1.0.0 — Apache-2.0
 - **policy-security** 1.0.0 — Apache-2.0
 - **secrets-vault** 1.0.0 — Apache-2.0
 - **storage** 1.0.0 — Apache-2.0
-- **storage-pg** 1.0.0 — Apache-2.0
 - **teams** 1.0.0 — Apache-2.0
 - **workflow-engine** 1.0.0 — Apache-2.0
 

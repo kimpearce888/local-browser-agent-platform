@@ -386,7 +386,7 @@ mod tests {
         };
         (
             StdArc::new(ControlPlaneState {
-                iam_required: false,
+                auth: crate::auth::AuthConfig::off(),
                 db: StdArc::new(db),
                 browser_rt: BrowserRuntimeState::from_config(&config),
                 config,

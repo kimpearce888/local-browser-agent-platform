@@ -514,7 +514,7 @@ async fn m1_milestone_acceptance_gate() {
         egress_proxy_enabled: false,
     };
     let cp_state = Arc::new(ControlPlaneState {
-        iam_required: false,
+        auth: api_server::auth::AuthConfig::off(),
         db: Arc::clone(&db),
         config: cp_config.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&cp_config),

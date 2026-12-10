@@ -17,7 +17,7 @@
 //! end-to-end browser trust — the STRUCTURAL guarantee (rows/columns
 //! exactly as NSS writes them) is what the tests re-open and verify,
 //! and the trust DECISION is proven end-to-end by a rustls client that
-//! trusts ONLY this CA (see policy-security::tls_relay tests).
+//! trusts ONLY this CA (validated by the egress proxy tests).
 
 use std::path::Path;
 

@@ -15,10 +15,10 @@ RUN cargo build --release --bin lbap-api-server --bin lbap --bin mcp-cli
 
 FROM node:22-bookworm-slim AS ui-build
 WORKDIR /ui
-COPY ui/package.json ui/pnpm-lock.yaml* ./
-RUN corepack enable && (pnpm install --frozen-lockfile || pnpm install)
+COPY ui/package.json ui/package-lock.json* ./
+RUN npm install
 COPY ui/ ./
-RUN pnpm build
+RUN npm run build
 
 FROM python:3.12-slim-bookworm AS runtime
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv

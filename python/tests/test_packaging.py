@@ -196,27 +196,24 @@ def test_compose_stack_structure():
 
     compose = yaml.safe_load((PACKAGING / "compose.yaml").read_text())
     services = compose["services"]
-    # M10-06: the standalone host-worker service is GONE — the api-server
-    # spawns per-run workers internally (M7-01 ADR-057) inside the same
-    # image, so a separate container had no IPC socket to attach to.
-    assert {"postgres", "minio", "api-server"} <= set(services)
+    # M11-01: the lean local-first stack — Postgres/MinIO are GONE with
+    # the storage-pg/artifacts-s3 crates; the api-server (bundled worker)
+    # is the only required service, on a persistent volume. SearXNG is
+    # an optional commented sidecar.
+    assert "api-server" in services
+    assert "postgres" not in services and "minio" not in services
     assert "host-worker" not in services
-    # Health-gated startup: api-server waits for BOTH backends.
-    for dep in ("postgres", "minio"):
-        assert services["api-server"]["depends_on"][dep]["condition"] == "service_healthy"
-    # Postgres image is pinned to a major version.
-    assert services["postgres"]["image"].startswith("postgres:16")
-    # Loopback-first port exposure.
-    for svc in ("postgres", "minio", "api-server"):
-        assert all(str(m).startswith("127.0.0.1:") for m in services[svc]["ports"])
+    # Persistent data volume + loopback-first port exposure.
+    assert "lbap_data" in compose["volumes"]
+    assert all(str(m).startswith("127.0.0.1:") for m in services["api-server"]["ports"])
     # Every build context + dockerfile exists. Compose resolves
     # relative paths against the COMPOSE FILE's directory, so
     # `context: ..` from packaging/ is the repo root.
     build = services["api-server"]["build"]
     assert (PACKAGING / build["context"] / build["dockerfile"]).exists()
-    # Approval posture env names are the real ones (M4-04).
+    # Local-first env names are the real ones.
     env = services["api-server"]["environment"]
-    assert "LBAP_APPROVAL_ALLOW_DOMAINS" in env and "LBAP_MAX_AUTO_PAYMENT_CENTS" in env
+    assert "LBAP_DATA_DIR" in env and "LBAP_BIND" in env
 
 
 def test_dockerfile_is_multi_stage_and_lock_pinned():

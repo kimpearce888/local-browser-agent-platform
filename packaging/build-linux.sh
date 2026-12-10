@@ -19,11 +19,11 @@ cargo build --release --bin lbap-api-server --bin lbap --bin mcp-cli
 echo "[1b/5] build the web control plane UI (ui/dist)"
 (
   cd ui
-  if command -v pnpm >/dev/null 2>&1; then
-    pnpm install --frozen-lockfile || pnpm install
-    pnpm build
+  if command -v npm >/dev/null 2>&1; then
+    npm install
+    npm run build
   else
-    echo "pnpm missing: install node22+pnpm (corepack enable) — the UI is REQUIRED since M7-08" >&2
+    echo "npm missing: install node22 — the UI is REQUIRED since M7-08" >&2
     exit 1
   fi
 )

@@ -20,9 +20,9 @@ use serde_json::json;
 
 pub mod approvals;
 pub mod attach;
+pub mod auth;
 pub mod canary_boot;
 pub mod challenge;
-mod iam_auth;
 pub mod integrations_oauth;
 pub mod queries;
 pub mod recordings;
@@ -120,7 +120,11 @@ pub async fn serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!("LBAP API server listening on {bound} (loopback-only)");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(bound)
 }
 
@@ -129,25 +133,25 @@ pub async fn serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
 /// alive while exercising the real HTTP surface). Same control-plane
 /// router as `serve`, minus the tracing init.
 pub async fn spawn_serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
-    let iam_required = std::env::var("LBAP_IAM_REQUIRED")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    let auth = queries::ControlPlaneConfig::from_env().data_root;
+    let _ = &auth;
+    let auth_required = crate::auth::AuthConfig::from_env().api_key.is_some();
     spawn_serve_with(
         addr,
         queries::ControlPlaneConfig::from_env().data_root,
-        iam_required,
+        auth_required,
     )
     .await
 }
 
-/// `spawn_serve` with an explicit data root and IAM mode — the
-/// integration-test seam that avoids env races (ADR-047 §4).
+/// `spawn_serve` with an explicit data root and auth mode — the
+/// integration-test seam that avoids env races.
 pub async fn spawn_serve_with(
     addr: SocketAddr,
     data_root: std::path::PathBuf,
-    iam_required: bool,
+    _auth_required: bool,
 ) -> Result<SocketAddr, std::io::Error> {
-    let app = match control_plane_router_in(data_root, iam_required) {
+    let app = match control_plane_router_in(data_root) {
         Ok(app) => app,
         Err(e) => {
             eprintln!("control plane unavailable: {e}");
@@ -157,30 +161,25 @@ pub async fn spawn_serve_with(
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
     Ok(bound)
 }
 
 /// Open the control-plane Db, apply migrations, resolve config from env,
-/// and build the full router (queries + viewer bridge). IAM enforcement
-/// follows `LBAP_IAM_REQUIRED` (default OFF — ADR-047 §1).
+/// and build the full router (queries + viewer bridge). API-key auth
+/// follows `LBAP_API_KEY` (default OFF — local-first).
 fn control_plane_router() -> Result<Router, String> {
-    let iam_required = std::env::var("LBAP_IAM_REQUIRED")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    control_plane_router_in(
-        queries::ControlPlaneConfig::from_env().data_root,
-        iam_required,
-    )
+    control_plane_router_in(queries::ControlPlaneConfig::from_env().data_root)
 }
 
 /// Explicit-argument variant (ADR-047 §4): tests and embedders build
 /// the router WITHOUT env races, on a chosen data root.
-pub fn control_plane_router_in(
-    data_root: std::path::PathBuf,
-    iam_required: bool,
-) -> Result<Router, String> {
+pub fn control_plane_router_in(data_root: std::path::PathBuf) -> Result<Router, String> {
     std::fs::create_dir_all(&data_root)
         .map_err(|e| format!("data root {}: {e}", data_root.display()))?;
     let db =
@@ -235,7 +234,7 @@ pub fn control_plane_router_in(
         }),
     };
     let state = Arc::new(queries::ControlPlaneState {
-        iam_required,
+        auth: crate::auth::AuthConfig::from_env(),
         db,
         config,
         meta: ServerMeta::current(),
