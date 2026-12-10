@@ -66,6 +66,12 @@ def main() -> int:
         "LBAP_BROWSERS_DIR": str(data_root / "browsers"),
         "LBAP_CHROMIUM_PATH": str(chrome),
         "LBAP_WORKER_DIR": str(REPO / "python" / "host_worker"),
+        # M10-02 semantics: name the provider EXPLICITLY — the fixture
+        # speaks the OpenAI dialect at /v1 (LM Studio discovery would
+        # probe /api/v1/models, which the fixture does not serve).
+        "LBAP_LLM_PROVIDER": "custom",
+        "LBAP_LLM_BASE_URL": f"http://127.0.0.1:{FIXTURE_PORT}/v1",
+        "LBAP_LLM_MODEL": "fixture-agent",
         "LBAP_LMSTUDIO_URL": f"http://127.0.0.1:{FIXTURE_PORT}",
         "LBAP_UI_DIST": str(REPO / "ui" / "dist"),
         "LBAP_VAULT_PASSPHRASE": "m8-walkthrough-vault",
@@ -208,8 +214,8 @@ def main() -> int:
             hars = [a for a in artifacts if a.suffix == ".har"]
             report["mp4_artifacts"] = [str(a.relative_to(data_root)) for a in mp4s][:5]
             report["har_artifacts"] = [str(a.relative_to(data_root)) for a in hars][:5]
-            page.goto(f"{BASE}/#/browsers"); page.wait_for_timeout(1000)
-            page.screenshot(path=str(shots / "08-recording-and-har-observability.png"), full_page=True)
+            page.goto(f"{BASE}/#/recordings"); page.wait_for_timeout(1200)
+            page.screenshot(path=str(shots / "08-recordings-and-har-view.png"), full_page=True)
 
             # 09 — Extensions/proxies/stealth: the browsers view + honest
             # API states captured for the report.
@@ -217,16 +223,33 @@ def main() -> int:
             page.screenshot(path=str(shots / "09-extensions-proxies-and-stealth.png"), full_page=True)
 
             # 10 — Workflows/teams/webhooks: overview + API proofs.
-            page.goto(f"{BASE}/#/overview"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "10-workflows-teams-and-webhooks.png"), full_page=True)
+            page.goto(f"{BASE}/#/workflows"); page.wait_for_timeout(1200)
+            page.screenshot(path=str(shots / "10-workflows-and-schedules.png"), full_page=True)
 
             # 11 — Security/egress/approvals/audit: diagnostics checks.
-            page.goto(f"{BASE}/#/diagnostics"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "11-security-egress-approvals-audit.png"), full_page=True)
+            page.goto(f"{BASE}/#/approvals"); page.wait_for_timeout(1200)
+            page.screenshot(path=str(shots / "11-approvals-and-secrets.png"), full_page=True)
 
             # 12 — Populated overview dashboard.
             page.goto(f"{BASE}/#/overview"); page.wait_for_timeout(1500)
             page.screenshot(path=str(shots / "12-overview-dashboard-populated.png"), full_page=True)
+
+            # ---- M10-07 hard visual asserts (fail the run, not the report).
+            import hashlib
+            pngs = sorted(shots.glob("*.png"))
+            hashes = {hashlib.sha256(pg.read_bytes()).hexdigest() for pg in pngs}
+            assert len(pngs) == 12, f"expected 12 screenshots, got {len(pngs)}"
+            assert len(hashes) == 12, f"duplicate screenshots detected: {len(hashes)} unique of {len(pngs)}"
+            report["png_sha256_distinct"] = len(hashes)
+            from PIL import Image
+            for name in ("04-run-live-viewer-active.png", "05-human-takeover-handoff.png"):
+                img = Image.open(shots / name).convert("RGB")
+                w, h = img.size
+                interior = img.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
+                colors = interior.getcolors(maxcolors=1 << 20)
+                uniq = len(colors) if colors else (1 << 20)
+                report[f"canvas_unique_colors_{name[:2]}"] = uniq
+                assert uniq > 20, f"{name}: canvas interior has only {uniq} unique RGB colors"
 
             browser.close()
 
@@ -246,6 +269,19 @@ def main() -> int:
             server.wait(timeout=10)
         except Exception:
             server.kill()
+        # M10-07: the network HAR must contain REAL fixture-site requests.
+        har_paths = [data_root / rel for rel in report.get("har_artifacts", [])]
+        har_fixture_hits = 0
+        for hp in har_paths:
+            try:
+                har = json.loads(Path(hp).read_text())
+                for entry in har.get("log", {}).get("entries", []):
+                    if f"http://127.0.0.1:{FIXTURE_PORT}/" in entry.get("request", {}).get("url", ""):
+                        har_fixture_hits += 1
+            except Exception:
+                pass
+        report["har_fixture_request_hits"] = har_fixture_hits
+        assert har_fixture_hits > 0, "network.har contains no fixture-site requests"
         report["server_logs"] = server_log_tail(server_log_file.name)
         if mp4s:
             probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "json", str(mp4s[0])], capture_output=True, text=True)

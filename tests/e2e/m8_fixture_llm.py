@@ -35,7 +35,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # noqa: N802 — keep the walkthrough stdout clean
         return
 
+    def do_POST(self):  # noqa: N802
+        # M10-07: browser-use 1.0.9 (via pydantic-ai's OpenAI provider)
+        # POSTs /v1/chat/completions — BaseHTTPRequestHandler 501s a POST
+        # when no do_POST exists. Delegate to the SAME handler the GET
+        # path used (routing on self.command, not the method name).
+        self.handle_any()
+
     def do_GET(self):  # noqa: N802
+        self.handle_any()
+
+    def handle_any(self):
         path = self.path.split("?")[0]
         if path.startswith("/v1/models"):
             body = json.dumps({"data": [{"id": "fixture-agent", "object": "model"}]}).encode()
@@ -71,6 +81,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()
             self.wfile.write(out)
+            return
+        if self.command != "GET":
+            self.send_response(404)
+            self.end_headers()
             return
         page = PAGES.get(path)
         if page is None:
