@@ -1,23 +1,20 @@
-# HANDOVER — LBAP v1.0.2 release COMPLETE (Milestone 10 fully closed)
+# HANDOVER — M11 in progress (M11-01..05 pushed; M11-06 capture pending)
 
-**Status:** M10-01..M10-08 ALL `[x]` verified and pushed. Tag `v1.0.2-verified` pushed this session.
-**Report:** `docs/qa/e2e-proof/E2E_QA_REPORT.md` (12 inline screenshot embeds, all hard gates green).
-**Next task:** none — the milestone list is exhausted. Any future work is a NEW user-directed scope (do not invent M9/M10 follow-ups unprompted).
+**Pushed this session:** 9194a07 (M11-01 prune) → ab0185a (M11-02 hooks) → 72b902c (providerId wiring) → 52a2ef2 (React Studio UI).
+**Next task:** M11-06 — the 8-screenshot Playwright walkthrough of the NEW React Studio + final release gate + tag v2.0.0-studio.
 
-## What this session did (M10-07 verification + M10-08 release gate)
+## Environment facts
+- pnpm absent → UI battery is npm (`npm run typecheck && npm run lint && npm run test && npm run build`); ui/package-lock.json committed.
+- Rust toolchain reinstalled (rustup stable 1.100.1, `export PATH="$HOME/.cargo/bin:$PATH"`); cargo target dir relocated via symlink `lbap/target → /tmp/my-project/lbap-target` (rootfs disk pressure; PolarFS has petabytes).
+- Chrome at /home/z/my-project/.cache/lbap-browsers/chromium-158.0.8127.107/chrome-linux64/chrome; worker venv via `python/host_worker/.venv → ../.venv` symlink.
+- Walkthrough recipe: kill stale lbap-api-server (port 8917 guard), `M8_CHROMIUM=<chrome> python3 tests/e2e/human_walkthrough.py` → `python3 scripts/gen_e2e_report.py`.
 
-1. Re-applied the M10-07 fix set (a prior sandbox rollback had wiped it): `--serve` launch flag, `BH_RUNTIME_DIR` short socket dir, `SessionIpcServer::bind_with_socket_dir` SUN_LEN fallback, browser-level HAR gateway (`CdpGateway::connect` + `Target.setAutoAttach` + per-page `Network.enable`, new `ScopedSender::send_session`), fixture python-REPL protocol + `/stats`, walkthrough data root outside /tmp.
-2. Repaired the sandbox: Rust toolchain reinstalled, Chrome-for-Testing 158.0.8127.107 re-downloaded, **worker venv layout fixed** (`python/.venv` symlinked to `host_worker/.venv` — uv resolves the project at `python/`), **ui/dist rebuilt** (stale bundle predating the SPA forms was the `run form input missing` root cause).
-3. Walkthrough hardened: shot-07 leg navigates back to #/runs and waits for the form; shot-07 ends on #/runs (shot 06 already shows #/sessions — same-route ending produced byte-identical PNGs); orphan check polls to steady state, force-kills laggards, reports zombies separately, and `gen_e2e_report.py` adds the honest post-exit ps check (0 live chrome).
-4. THREE consecutive full walkthrough passes (exit 0): 12 distinct PNG sha256; canvas 451/452 unique RGB colors (04/05); HAR fixture hits 4 (real http://127.0.0.1:8919/ entries in both session HARs); console errors 0; unexpected 4xx/5xx 0; run terminal status completed; ffprobe-valid MP4.
-5. Final gate battery: fmt PASS; clippy clean on project code (the one counter line is proc-macro-error2's third-party deprecation notice); Rust 96/0 (51+44+1); pytest 118/0; UI battery (npm — pnpm absent here): tsc clean, eslint clean, vitest 34/34, build OK; `agent_status.py --strict` PASS.
-6. State files updated (TODO/PROGRESS/COMPLETED/PENDING/TRACEABILITY/HANDOVER) and pushed via `scripts/git_sync.py --tag v1.0.2-verified`.
+## M11-06 recipe (exact)
+1. tests/e2e/m8_fixture_llm.py: extend the turn-1 python tool call to write `outputs/registration-check.html` + `MEMORY.md` under `$LBAP_WORKSPACE_DIR` (the server-side sync mirrors them into the session workspace → Files (2)).
+2. tests/e2e/human_walkthrough.py: rewrite for the React UI — goto `#/` (shot 01), create session via the composer input `Message the agent…` + send, shot 02 (agent session + Files (2)), expand `Worked for` accordion (shot 03), Browser tab canvas + Take control (04), Browsers view + Recording (05), Configuration Model Providers + Test & Qualify (06), Configuration Diagnostics (07), Agent Setup modal + History/Usage (08). Hard gates unchanged (0 console errors, 0 4xx/5xx, 0 live orphans w/ zombie+pid-ns handling, MP4, HAR fixture URLs, >20 canvas colors, 8 distinct SHA-256).
+3. gen_e2e_report.py: 8 embeds; README.md hero = 02-agent-session-and-files.png.
+4. Gates: fmt/clippy -D warnings/test --workspace, ruff+pytest, npm battery, agent_status --strict; push via git_sync.py --tag v2.0.0-studio.
 
-## Environment notes for any future session
-
-- Auth: recreate `/tmp/git-askpass.sh` (token at `/tmp/.lbap_token`, mode 600, never echoed/committed).
-- `pnpm` is absent in this sandbox — run the UI battery with `npm run typecheck && npm run lint && npm run test && npm run build` (same package.json scripts).
-- Rust: `export PATH="$HOME/.cargo/bin:$PATH"` (rustup stable 1.100.1 installed this session).
-- Chrome: `/home/z/my-project/.cache/lbap-browsers/chromium-158.0.8127.107/chrome-linux64/chrome` (re-downloaded from chrome-for-testing-public).
-- Worker venv: `python/host_worker/.venv` is a symlink to `python/.venv` (uv syncs the project at `python/`); recreate after a sandbox reset with `ln -sfn ../.venv python/host_worker/.venv`.
-- Walkthrough recipe: `M8_CHROMIUM=<chrome path> python3 tests/e2e/human_walkthrough.py` → `python3 scripts/gen_e2e_report.py`; kill stale `lbap-api-server` first (port 8917 guard).
+## Known-good anchors (do not regress)
+- The M10 walkthrough pipeline (fixture python-REPL protocol, --serve, BH_RUNTIME_DIR, socket-dir fallback, browser-level HAR gateway) is what makes runs actually execute; the React UI consumes the same endpoints.
+- The orphan check in human_walkthrough.py: 30×2s steady-state poll, force-kill laggards, zombies counted separately, pid-ns PID-1 documented honestly.
