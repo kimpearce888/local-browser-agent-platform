@@ -196,7 +196,11 @@ def test_compose_stack_structure():
 
     compose = yaml.safe_load((PACKAGING / "compose.yaml").read_text())
     services = compose["services"]
-    assert {"postgres", "minio", "api-server", "host-worker"} <= set(services)
+    # M10-06: the standalone host-worker service is GONE — the api-server
+    # spawns per-run workers internally (M7-01 ADR-057) inside the same
+    # image, so a separate container had no IPC socket to attach to.
+    assert {"postgres", "minio", "api-server"} <= set(services)
+    assert "host-worker" not in services
     # Health-gated startup: api-server waits for BOTH backends.
     for dep in ("postgres", "minio"):
         assert services["api-server"]["depends_on"][dep]["condition"] == "service_healthy"
@@ -208,9 +212,8 @@ def test_compose_stack_structure():
     # Every build context + dockerfile exists. Compose resolves
     # relative paths against the COMPOSE FILE's directory, so
     # `context: ..` from packaging/ is the repo root.
-    for svc in ("api-server", "host-worker"):
-        build = services[svc]["build"]
-        assert (PACKAGING / build["context"] / build["dockerfile"]).exists()
+    build = services["api-server"]["build"]
+    assert (PACKAGING / build["context"] / build["dockerfile"]).exists()
     # Approval posture env names are the real ones (M4-04).
     env = services["api-server"]["environment"]
     assert "LBAP_APPROVAL_ALLOW_DOMAINS" in env and "LBAP_MAX_AUTO_PAYMENT_CENTS" in env
@@ -223,7 +226,13 @@ def test_dockerfile_is_multi_stage_and_lock_pinned():
     assert any("--frozen" in line for line in df.splitlines()), (
         "worker deps install must be --frozen (uv.lock)"
     )
-    assert "EXPOSE 8080" in df
+    # M10-06: the shipped bind default is 8674 (compose overrides with
+    # LBAP_BIND=0.0.0.0:8080), the built UI is staged, and the REAL
+    # browser runtime (Chromium + FFmpeg for the recorder) is bundled.
+    assert "EXPOSE 8674" in df
+    assert "LBAP_UI_DIST" in df, "the built UI must be staged (M7-08)"
+    assert "chromium" in df and "ffmpeg" in df, "the browser runtime must be bundled (M10-06)"
+    assert "LBAP_WORKER_DIR" in df
     assert "Cargo.lock" in df, "dep layer must copy the lockfile for cacheable builds"
     assert "lbap-api-server" in df and "mcp-cli" in df
 

@@ -16,12 +16,29 @@ LBAP_VERSION="${LBAP_VERSION:-$(python3 -c 'import tomllib;print(tomllib.load(op
 echo "[1/5] cargo release build (api-server, lbap, mcp-cli)"
 cargo build --release --bin lbap-api-server --bin lbap --bin mcp-cli
 
-echo "[2/5] stage binaries + python worker"
+echo "[1b/5] build the web control plane UI (ui/dist)"
+(
+  cd ui
+  if command -v pnpm >/dev/null 2>&1; then
+    pnpm install --frozen-lockfile || pnpm install
+    pnpm build
+  else
+    echo "pnpm missing: install node22+pnpm (corepack enable) — the UI is REQUIRED since M7-08" >&2
+    exit 1
+  fi
+)
+
+echo "[2/5] stage binaries + python worker + built UI"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/usr/bin" "$STAGE/usr/lib/lbap/host_worker" "$STAGE/usr/share/doc/lbap"
+mkdir -p "$STAGE/usr/bin" "$STAGE/usr/lib/lbap/host_worker" "$STAGE/usr/share/doc/lbap" "$STAGE/usr/share/lbap"
 install -m 0755 "$TARGET_DIR/release/lbap-api-server" "$STAGE/usr/bin/"
 install -m 0755 "$TARGET_DIR/release/lbap" "$STAGE/usr/bin/"
 install -m 0755 "$TARGET_DIR/release/mcp-cli" "$STAGE/usr/bin/"
+# M10-06: the BUILT UI rides the package (LBAP_UI_DIST default in the
+# deb env file points here).
+cp -r ui/dist "$STAGE/usr/share/lbap/ui-dist"
+mkdir -p "$STAGE/etc/environment.d"
+printf 'LBAP_UI_DIST=/usr/share/lbap/ui-dist\n' > "$STAGE/etc/environment.d/lbap-ui.conf"
 install -m 0644 README.md "$STAGE/usr/share/doc/lbap/" 2>/dev/null || printf 'Local Browser Agent Platform\n' > "$STAGE/usr/share/doc/lbap/README"
 (
   cd python

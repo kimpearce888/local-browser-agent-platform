@@ -69,18 +69,10 @@ services:
       timeout: 3s
       retries: 12
 
-  host-worker:
-    build:
-      context: ..
-      dockerfile: Dockerfile
-    entrypoint: ["/opt/lbap/host_worker/.venv/bin/python", "-m", "host_worker"]
-    environment:
-      LBAP_API_URL: http://api-server:8080
-      LBAP_PG_URL: postgres://lbap:lbap-local-dev@postgres:5432/lbap
-      LBAP_S3_ENDPOINT: http://minio:9000
-    depends_on:
-      api-server:
-        condition: service_healthy
+  # M10-06: the standalone host-worker service is GONE — the api-server
+  # spawns per-run worker processes internally (M7-01 ADR-057) inside the
+  # SAME image (worker checkout + venv + Chromium + FFmpeg bundled), so a
+  # separate worker container had no IPC socket to attach to.
 
 volumes:
   lbap_pg_data:
