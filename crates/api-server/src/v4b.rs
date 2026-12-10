@@ -2870,18 +2870,6 @@ pub async fn integration_status(
     Ok(Json(json!({"provider": provider, "is_connected": false})))
 }
 
-pub async fn authorize_integration(
-    AxumPath(_provider): AxumPath<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    Err((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "provider OAuth authorization requires an outbound identity; not available in local-only mode",
-            "plannedMilestone": "M3",
-        })),
-    ))
-}
-
 pub async fn disconnect_integration(
     AxumPath(provider): AxumPath<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {

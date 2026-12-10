@@ -229,26 +229,14 @@ fn policy_default() -> policy_security::approvals::ApprovalPolicy {
     policy_security::approvals::ApprovalPolicy::default()
 }
 
-/// POST /api/v4/scheduler/tick {now, runId} — advance due schedules.
-async fn tick(
-    State(state): State<Arc<ControlPlaneState>>,
-    axum::Json(body): axum::Json<Value>,
-) -> ApiResult {
-    let now_raw = body["now"].as_str().unwrap_or("").trim().to_string();
-    let now: DateTime<Utc> = if now_raw.is_empty() {
-        Utc::now()
-    } else {
-        DateTime::parse_from_rfc3339(&now_raw)
-            .map(|t| t.with_timezone(&Utc))
-            .map_err(|_| bad_request_e("now must be RFC3339"))?
-    };
-    let run_raw = body["runId"].as_str().unwrap_or("").trim().to_string();
-    if run_raw.is_empty() {
-        return Err(bad_request_e(
-            "runId is required (schedule fires are run-scoped audit material)",
-        ));
-    }
-    let run_id = crate::v4::parse_id(&run_raw)?;
+/// M10-04: the tick CORE, shared by the HTTP handler (external cron
+/// callers keep the runId contract) and the background ticker task
+/// (which generates its own run-scoped audit id per pass).
+pub(crate) async fn tick_once(
+    state: &Arc<ControlPlaneState>,
+    now: DateTime<Utc>,
+    run_id: core_domain::LbapId,
+) -> Result<(Vec<Value>, Vec<Value>), (axum::http::StatusCode, axum::response::Json<Value>)> {
     let rows = ScheduleStore::list(&state.db).map_err(err)?;
     let mut fired = Vec::new();
     let mut skipped = Vec::new();
@@ -291,11 +279,35 @@ async fn tick(
             continue;
         }
         let fired_at = next.to_rfc3339();
-        let result = fire_schedule(&state, &row, run_id, &fired_at)?;
+        let result = fire_schedule(state, &row, run_id, &fired_at)?;
         let mut entry = result;
         entry["overlapPolicy"] = json!(row.overlap_policy);
         fired.push(entry);
     }
+    Ok((fired, skipped))
+}
+
+/// POST /api/v4/scheduler/tick {now, runId} — advance due schedules.
+async fn tick(
+    State(state): State<Arc<ControlPlaneState>>,
+    axum::Json(body): axum::Json<Value>,
+) -> ApiResult {
+    let now_raw = body["now"].as_str().unwrap_or("").trim().to_string();
+    let now: DateTime<Utc> = if now_raw.is_empty() {
+        Utc::now()
+    } else {
+        DateTime::parse_from_rfc3339(&now_raw)
+            .map(|t| t.with_timezone(&Utc))
+            .map_err(|_| bad_request_e("now must be RFC3339"))?
+    };
+    let run_raw = body["runId"].as_str().unwrap_or("").trim().to_string();
+    if run_raw.is_empty() {
+        return Err(bad_request_e(
+            "runId is required (schedule fires are run-scoped audit material)",
+        ));
+    }
+    let run_id = crate::v4::parse_id(&run_raw)?;
+    let (fired, skipped) = tick_once(&state, now, run_id).await?;
     ok(json!({
         "ok": true,
         "fired": fired,

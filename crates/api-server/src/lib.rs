@@ -297,6 +297,34 @@ pub fn control_plane_router_in(
             }
         });
     }
+    // M10-04: the background scheduler ticker — due cron/interval
+    // schedules fire WITHOUT an external POST /api/v4/scheduler/tick
+    // sidecar (30s pass; cron granularity is a minute, so a due fire
+    // waits at most one pass). Each pass generates its own run-scoped
+    // audit id; a failed pass is logged honestly and the loop continues.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let ticker_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let now = chrono::Utc::now();
+                let run_id = core_domain::LbapId::generate();
+                match crate::schedules::tick_once(&ticker_state, now, run_id).await {
+                    Ok((fired, skipped)) if !fired.is_empty() || !skipped.is_empty() => {
+                        eprintln!(
+                            "lbap: scheduler tick fired {} schedule(s), skipped {}",
+                            fired.len(),
+                            skipped.len()
+                        );
+                    }
+                    Ok(_) => {}
+                    Err((status, body)) => {
+                        eprintln!("lbap: scheduler tick failed ({}): {}", status, body.0);
+                    }
+                }
+            }
+        });
+    }
     // Detached viewer: honest errors until a browser attaches (M1-11
     // attach wiring runs when a session launches).
     let viewer = attach::detached_viewer_state(browser_runtime::input_dispatch::Viewport {

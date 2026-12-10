@@ -10,9 +10,13 @@ the SDK's 3.12.1 surface. Machine-readable matrix: `docs/compat/sdk-matrix-lates
 
 | Result | Count |
 |---|---|
-| PASS (SDK pydantic models validated the response) | **42** |
-| EXPECTED-FAIL (declared local gap, HTTP status as planned) | **4** |
+| PASS (SDK pydantic models validated the response) | **49** |
+| EXPECTED-FAIL (declared local gap, HTTP status as planned) | **2** |
 | FAIL (surprise incompatibility) | **0** |
+
+(Counts always mirror `docs/compat/sdk-matrix-latest.json` — the
+machine-readable matrix the harness regenerates; the M7-09 parity
+refresh re-ran the harness at 49 PASS / 2 EXPECTED-FAIL.)
 
 Every group the SDK exposes — `workspaces`, `runs`, `sessions`, `browsers`,
 `profiles`, `extensions`, `integrations` — passes end-to-end against the
