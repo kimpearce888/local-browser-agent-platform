@@ -217,6 +217,16 @@ export interface WorkspaceRow {
   updatedAt: string;
 }
 
+export interface SessionShareRow {
+  id: string;
+  shareToken: string;
+  sessionId: string;
+  isActive: boolean;
+  viewCount: number;
+  createdAt: string;
+  shareUrl: string;
+}
+
 export class QueryError extends Error {
   constructor(
     readonly path: string,
@@ -433,6 +443,27 @@ export class ControlPlaneApi {
   archiveWorkspace(workspaceId: string): Promise<unknown> {
     return this.sendJson("PATCH", `/api/v4/workspaces/${encodeURIComponent(workspaceId)}`, {
       archived: true,
+    });
+  }
+
+  // ---------------------------------- M9-03: share capability (M2-07 seam)
+
+  /** GET the share state — `null` is the honest "never shared" v4 contract. */
+  sessionShare(sessionId: string): Promise<SessionShareRow | null> {
+    return this.getJson<SessionShareRow | null>(
+      `/api/v4/sessions/${encodeURIComponent(sessionId)}/share`,
+    );
+  }
+
+  /** POST = enable (token reuse, fresh TTL) or re-grant a revoked share. */
+  enableShare(sessionId: string): Promise<SessionShareRow> {
+    return this.sendJson("POST", `/api/v4/sessions/${encodeURIComponent(sessionId)}/share`);
+  }
+
+  /** PUT = durable revoke; the wire contract wants `isActive` (bool). */
+  revokeShare(sessionId: string): Promise<SessionShareRow> {
+    return this.sendJson("PUT", `/api/v4/sessions/${encodeURIComponent(sessionId)}/share`, {
+      isActive: false,
     });
   }
 

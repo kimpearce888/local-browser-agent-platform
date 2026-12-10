@@ -186,6 +186,15 @@ def main() -> int:
             assert "Audit chain verify unavailable" in body, "audit verify gate card missing"
             findings.append("audit/IAM: fail-closed 401 rendered honestly (no token in UI)")
 
+            # 5b — Sessions (M9-03 share-capability view): honest empty
+            # state. Sessions are recorded by the runtime hub (no public
+            # HTTP creation route), so a share ROW requires a real browser
+            # run — the M8 walkthrough covers that path; here the page's
+            # empty-state honesty is the assertion.
+            visit("/sessions")
+            assert "No profile sessions recorded yet" in page.inner_text("body"), "sessions empty-state missing"
+            findings.append("sessions: honest empty state (share rowActions need a real browser run)")
+
             # 6 — Teams (M9-02): seed through the REAL POST, discover through
             # the new GET list surface, render as a row.
             visit("/teams")
@@ -244,7 +253,7 @@ def main() -> int:
     ok = (
         not other_console
         and not bad_responses
-        and len(findings) == 7
+        and len(findings) == 8
         # every generic-401 console note must pair with an expected-401
         # hit (the reload re-runs the page, so counts scale together —
         # and bad_responses being empty already proves no OTHER 4xx).

@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { summarizeDeliveries, viewFromHash, VIEWS } from "./lib/control";
+import { ControlPlaneApi } from "./controlPlane";
 
 describe("viewFromHash — M9-01 pages route like the originals", () => {
   it("maps the five new spec-page hashes", () => {
@@ -25,7 +26,7 @@ describe("viewFromHash — M9-01 pages route like the originals", () => {
     expect(viewFromHash("")).toBe("overview");
   });
 
-  it("the nav now exposes exactly 14 views", () => {
+  it("the nav now exposes exactly 16 views", () => {
     expect(VIEWS.length).toBe(16);
   });
 });
@@ -51,5 +52,61 @@ describe("summarizeDeliveries — webhook ledger classification", () => {
 
   it("an empty ledger is all zeros", () => {
     expect(summarizeDeliveries([])).toEqual({ delivered: 0, failed: 0, pending: 0, total: 0 });
+  });
+});
+
+describe("controlPlane share contract — M9-03 (M2-07 capability seam)", () => {
+  it("maps the JSON null wire answer to the honest never-shared contract, then POSTs to enable", async () => {
+    const calls: Array<{ method: string; url: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        calls.push({ method: init?.method ?? "GET", url });
+        if (calls.length === 1) return { ok: true, status: 200, json: async () => null };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: "sh1",
+            shareToken: "tok",
+            sessionId: "sess-1",
+            isActive: true,
+            viewCount: 0,
+            createdAt: "2026-12-09",
+            shareUrl: "http://127.0.0.1:8917/api/v4/share/tok",
+          }),
+        };
+      }),
+    );
+    try {
+      const api = new ControlPlaneApi("");
+      expect(await api.sessionShare("sess-1")).toBeNull();
+      const enabled = await api.enableShare("sess-1");
+      expect(enabled.shareUrl).toContain("/api/v4/share/tok");
+      expect(calls[0]).toEqual({ method: "GET", url: "/api/v4/sessions/sess-1/share" });
+      expect(calls[1]).toEqual({ method: "POST", url: "/api/v4/sessions/sess-1/share" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("revokeShare PUTs the isActive wire key (not active)", async () => {
+    const bodies: Array<{ method: string; url: string; body?: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        bodies.push({ method: init?.method ?? "GET", url, body: init?.body });
+        return { ok: true, status: 200, json: async () => ({ isActive: false }) };
+      }),
+    );
+    try {
+      const api = new ControlPlaneApi("");
+      await api.revokeShare("sess-2");
+      expect(bodies[0].method).toBe("PUT");
+      expect(bodies[0].url).toBe("/api/v4/sessions/sess-2/share");
+      expect(bodies[0].body).toBe('{"isActive":false}');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -326,7 +326,7 @@ export async function renderSessions(container: HTMLElement, api: ControlPlaneAp
   }
   const table = el("table", "data");
   const head = el("tr");
-  for (const h of ["Session", "Profile", "Snapshot version", "Used at"]) {
+  for (const h of ["Session", "Profile", "Snapshot version", "Used at", "Actions"]) {
     const th = el("th");
     text(th, h);
     head.append(th);
@@ -339,9 +339,33 @@ export async function renderSessions(container: HTMLElement, api: ControlPlaneAp
       text(td, String(cell));
       tr.append(td);
     }
+    // M9-03: the share capability (M2-07). "share" probes first — the
+    // null wire answer is the honest "never shared", so the same action
+    // enables or reports; "revoke" PUTs isActive=false and 404s
+    // honestly on a never-created share.
+    const actions = el("td");
+    actions.append(
+      rowAction("share", async () => {
+        const existing = await api.sessionShare(s.session_id);
+        if (existing && existing.isActive) {
+          return `already live → ${existing.shareUrl} (${existing.viewCount} views)`;
+        }
+        const enabled = await api.enableShare(s.session_id);
+        return `capability live → ${enabled.shareUrl}`;
+      }),
+      rowAction("revoke", async () => {
+        await api.revokeShare(s.session_id);
+        void renderSessions(container, api);
+        return "revoked — the URL is dead for new viewers";
+      }),
+    );
+    tr.append(actions);
     table.append(tr);
   }
-  container.replaceChildren(table);
+  const note = setStateNote(
+    "Share is a capability URL (M2-07): anyone holding it can view the session page; viewCount bumps only when the public share page renders.",
+  );
+  container.replaceChildren(table, note);
 }
 
 // -------------------------------------------------------------------- runs
