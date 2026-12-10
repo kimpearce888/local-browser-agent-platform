@@ -53,6 +53,50 @@ pub struct DriveRequest {
 /// deployments are untouched). Returns the provider id (the slot
 /// scheduler's concurrency key) and the worker spec JSON. Failures are
 /// HONEST and list what is missing — never a fake success.
+/// M11-02: resolve the model spec FROM A REGISTRY ROW (the Studio's
+/// provider cards) — base URL, dialect and vault bearer come from the
+/// row, never from env, so the composer's exact choice runs.
+pub async fn resolve_registry_provider(
+    row: &storage::ProviderRow,
+    secrets: Option<&crate::secrets::SecretsHandle>,
+    model: &str,
+) -> Result<(String, Value), String> {
+    let name = if model.trim().is_empty() {
+        row.model_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "local-model".to_string())
+    } else {
+        model.to_string()
+    };
+    let api_key = match &row.vault_secret {
+        Some(secret) => {
+            let handle = secrets.ok_or_else(|| {
+                format!(
+                    "provider {} needs vault secret {secret:?} but no vault is open",
+                    row.id
+                )
+            })?;
+            let vault = handle
+                .get_or_open()
+                .map_err(|(_, e)| format!("vault unavailable: {}", e.0))?;
+            let guard = vault
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let value = guard.get_value(secret).map_err(|e| e.to_string())?;
+            String::from_utf8_lossy(&value).to_string()
+        }
+        None => String::new(),
+    };
+    let spec = json!({
+        "model": name,
+        "base_url": row.base_url,
+        "api_key": api_key,
+        "dialect": row.dialect,
+    });
+    Ok((row.id.clone(), spec))
+}
+
 pub async fn resolve_provider(
     config: &crate::queries::ControlPlaneConfig,
     secrets: Option<&crate::secrets::SecretsHandle>,

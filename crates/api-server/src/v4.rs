@@ -528,22 +528,49 @@ async fn create_run(
             // failure force-fails the run with the HONEST reason — the
             // run never hangs queued behind a bad spec). The slot
             // scheduler permit (RAII) is held across the whole drive.
-            let (provider_id, spec) = match crate::runner::resolve_provider(
-                &drive_state.config,
-                Some(&drive_state.secrets),
-                &drive_model,
-            )
-            .await
-            {
-                Ok(resolved) => resolved,
-                Err(what) => {
-                    eprintln!("lbap: run {drive_run_id} provider resolution failed: {what}");
-                    let _ = crate::runner::force_fail(
-                        &drive_state.db,
-                        drive_run_id,
-                        &format!("provider resolution failed: {what}"),
-                    );
-                    return;
+            // M11-02: the composer's EXACT providerId wins — the registry
+            // row (base URL, dialect, vault bearer) is the source of
+            // truth; env discovery is only the fallback.
+            let registry_row = body
+                .get("providerId")
+                .and_then(Value::as_str)
+                .and_then(|pid| {
+                    storage::ProviderRegistry::get(&drive_state.db, pid)
+                        .ok()
+                        .flatten()
+                });
+            let (provider_id, spec) = if let Some(row) = registry_row {
+                let resolved = crate::runner::resolve_registry_provider(
+                    &row,
+                    Some(&drive_state.secrets),
+                    &drive_model,
+                )
+                .await;
+                match resolved {
+                    Ok(pair) => pair,
+                    Err(reason) => {
+                        crate::runner::force_fail(&drive_state.db, drive_run_id, &reason).ok();
+                        return;
+                    }
+                }
+            } else {
+                match crate::runner::resolve_provider(
+                    &drive_state.config,
+                    Some(&drive_state.secrets),
+                    &drive_model,
+                )
+                .await
+                {
+                    Ok(resolved) => resolved,
+                    Err(what) => {
+                        eprintln!("lbap: run {drive_run_id} provider resolution failed: {what}");
+                        let _ = crate::runner::force_fail(
+                            &drive_state.db,
+                            drive_run_id,
+                            &format!("provider resolution failed: {what}"),
+                        );
+                        return;
+                    }
                 }
             };
             let scheduler = drive_state.slot_scheduler.get().cloned();
