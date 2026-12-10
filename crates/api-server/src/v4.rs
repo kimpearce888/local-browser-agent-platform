@@ -477,6 +477,11 @@ async fn create_run(
             .and_then(Value::as_str)
             .map(String::from);
         let drive_output_schema = body.get("outputSchema").cloned();
+        // M10-03: honor a requested profileId (throwaway only when absent).
+        let drive_profile_id = body
+            .get("profileId")
+            .and_then(Value::as_str)
+            .and_then(|raw| crate::v4::parse_id(raw).ok());
         tokio::spawn(async move {
             // M10-02: resolve the provider BEFORE driving (a resolution
             // failure force-fails the run with the HONEST reason — the
@@ -518,6 +523,7 @@ async fn create_run(
                 model_spec_json: spec.to_string(),
                 provider_id,
                 output_schema: drive_output_schema,
+                profile_id: drive_profile_id,
             };
             if let Err(what) = drive_worker.drive_run(drive_state, drive, Vec::new()).await {
                 eprintln!("lbap: run drive failed: {what}");

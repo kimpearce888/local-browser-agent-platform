@@ -616,6 +616,11 @@ pub async fn reap_expired_browsers(state: &Arc<ControlPlaneState>) -> usize {
         let Some(s) = SessionStore::get(&state.db, id).ok().flatten() else {
             continue;
         };
+        // M10-03: a run in `awaiting_human` PAUSES the session's timeout
+        // — the reaper never kills a live tree while a human is deciding.
+        if session_paused_for_handoff(&state.db, &s) {
+            continue;
+        }
         let expired = chrono::DateTime::parse_from_rfc3339(&s.created_at)
             .map(|t| {
                 (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds()
@@ -3171,5 +3176,70 @@ mod har_ownership_tests {
         assert!(!rt.har_enabled(), "unset LBAP_HAR_CAPTURE = zero capture");
         let _ = rt.har_enabled.set(true);
         assert!(rt.har_enabled());
+    }
+}
+
+/// M10-03: a session whose LATEST run is `awaiting_human` has its
+/// timeout PAUSED — the reaper must not kill the live tree while a
+/// human decides (the `request_human_handoff` tool parks the run in
+/// that state until the turn resumes it).
+fn session_paused_for_handoff(db: &storage::Db, session: &storage::SessionRow) -> bool {
+    if let Some(latest) = session.latest_run_id {
+        if let Ok(Some(run)) = storage::RunStore::get(db, latest) {
+            return run.run_status == core_domain::RunState::AwaitingHuman;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn awaiting_human_run_pauses_the_reaper() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db =
+            std::sync::Arc::new(storage::Db::open(&dir.path().join("reap-test.db")).expect("db"));
+        storage::migrations::apply(&db).expect("migrations");
+        let session = storage::SessionStore::create_with_context(
+            &db,
+            crate::v4::project_id(),
+            Some("handoff test"),
+            None,
+            None,
+        )
+        .expect("session");
+        let created =
+            storage::RunStore::create(&db, crate::v4::project_id(), session.id, None).expect("run");
+        let run_id = created.record.id;
+        storage::SessionStore::set_latest_run(&db, session.id, run_id).expect("latest");
+        // Walk the state machine legally to awaiting_human.
+        for next in [
+            core_domain::RunState::Validating,
+            core_domain::RunState::Queued,
+            core_domain::RunState::Provisioning,
+            core_domain::RunState::Running,
+            core_domain::RunState::AwaitingHuman,
+        ] {
+            storage::RunStore::transition(&db, run_id, next).expect("transition");
+        }
+        let row = storage::SessionStore::get(&db, session.id)
+            .expect("get")
+            .expect("row");
+        assert!(
+            session_paused_for_handoff(&db, &row),
+            "an awaiting_human run MUST pause the reaper"
+        );
+        // The control: a terminal run does NOT pause it.
+        storage::RunStore::transition(&db, run_id, core_domain::RunState::Running).expect("resume");
+        storage::RunStore::transition(&db, run_id, core_domain::RunState::Completed).expect("done");
+        let row = storage::SessionStore::get(&db, session.id)
+            .expect("get")
+            .expect("row");
+        assert!(
+            !session_paused_for_handoff(&db, &row),
+            "a completed run must NOT pause the reaper"
+        );
     }
 }

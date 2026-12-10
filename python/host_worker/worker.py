@@ -162,6 +162,12 @@ def serve_once() -> int:
         # M2-09 (ADR-030): skills the supervisor selected for this run.
         skills_dir=os.environ.get("LBAP_SKILLS_DIR") or None,
         skills=[s.strip() for s in os.environ.get("LBAP_SKILLS", "").split(",") if s.strip()],
+        # M10-03: the requested structured output (simple JSON Schema).
+        output_schema=(
+            json.loads(os.environ["LBAP_RUN_OUTPUT_SCHEMA"])
+            if os.environ.get("LBAP_RUN_OUTPUT_SCHEMA")
+            else None
+        ),
     )
 
     async def _run() -> int:

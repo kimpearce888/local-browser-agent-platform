@@ -230,7 +230,10 @@ def test_runner_wires_skills_into_agent_construction(skill_dir):
 
     asyncio.run(go())
     assert registered_now[0] == "lbap_local_search"  # runner-owned, always first
-    assert registered_now[1:] == ["async_probe", "stock_probe"]
+    # M10-03: the runner-owned human-handoff tool registers before the
+    # skills (the registry order: local_search, handoff, skills…).
+    assert registered_now[1] == "_request_human_handoff"
+    assert registered_now[2:] == ["async_probe", "stock_probe"]
     extend = FakeAgent.agent_kwargs["extend_system_message"]
     assert extend is not None and "stock_probe(url)" in extend
 

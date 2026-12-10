@@ -40,6 +40,9 @@ pub struct DriveRequest {
     /// M10-03: the requested structured-output schema, forwarded to
     /// browser-use (None = free-text result).
     pub output_schema: Option<Value>,
+    /// M10-03: the requested browser profile — honored instead of a
+    /// throwaway id when the create carried one (None = generate).
+    pub profile_id: Option<LbapId>,
 }
 
 /// M10-02: dynamic provider resolution (PSD §3.2 local-first, PSD §3.2
@@ -391,7 +394,9 @@ impl HostWorkerRuntime {
             (req.model_spec_json.clone(), req.provider_id.clone())
         };
         // 1. Browser: the session's live tree, or a managed headless one.
-        let cdp_http = self.ensure_session_browser(&state, req.session_id).await?;
+        let cdp_http = self
+            .ensure_session_browser(&state, req.session_id, req.profile_id)
+            .await?;
         // 2. Session IPC: socket + one-time token under the run dir.
         let session_dir = state.config.data_root.join("worker-runs").join(&run_id_s);
         let server = SessionIpcServer::bind(&session_dir).map_err(|e| e.to_string())?;
@@ -404,11 +409,26 @@ impl HostWorkerRuntime {
             .try_clone()
             .map_err(|e| format!("worker log clone: {e}"))?;
         let mut handler = PinnedRunHandler::new(Arc::clone(&self.db), run_id_s.clone());
-        // 3. Follow-up queue: pushed tasks, then channel close -> bye.
+        // 3. Follow-up queue: caller-supplied follow-ups FIRST, then the
+        //    session's pending QueueStore messages are DRAINED into the
+        //    same channel (M10-03: follow-ups sent while no worker was
+        //    live finally reach the agent's add_new_task continuation),
+        //    then channel close -> bye.
         let (task_tx, task_rx) = tokio::sync::mpsc::channel::<(String, Option<String>)>(8);
         for fu in followups {
             task_tx
                 .send(fu)
+                .await
+                .map_err(|_| "follow-up queue closed".to_string())?;
+        }
+        loop {
+            let claimed = storage::QueueStore::claim_next(&self.db, req.session_id, None)
+                .map_err(|e| e.to_string())?;
+            let Some(message) = claimed else { break };
+            let text = message.text.clone();
+            storage::QueueStore::consume(&self.db, message.id).map_err(|e| e.to_string())?;
+            task_tx
+                .send((text, None))
                 .await
                 .map_err(|_| "follow-up queue closed".to_string())?;
         }
@@ -463,6 +483,12 @@ impl HostWorkerRuntime {
         session_env.insert("ANONYMIZED_TELEMETRY".to_string(), "false".to_string());
         session_env.insert("BROWSER_USE_NO_UPDATE_CHECK".to_string(), "1".to_string());
         session_env.insert("NO_COLOR".to_string(), "1".to_string());
+        if let Some(schema) = &req.output_schema {
+            // M10-03: the requested structured output rides to the worker
+            // (browser-use output_model_schema; the final result comes
+            // back as its serialized JSON → run.structured_output).
+            session_env.insert("LBAP_RUN_OUTPUT_SCHEMA".to_string(), schema.to_string());
+        }
         if !req.skills.is_empty() {
             let skills_dir = session_dir.join("skills");
             std::fs::create_dir_all(&skills_dir).map_err(|e| format!("skills dir: {e}"))?;
@@ -586,6 +612,7 @@ impl HostWorkerRuntime {
         &self,
         state: &Arc<ControlPlaneState>,
         session_id: LbapId,
+        requested_profile: Option<LbapId>,
     ) -> Result<String, String> {
         if let Some(port) = state
             .browser_rt
@@ -597,13 +624,15 @@ impl HostWorkerRuntime {
         {
             return Ok(format!("http://127.0.0.1:{port}"));
         }
-        self.launch_managed_browser(state, session_id).await
+        self.launch_managed_browser(state, session_id, requested_profile)
+            .await
     }
 
     async fn launch_managed_browser(
         &self,
         state: &Arc<ControlPlaneState>,
         session_id: LbapId,
+        requested_profile: Option<LbapId>,
     ) -> Result<String, String> {
         let Some(executable) = state.browser_rt.executable.clone() else {
             return Err(
@@ -611,7 +640,9 @@ impl HostWorkerRuntime {
             );
         };
         let supervisor = Arc::clone(&state.browser_rt.supervisor);
-        let profile_id = LbapId::generate();
+        // M10-03: honor the requested profileId — a throwaway id is
+        // generated ONLY when the create did not bind one.
+        let profile_id = requested_profile.unwrap_or_else(LbapId::generate);
         let lease = Arc::new(Mutex::new(ProfileLease::new(profile_id)));
         lease
             .lock()
@@ -837,6 +868,7 @@ impl RealStepRunner {
                     model_spec_json: String::new(),
                     provider_id: "test".to_string(),
                     output_schema: None,
+                    profile_id: None,
                 };
                 runtime
                     .drive_run(Arc::clone(&state), req, Vec::new())
@@ -937,6 +969,7 @@ impl RealTaskRunner {
                     model_spec_json: String::new(),
                     provider_id: "test".to_string(),
                     output_schema: None,
+                    profile_id: None,
                 };
                 runtime
                     .drive_run(Arc::clone(&state), req, Vec::new())

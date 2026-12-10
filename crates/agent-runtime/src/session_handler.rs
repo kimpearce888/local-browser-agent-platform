@@ -126,6 +126,56 @@ impl SessionHandler for StorageSessionHandler {
 
     fn run_event(&mut self, run_id: &str, event: &Value) -> Result<u64, String> {
         let run_id = Self::parse_run(run_id)?;
+        // M10-03: the in-run human-handoff tool. `requested` moves the
+        // run into `awaiting_human` (the browser reaper pauses on that
+        // state — the session's timeout is PAUSED while a human is
+        // deciding); `resumed` returns it to `running` before the turn's
+        // terminal verdict. Idempotent: a stale resume is a no-op, and a
+        // request on a non-running run keeps the event but skips the
+        // transition (the terminal state absorbs it).
+        match event.get("type").and_then(Value::as_str) {
+            Some("human_handoff_requested") => {
+                let row = RunStore::get(&self.db, run_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("run {run_id} not found"))?;
+                if row.run_status == RunState::Running
+                    && row.run_status.can_transition_to(RunState::AwaitingHuman)
+                {
+                    RunStore::transition(&self.db, run_id, RunState::AwaitingHuman)
+                        .map_err(|e| e.to_string())?;
+                    let envelope = EventStore::append_for_run(
+                        &self.db,
+                        run_id,
+                        EventKind::RunStateChanged,
+                        json!({
+                            "to": "awaiting_human",
+                            "reason": event.get("reason").cloned().unwrap_or(Value::Null),
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return u64::try_from(envelope.sequence).map_err(|e| e.to_string());
+                }
+            }
+            Some("human_handoff_resumed") => {
+                if let Ok(Some(row)) = RunStore::get(&self.db, run_id) {
+                    if row.run_status == RunState::AwaitingHuman {
+                        RunStore::transition(&self.db, run_id, RunState::Running)
+                            .map_err(|e| e.to_string())?;
+                        let envelope = EventStore::append_for_run(
+                            &self.db,
+                            run_id,
+                            EventKind::RunStateChanged,
+                            json!({ "to": "running", "reason": "handoff resumed" }),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        return u64::try_from(envelope.sequence).map_err(|e| e.to_string());
+                    }
+                }
+                // Not awaiting: a stale resume (cancel/finish raced the
+                // timeout) — the event still lands in the ledger.
+            }
+            _ => {}
+        }
         let envelope =
             EventStore::append_for_run(&self.db, run_id, EventKind::RunOutputItem, event.clone())
                 .map_err(|e| e.to_string())?;

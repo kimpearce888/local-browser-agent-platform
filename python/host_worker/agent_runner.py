@@ -40,6 +40,12 @@ EVENT_TURN_FINISHED = "turn_finished"
 # mirroring the browser-use turn events' envelope).
 EVENT_JUDGE_VERDICT = "judge_verdict"
 
+# M10-03: the in-run human handoff. `requested` moves the run into the
+# state machine's `awaiting_human` (the browser reaper PAUSES on that
+# state); `resumed` returns it to `running` before the terminal verdict.
+EVENT_HUMAN_HANDOFF_REQUESTED = "human_handoff_requested"
+EVENT_HUMAN_HANDOFF_RESUMED = "human_handoff_resumed"
+
 
 class RunnerEnvironmentError(RuntimeError):
     """The worker environment is not hostile enough to import browser_use."""
@@ -97,6 +103,10 @@ class RunnerConfig:
     # Both must be set together; a name without a root is a config error.
     skills_dir: str | None = None
     skills: list[str] = field(default_factory=list)
+    # M10-03: the requested structured output (a simple JSON Schema
+    # object subset) — becomes the Agent's output_model_schema; the
+    # schema-validated JSON lands in the run's final_result.
+    output_schema: dict[str, Any] | None = None
 
 
 class LlmFactory(Protocol):
@@ -104,6 +114,43 @@ class LlmFactory(Protocol):
 
 
 Emit = Callable[[dict[str, Any]], Awaitable[int]]
+
+_SCHEMA_TYPE_MAP: dict[str, type] = {
+    "string": str,
+    "number": float,
+    "integer": int,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+
+def output_model_from_schema(schema: dict[str, Any]) -> type[Any]:
+    """M10-03: a simple JSON-Schema object subset → a dynamic pydantic
+    model for browser-use's `output_model_schema`.
+
+    Supported: top-level object with `properties` of scalar/array/object
+    types and a `required` list. Anything beyond is a REFUSAL naming the
+    unsupported shape — never a silently weakened schema.
+    """
+    import pydantic
+
+    if schema.get("type") != "object":
+        raise ValueError(f'outputSchema must be {{"type":"object"}}, got {schema.get("type")!r}')
+    fields: dict[str, Any] = {}
+    required = set(schema.get("required", []))
+    for name, spec in schema.get("properties", {}).items():
+        kind = spec.get("type", "string")
+        py_type = _SCHEMA_TYPE_MAP.get(kind)
+        if py_type is None:
+            raise ValueError(f"outputSchema property {name!r}: unsupported type {kind!r}")
+        fields[name] = (
+            py_type,
+            ... if name in required else None,
+        )
+    if not fields:
+        raise ValueError("outputSchema must declare at least one property")
+    return pydantic.create_model("RunOutput", **fields)
 
 
 class AgentRunner:
@@ -130,6 +177,13 @@ class AgentRunner:
         self._llm: Any | None = None
         self._turn_lock = asyncio.Lock()
         self._turn_in_flight = False
+        # M10-03: the handoff bridge — the emit hook + its loop for the
+        # current turn (the tool is sync; the emit is fire-and-forget
+        # scheduled on the turn's loop, so ordering is preserved), and
+        # whether THIS turn requested a handoff (resume at turn end).
+        self._emit: Emit | None = None
+        self._emit_loop: asyncio.AbstractEventLoop | None = None
+        self._handoff_in_turn = False
 
     # ---- session singletons --------------------------------------------------
 
@@ -156,8 +210,46 @@ class AgentRunner:
         bu = self._module()
         tools = bu.Tools()
         local_search_action(tools)
+        # M10-03: the in-run human handoff tool. The emit is scheduled on
+        # the turn's loop WITHOUT blocking the agent loop (same-loop FIFO
+        # keeps requested-before-resumed ordering); the body lives on the
+        # runner so tests can call it directly.
+        runner = self
+
+        @tools.action(
+            "Request a human handoff: pauses the session's timeout while a "
+            "human decides. Use when the task needs a human decision, "
+            "credential, or confirmation you cannot proceed without."
+        )
+        def _request_human_handoff(reason: str = "") -> str:
+            return runner._request_human_handoff_direct(reason)
+
         self._tools = tools
         return self._tools
+
+    def _request_human_handoff_direct(self, reason: str = "") -> str:
+        """The handoff tool body: schedule the requested event on the
+        turn's loop (fire-and-forget; same-loop FIFO preserves ordering)
+        and return the agent-facing acknowledgement."""
+        emit = self._emit
+        loop = self._emit_loop
+        if emit is None or loop is None:
+            return "handoff unavailable: no active turn"
+        self._handoff_in_turn = True
+        asyncio.run_coroutine_threadsafe(
+            emit(
+                {
+                    "type": EVENT_HUMAN_HANDOFF_REQUESTED,
+                    "reason": reason,
+                }
+            ),
+            loop,
+        )
+        return (
+            "Human handoff requested: the run is awaiting_human and the "
+            "session timeout is paused. Continue working; the human "
+            "follow-up arrives on the next turn."
+        )
 
     def ensure_agent(self, first_task: str) -> Any:
         """Create the session's single Agent (one-Agent invariant)."""
@@ -186,6 +278,13 @@ class AgentRunner:
                 registered.extend(register_skill_tools(tools, module, skill_name))
             if bundle.system_text:
                 extend_system_message = bundle.system_text
+        # M10-03: the requested structured output becomes the Agent's
+        # output_model_schema (a schema-validated final result).
+        output_model = (
+            output_model_from_schema(self._config.output_schema)
+            if self._config.output_schema
+            else None
+        )
         self._agent = bu.Agent(
             first_task,
             llm=self._llm,
@@ -196,6 +295,7 @@ class AgentRunner:
             judge=not self._config.independent_judge,
             use_vision=self._config.use_vision,
             extend_system_message=extend_system_message,
+            output_model_schema=output_model,
         )
         return self._agent
 
@@ -221,6 +321,11 @@ class AgentRunner:
                 # The lock already serializes; this guard documents intent.
                 raise RuntimeError("a turn is already in flight")
             self._turn_in_flight = True
+            # M10-03: bind the emit bridge for this turn (the handoff tool
+            # is sync and schedules its emit on this loop).
+            self._emit = emit
+            self._emit_loop = asyncio.get_running_loop()
+            self._handoff_in_turn = False
             try:
                 await emit(
                     {"type": EVENT_TURN_STARTED, "run_id": run_id, "prompt_chars": len(prompt)}
@@ -257,6 +362,17 @@ class AgentRunner:
                                 "judgement": outcome.judgement,
                             }
                         )
+                # M10-03: this turn's handoff pauses are over — back to
+                # `running` BEFORE the terminal verdict (the state machine
+                # requires running→terminal; a stale resume is a no-op).
+                if self._handoff_in_turn:
+                    await emit(
+                        {
+                            "type": EVENT_HUMAN_HANDOFF_RESUMED,
+                            "run_id": run_id,
+                        }
+                    )
+                    self._handoff_in_turn = False
                 await emit(
                     {
                         "type": EVENT_TURN_FINISHED,

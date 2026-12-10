@@ -522,3 +522,60 @@ async def _independent_judge_failure_is_uncertain(monkeypatch):
     verdict = json.loads(outcome.judgement)
     assert verdict["is_successful"] is None, "broken judge = UNCERTAIN"
     assert any("invalid LBAP_JUDGE_SPEC_JSON" in r for r in verdict["reasons"])
+
+# --------------------------------------------------- M10-03 handoff/schema
+
+def test_output_model_from_schema_builds_a_strict_model():
+    from host_worker.agent_runner import output_model_from_schema
+    model = output_model_from_schema({
+        "type": "object",
+        "properties": {
+            "answer": {"type": "string"},
+            "score": {"type": "number"},
+        },
+        "required": ["answer"],
+    })
+    inst = model.model_validate({"answer": "hi"})
+    assert inst.answer == "hi"
+    assert inst.score is None  # optional field
+    import pydantic
+    with pytest.raises(pydantic.ValidationError):
+        model.model_validate({"score": 1.0})  # required answer missing
+
+
+def test_output_model_from_schema_refuses_non_objects():
+    from host_worker.agent_runner import output_model_from_schema
+    with pytest.raises(ValueError):
+        output_model_from_schema({"type": "array", "items": {}})
+
+
+def test_request_human_handoff_emits_via_the_turn_loop():
+    import asyncio
+
+    from host_worker.agent_runner import (
+        EVENT_HUMAN_HANDOFF_REQUESTED,
+        AgentRunner,
+        RunnerConfig,
+    )
+
+    emitted: list[dict] = []
+
+    async def emit(event: dict) -> int:
+        emitted.append(event)
+        return len(emitted)
+
+    runner = AgentRunner(
+        RunnerConfig(cdp_url="http://127.0.0.1:9"),
+        llm_factory=lambda: (_ for _ in ()).throw(RuntimeError("no llm in this test")),
+    )
+
+    async def go():
+        runner._emit = emit
+        runner._emit_loop = asyncio.get_running_loop()
+        result = runner._request_human_handoff_direct("need a credential")
+        assert "awaiting_human" in result
+        await asyncio.sleep(0.05)  # let the scheduled emit run
+
+    asyncio.run(go())
+    assert any(e.get("type") == EVENT_HUMAN_HANDOFF_REQUESTED for e in emitted)
+
