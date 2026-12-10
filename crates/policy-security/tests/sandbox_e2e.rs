@@ -28,6 +28,8 @@ fn spec_for(workspace: &Path) -> ReplSpec {
             "'cwd': os.getcwd()}))"
         )
         .to_string()],
+        session_env: Default::default(),
+        runtime_root: None,
     }
 }
 
@@ -177,6 +179,8 @@ fn egress_proxy_env_injected_and_non_loopback_refused() {
         ipc_token_file: None,
         egress_proxy: Some("http://127.0.0.1:9100".to_string()),
         extra_args: vec![],
+        session_env: Default::default(),
+        runtime_root: None,
     };
     let plan = build_repl_plan(&spec_ok, &ForbiddenSet::default()).expect("loopback proxy ok");
     assert_eq!(
@@ -202,6 +206,8 @@ fn egress_proxy_env_injected_and_non_loopback_refused() {
         ipc_token_file: None,
         egress_proxy: Some("http://10.1.2.3:8080".to_string()),
         extra_args: vec![],
+        session_env: Default::default(),
+        runtime_root: None,
     };
     let err = build_repl_plan(&spec_bad, &ForbiddenSet::default()).expect_err("non-loopback proxy");
     assert!(
@@ -221,6 +227,8 @@ fn forbidden_audit_blocks_profile_dir_reference() {
         ipc_token_file: None,
         egress_proxy: None,
         extra_args: vec!["print(open('/tmp/lbap-profile-X/Cookies').read())".to_string()],
+        session_env: Default::default(),
+        runtime_root: None,
     };
     let forbidden = ForbiddenSet::from_env(Some(PathBuf::from("/tmp/lbap-profile-X")));
     let err = build_repl_plan(&spec, &forbidden).expect_err("forbidden path in argv");

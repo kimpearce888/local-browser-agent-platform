@@ -343,7 +343,29 @@ pub struct ReplSpec {
     pub egress_proxy: Option<String>,
     /// Extra worker args (task json path etc.). Paths must be in-workspace.
     pub extra_args: Vec<String>,
+    /// M10-01: session-specific env (IPC socket, CDP URL, model spec…).
+    /// AUDITED like every other env value (no forbidden-path references),
+    /// and it may NOT override any scrubbed/derived key — the sandbox
+    /// invariant is the plan's, not the caller's.
+    pub session_env: BTreeMap<String, String>,
+    /// M10-01: the read-only runtime root (python checkout/venv). Bound
+    /// read-only into the bwrap tier so the interpreter and its venv stay
+    /// visible inside the namespace; audited against the forbidden set.
+    pub runtime_root: Option<PathBuf>,
 }
+
+/// Keys the plan OWNS — a `session_env` entry with any of these names is
+/// a plan error (fail closed), never a silent override.
+const PLAN_OWNED_ENV_KEYS: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "LBAP_EGRESS_PROXY_URL",
+    "PYTHONNOUSERSITE",
+    "PYTHONDONTWRITEBYTECODE",
+];
 
 /// Environment variables the worker may KEEP (allowlist, PSD §3.4).
 const REPL_ENV_ALLOWLIST: &[&str] = &[
@@ -449,7 +471,36 @@ pub fn build_repl_plan(
     if let Some(proxy) = &spec.egress_proxy {
         env.insert("HTTP_PROXY".into(), proxy.clone());
         env.insert("HTTPS_PROXY".into(), proxy.clone());
+        env.insert("ALL_PROXY".into(), proxy.clone());
         env.insert("LBAP_EGRESS_PROXY_URL".into(), proxy.clone());
+    }
+    // M10-01: audited session env. A plan-owned key is a REFUSAL, not an
+    // override; every value is audited against the forbidden set just
+    // like the derived keys below.
+    for key in spec.session_env.keys() {
+        if PLAN_OWNED_ENV_KEYS.contains(&key.as_str()) {
+            errors.push(format!(
+                "session_env may not override plan-owned key '{key}'"
+            ));
+        }
+        if REPL_ENV_DENYLIST.contains(&key.as_str()) && key != "HOME" {
+            errors.push(format!("session_env may not set denylisted key '{key}'"));
+        }
+    }
+    env.extend(spec.session_env.clone());
+    // The runtime root is read-only runtime, never worker-accessible
+    // state: audit it against the forbidden set too.
+    if let Some(root) = &spec.runtime_root {
+        if forbidden.iter().any(|p| {
+            root.display()
+                .to_string()
+                .contains(&p.display().to_string())
+        }) {
+            errors.push(format!(
+                "runtime_root references a forbidden path: {}",
+                root.display()
+            ));
+        }
     }
 
     // Audit BEFORE constructing argv: no forbidden path may leak through
@@ -513,6 +564,11 @@ fn plan_argv(
         let mut argv = vec![
             "bwrap".into(),
             "--unshare-all".into(),
+            // M10-01: the worker plane is network-bound BY DESIGN (CDP to
+            // the session browser + the egress policy gateway). The file
+            // namespace stays isolated; egress policy lives in the
+            // gateway, not in netns isolation.
+            "--share-net".into(),
             "--die-with-parent".into(),
             "--ro-bind".into(),
             "/usr".into(),
@@ -533,6 +589,15 @@ fn plan_argv(
             workspace.display().to_string(),
             workspace.display().to_string(),
         ];
+        // M10-01: the interpreter + venv live under the runtime root —
+        // read-only inside the namespace so the gold tier can actually
+        // exec them (the workspace stays the ONLY writable bind).
+        if let Some(root) = &spec.runtime_root {
+            let root_s = root.display().to_string();
+            argv.push("--ro-bind".into());
+            argv.push(root_s.clone());
+            argv.push(root_s);
+        }
         argv.push("--".into());
         argv.push(python.clone());
         argv.push("-I".into());
@@ -735,6 +800,9 @@ mod tests {
             ipc_token_file: None,
             egress_proxy: None,
             extra_args: vec![],
+
+            session_env: Default::default(),
+            runtime_root: None,
         };
         // A plan referencing the (synthetic) profile dir must be refused.
         let forbidden = ForbiddenSet::from_env(Some(PathBuf::from("/opt/lbap/host_worker")));
@@ -759,6 +827,9 @@ mod tests {
             ipc_token_file: None,
             egress_proxy: None,
             extra_args: vec![],
+
+            session_env: Default::default(),
+            runtime_root: None,
         };
         let plan = build_repl_plan(&spec, &ForbiddenSet::default()).expect("plan");
         let home = plan.env.get("HOME").expect("HOME pinned");
@@ -790,6 +861,9 @@ mod tests {
             ipc_token_file: None,
             egress_proxy: None,
             extra_args: vec![],
+
+            session_env: Default::default(),
+            runtime_root: None,
         };
         let plan = build_repl_plan(&spec, &ForbiddenSet::default()).expect("plan");
         let helpers = Helpers::probe();
