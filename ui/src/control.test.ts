@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { summarizeDeliveries, viewFromHash, VIEWS } from "./lib/control";
+import { formatJudgement, summarizeDeliveries, viewFromHash, VIEWS } from "./lib/control";
 import { ControlPlaneApi } from "./controlPlane";
 
 describe("viewFromHash — M9-01 pages route like the originals", () => {
@@ -108,5 +108,33 @@ describe("controlPlane share contract — M9-03 (M2-07 capability seam)", () => 
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("formatJudgement — M9-04 judge verdict, shape-agnostic", () => {
+  it("renders the dash of honesty when the judge never ran", () => {
+    expect(formatJudgement(null)).toBe("—");
+    expect(formatJudgement(undefined)).toBe("—");
+  });
+
+  it("maps the python judge shape (is_successful + reasons)", () => {
+    expect(formatJudgement({ is_successful: true })).toBe("success");
+    expect(formatJudgement({ is_successful: false, reasons: ["a", "b"] })).toBe("fail (2 reasons)");
+    expect(formatJudgement({ is_successful: true, reasons: ["one"] })).toBe("success (1 reason)");
+    expect(formatJudgement({ is_successful: null, reasons: ["broken judge"] })).toBe(
+      "uncertain (1 reason)",
+    );
+    expect(formatJudgement({ is_successful: false })).toBe("fail");
+  });
+
+  it("passes through other producers' verdict strings verbatim", () => {
+    expect(formatJudgement({ verdict: "pass", model: "qwen3-local" })).toBe("pass");
+  });
+
+  it("never invents: unknown shapes render truncated verbatim", () => {
+    expect(formatJudgement("plain text")).toBe("plain text");
+    expect(formatJudgement("x".repeat(80))).toBe(`${"x".repeat(45)}…`);
+    expect(formatJudgement({ answer: 42 })).toBe('{"answer":42}');
+    expect(formatJudgement(7)).toBe("7");
   });
 });

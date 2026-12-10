@@ -53,7 +53,8 @@ export interface RunRow {
   run_status: string;
   is_done: boolean;
   is_successful: boolean | null;
-  judgement?: string;
+  /** The judge's verdict VERBATIM (PSD §4) — shape varies by producer. */
+  judgement?: unknown;
   final_result?: string;
   created_at: string;
   updated_at: string;

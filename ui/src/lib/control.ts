@@ -153,3 +153,33 @@ export function aggregateOverview(input: {
     headline: parts.join(" · "),
   };
 }
+
+// ------------------------------------------------------- M9-04: judgement
+
+/**
+ * The `judgement` column holds the judge's verdict VERBATIM (PSD §4) — the
+ * python judge writes {is_successful, is_done, reasons, …}; other producers
+ * may write their own shape. Render shape-agnostically, never invent.
+ */
+export function formatJudgement(judgement: unknown): string {
+  if (judgement === null || judgement === undefined) return "—";
+  if (typeof judgement === "string") {
+    // A bare string is shown truncated, not parsed — honest about shape.
+    return judgement.length > 48 ? `${judgement.slice(0, 45)}…` : judgement;
+  }
+  if (typeof judgement === "object") {
+    const j = judgement as Record<string, unknown>;
+    // The python judge's documented third state: null = "uncertain"
+    // (judge failure is never counted as task success/failure).
+    if (typeof j.is_successful === "boolean" || j.is_successful === null) {
+      const verdict =
+        j.is_successful === null ? "uncertain" : j.is_successful ? "success" : "fail";
+      const reasons = Array.isArray(j.reasons) ? j.reasons.length : 0;
+      return reasons > 0 ? `${verdict} (${reasons} reason${reasons === 1 ? "" : "s"})` : verdict;
+    }
+    if (typeof j.verdict === "string") return j.verdict;
+    const raw = JSON.stringify(judgement);
+    return raw.length > 48 ? `${raw.slice(0, 45)}…` : raw;
+  }
+  return String(judgement);
+}

@@ -9,7 +9,7 @@
  */
 import type { ControlPlaneApi } from "./controlPlane";
 import type { Check } from "./controlPlane";
-import { aggregateOverview, summarizeDeliveries, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
+import { aggregateOverview, formatJudgement, summarizeDeliveries, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
 import {
   ViewerClient,
   drawFrame,
@@ -387,7 +387,7 @@ export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, v
   } else {
     const table = el("table", "data");
     const head = el("tr");
-    for (const h of ["Run", "Status", "Done", "Successful", "Updated"]) {
+    for (const h of ["Run", "Status", "Done", "Successful", "Judgement", "Updated"]) {
       const th = el("th");
       text(th, h);
       head.append(th);
@@ -400,6 +400,9 @@ export async function renderRuns(container: HTMLElement, api: ControlPlaneApi, v
         r.run_status,
         r.is_done ? "yes" : "no",
         r.is_successful === null ? "—" : r.is_successful ? "yes" : "no",
+        // M9-04: the M7-02a judge verdict, verbatim — "—" when the
+        // judge never ran (LBAP_INDEPENDENT_JUDGE off).
+        formatJudgement(r.judgement),
         r.updated_at,
       ]) {
         const td = el("td");
