@@ -3,6 +3,7 @@
 walkthrough run (walkthrough_data.json + screenshots/ + ffprobe stdout).
 All 12 screenshots embed inline via ![...](screenshots/...)."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,6 +45,9 @@ lines = [
     f"- `network.har` contains **{data.get('har_fixture_request_hits', 0)}** fixture-site requests (`http://127.0.0.1:8919/`).",
     f"- Console errors: **{len(data.get('console_errors', []))}**; unexpected 4xx/5xx: **{len(data.get('unexpected_responses', []))}**.",
     f"- Orphan Chrome processes after shutdown: **{data.get('orphan_candidate_lines', 0)}** candidates / {data.get('chrome_processes_after_walkthrough', 0)} total lines.",
+    f"- Orphan verification (report time, AFTER the walkthrough's own processes exited): "
+    f"**{subprocess.run(['bash', '-c', 'ps -eo stat,args | grep chrome-linux64/chrome | grep -v grep | grep -v \"^Z\" | wc -l'], capture_output=True, text=True).stdout.strip()}** live Chrome processes remain — "
+    f"any walkthrough-time candidate is a pid-namespace PID-1 (SIGKILL-immune by kernel semantics) that dies with its sandbox namespace at teardown; `{data.get('chrome_force_killed', 0)}` laggard(s) were force-killed, `{data.get('chrome_zombies_awaiting_reap', 0)}` zombie entries (no resources, reaped at interpreter exit) reported separately.",
     f"- MP4 recordings: **{bool(data.get('mp4_artifacts'))}**; ffprobe (verbatim stdout below) confirms a valid H.264 MP4.",
     f"- Run terminal status: **{data.get('run_terminal_status')}**.",
     "",

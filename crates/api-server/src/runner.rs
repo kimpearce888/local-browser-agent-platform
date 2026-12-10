@@ -258,7 +258,10 @@ fn worker_launch_plan(
         workspace: workspace.to_path_buf(),
         ipc_token_file: Some(ipc_token_file.to_path_buf()),
         egress_proxy,
-        extra_args: Vec::new(),
+        // M10-07: the generated launcher calls main() mode-less — the
+        // supervisor must select the serve mode explicitly or the worker
+        // exits with "no mode selected" and the run hangs queued.
+        extra_args: vec!["--serve".to_string()],
         session_env,
         runtime_root: Some(runtime_root.to_path_buf()),
     };
@@ -399,7 +402,28 @@ impl HostWorkerRuntime {
             .await?;
         // 2. Session IPC: socket + one-time token under the run dir.
         let session_dir = state.config.data_root.join("worker-runs").join(&run_id_s);
-        let server = SessionIpcServer::bind(&session_dir).map_err(|e| e.to_string())?;
+        // M10-07: bind the IPC socket in the user's runtime dir whenever
+        // the run-dir path would exceed the OS 107-byte socket limit (a
+        // deep LBAP_DATA_DIR otherwise kills the drive before run_start —
+        // the run hangs `created` with no honest event). The workspace
+        // keeps the token file; the socket dir is short, private, and NOT
+        // under the sandbox tiers' private /tmp, so the worker connects.
+        // The bound name is <run-id>.sock (bind_with_socket_dir derives it
+        // from the run-dir file name) — measure THAT path, not ipc.sock.
+        let candidate = session_dir.join("ipc.sock");
+        let socket_dir = if candidate.as_os_str().len() + 33 < 108 {
+            session_dir.clone()
+        } else {
+            let base = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".lbap-ipc"))
+                })
+                .unwrap_or_else(|| session_dir.clone());
+            base.join("lbap-ipc")
+        };
+        let server = SessionIpcServer::bind_with_socket_dir(&session_dir, &socket_dir)
+            .map_err(|e| e.to_string())?;
         // ADR-057: the worker's stderr is durable diagnostics — a file
         // next to the socket, not a lost pipe (M7-02b debugging paid
         // for this three times over).
@@ -476,6 +500,14 @@ impl HostWorkerRuntime {
             server.token_file_path().display().to_string(),
         );
         session_env.insert("LBAP_SESSION_CDP_URL".to_string(), cdp_http.clone());
+        // M10-07: browser-harness builds its runtime socket under
+        // $BH_RUNTIME_DIR — under the default XDG path that socket exceeds
+        // the OS 107-byte limit inside the long per-run workspace and the
+        // harness never starts (the agent then finishes without any browser
+        // helper). A short per-boot dir is private tmpfs inside every
+        // sandbox tier (unshare and bwrap both shadow /tmp); socket names
+        // carry a random suffix so concurrent runs do not collide.
+        session_env.insert("BH_RUNTIME_DIR".to_string(), "/tmp/bh-lbap".to_string());
         session_env.insert("LBAP_MODEL_SPEC_JSON".to_string(), model_spec_json);
         session_env.insert("LBAP_RUN_TASK".to_string(), req.task.clone());
         session_env.insert("LBAP_WORKER_KEEP_ALIVE".to_string(), "1".to_string());
@@ -718,6 +750,9 @@ impl HostWorkerRuntime {
             (Some(_), Some(ws_path)) => format!("ws://127.0.0.1:{port}{ws_path}"),
             _ => String::new(),
         };
+        // Browser-wide ws for the HAR collector (moved into the live slot
+        // below — clone before that).
+        let har_ws_url = cdp_url.clone();
         // M7-02b (ADR-058): the runner-launched tree gets the same
         // viewer attach (its gateway is the HAR capture seam) — failure
         // is honest and non-fatal: the browser still runs, worker
@@ -726,7 +761,7 @@ impl HostWorkerRuntime {
         // handle escapes the attach arm and keys into the live slot
         // right after the insert.
         let mut recording_handle = None;
-        let (viewer, viewer_state, live_url, gateway_for_har) =
+        let (viewer, viewer_state, live_url, _gateway_for_har) =
             match crate::v4b::attach_session_viewer(port).await {
                 Ok((attached, vs)) => {
                     let gateway = Arc::clone(&attached.gateway);
@@ -763,9 +798,12 @@ impl HostWorkerRuntime {
                     recording: None,
                 },
             );
-        if let Some(gateway) = gateway_for_har {
-            state.browser_rt.start_har_capture(session_id, gateway);
-        }
+        // M10-07: the HAR collector rides the BROWSER-level ws (see
+        // start_har_capture) — sibling tabs included.
+        state
+            .browser_rt
+            .start_har_capture(session_id, har_ws_url)
+            .await;
         if let Some(handle) = recording_handle {
             state.browser_rt.set_recording(session_id, handle);
         }

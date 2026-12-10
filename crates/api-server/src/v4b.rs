@@ -190,28 +190,64 @@ impl BrowserRuntimeState {
     /// Called after the live registration on BOTH launch paths (the
     /// handler and the runner) whenever the gate is open; the collector
     /// is keyed into the SAME `LiveBrowser` slot the stop funnel reads.
-    pub fn start_har_capture(
-        &self,
-        session_id: LbapId,
-        gateway: Arc<browser_runtime::cdp::gateway::CdpGateway>,
-    ) {
+    pub async fn start_har_capture(&self, session_id: LbapId, browser_ws_url: String) {
         if !self.har_enabled() {
             return;
         }
+        // M10-07: the collector rides a DEDICATED BROWSER-LEVEL connection.
+        // The viewer gateway hangs off a PAGE ws (ADR-021: CfT 140+
+        // page-level socket) — a page connection only ever sees ITS OWN
+        // target and its OOPIF iframes, so the agent's tabs (browser-use
+        // new_tab — sibling targets) never reached the collector and every
+        // walkthrough HAR recorded nothing but chrome:// startup noise.
+        // The browser-level socket + Target.setAutoAttach delivers every
+        // page target; Network.enable per handed-out session captures all
+        // tabs (entries merge: keyed by requestId, not sessionId). The
+        // gateway dies with the pump — the stop funnel aborts the task.
+        let gateway = match browser_runtime::cdp::gateway::CdpGateway::connect(&browser_ws_url)
+            .await
+        {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("lbap: har capture for {session_id}: browser gateway connect failed (non-fatal): {e}");
+                return;
+            }
+        };
         let collector = Arc::new(Mutex::new(browser_runtime::har::HarCollector::new()));
         let collector_for_pump = Arc::clone(&collector);
         // ADR-058: the System-scoped in-process sender is the gateway's
         // documented seam for the HAR collector (never issued over wire).
-        // Network events only flow to clients that ENABLED the domain:
-        // the collector enables it on the page gateway at pump start
-        // (idempotent per client; browser-use enables its own).
         let mut rx = gateway.system_sender().subscribe_events();
         let enabler = gateway.system_sender();
         let pump = tokio::spawn(async move {
             let _ = enabler.send("Network.enable", None).await;
+            let _ = enabler
+                .send(
+                    "Target.setAutoAttach",
+                    Some(serde_json::json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": false,
+                        "flatten": true,
+                    })),
+                )
+                .await;
             loop {
                 match rx.recv().await {
                     Ok(event) => {
+                        if event.method == "Target.attachedToTarget"
+                            && event
+                                .params
+                                .get("targetInfo")
+                                .and_then(|t| t.get("type"))
+                                .and_then(|v| v.as_str())
+                                == Some("page")
+                        {
+                            if let Some(sid) =
+                                event.params.get("sessionId").and_then(|v| v.as_str())
+                            {
+                                let _ = enabler.send_session("Network.enable", None, sid).await;
+                            }
+                        }
                         collector_for_pump
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1710,10 +1746,6 @@ pub async fn create_browser_session(
                             base.insert(k.clone(), v.clone());
                         }
                     }
-                    // M7-02b (ADR-058): clone the session gateway
-                    // BEFORE the move; the pump keys into the
-                    // live slot right after the insert.
-                    let har_gateway = viewer.as_ref().map(|a| Arc::clone(&a.gateway));
                     // M7-03 (ADR-059): subscribe the recorder BEFORE
                     // the move; keyed into the live slot below.
                     let recording_handle = viewer
@@ -1739,9 +1771,9 @@ pub async fn create_browser_session(
                                 recording: None,
                             },
                         );
-                    if let Some(gateway) = har_gateway {
-                        state.browser_rt.start_har_capture(s.id, gateway);
-                    }
+                    // M10-07: the HAR collector rides the BROWSER-level
+                    // ws (see start_har_capture) — sibling tabs included.
+                    state.browser_rt.start_har_capture(s.id, cdp.clone()).await;
                     if let Some(handle) = recording_handle {
                         state.browser_rt.set_recording(s.id, handle);
                     }

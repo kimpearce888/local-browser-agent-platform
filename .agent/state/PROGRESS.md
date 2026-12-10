@@ -1,9 +1,9 @@
 # Execution Progress Dashboard — LBAP v5.0
 
-- **Current Phase:** Milestone 1 — Core Local Agent + Browser Infra + Local LLM Excellence
-- **Active Milestone:** Milestone 1 (M0 gate PASSED, tagged `m0-verified`)
-- **Active Task:** `M1-03` (browser-runtime Chromium manager: pinned Chromium-for-Testing download w/ SHA-256, Rust-owned process groups, dedicated user_data_dir, profile write leases, clean teardown)
-- **Overall Completion:** 16 / 41 tasks verified complete (M1-11 in progress)
+- **Current Phase:** Milestone 10 COMPLETE — Production Hardening, Packaging Fixes & True E2E Proof (v1.0.2-verified)
+- **Active Milestone:** Milestone 10 (all M10-01..M10-08 verified; tag `v1.0.2-verified` pushed)
+- **Active Task:** none — M10-07 (12-distinct verified E2E walkthrough, 3 consecutive passes) and M10-08 (final gate battery + tag) closed this session
+- **Overall Completion:** 74 / 74 tasks verified complete (TODO counts: done 74, pending 0)
 - **Last Pushed Git Commit:** see HANDOVER.md (updated every turn)
 - **GitHub Actions CI:** rust-workspace + agent-hygiene + python-worker green; web-ui job GREEN on `e01bebd` (all 4 CI jobs success)
 - **Open Blockers:** 0

@@ -487,6 +487,27 @@ impl ScopedSender {
         self.shared.send_scoped_method(method, params).await
     }
 
+    /// Scope-checked send EXPLICITLY routed to a CDP session id (the
+    /// flatten sessions `Target.setAutoAttach` hands out for NEW page
+    /// targets). Unlike `send`, this never target-routes: the caller
+    /// names the session it already owns.
+    pub async fn send_session(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session_id: &str,
+    ) -> Result<CdpReply, CdpError> {
+        if !capability::allows(self.scope, method) {
+            return Err(CdpError::Forbidden {
+                scope: self.scope,
+                method: method.to_string(),
+            });
+        }
+        self.shared
+            .send_core(method, params, Some(session_id.to_string()))
+            .await
+    }
+
     /// Subscribe to all CDP events (bounded; lag surfaced, never hidden).
     pub fn subscribe_events(&self) -> broadcast::Receiver<CdpEvent> {
         self.shared.subscribe_events()

@@ -187,13 +187,39 @@ pub struct SessionIpcServer {
 impl SessionIpcServer {
     /// Bind inside `session_dir` (created 0700), writing `ipc.token` 0600.
     pub fn bind(session_dir: &Path) -> Result<Self, IpcServerError> {
+        Self::bind_with_socket_dir(session_dir, session_dir)
+    }
+
+    /// M10-07: a deep data root pushes `<run-dir>/ipc.sock` past the OS
+    /// 107-byte Unix-socket limit ("path must be shorter than SUN_LEN")
+    /// and the drive dies before run_start with the run stuck `created`.
+    /// The caller may bind the socket in a SHORT dir (the user's runtime
+    /// dir — private, and NOT under the sandbox tiers' private /tmp, so
+    /// the sandboxed worker still sees it) while the workspace keeps the
+    /// token file (the plan audit requires the token inside the
+    /// workspace).
+    pub fn bind_with_socket_dir(
+        session_dir: &Path,
+        socket_dir: &Path,
+    ) -> Result<Self, IpcServerError> {
         std::fs::create_dir_all(session_dir).map_err(|e| {
             IpcServerError::SocketSetup(format!("create {}: {e}", session_dir.display()))
         })?;
         std::fs::set_permissions(session_dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| IpcServerError::SocketSetup(format!("chmod 0700: {e}")))?;
 
-        let socket_path = session_dir.join("ipc.sock");
+        std::fs::create_dir_all(socket_dir).map_err(|e| {
+            IpcServerError::SocketSetup(format!("create {}: {e}", socket_dir.display()))
+        })?;
+        let socket_name = session_dir
+            .file_name()
+            .map(|n| {
+                let mut owned = n.to_os_string();
+                owned.push(".sock");
+                owned
+            })
+            .unwrap_or_else(|| std::ffi::OsString::from("session.sock"));
+        let socket_path = socket_dir.join(socket_name);
         // A stale socket file from a crashed session would fail bind.
         let _ = std::fs::remove_file(&socket_path);
         let listener = UnixListener::bind(&socket_path).map_err(|e| {

@@ -59,22 +59,37 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
             VISITS["llm"] = VISITS.get("llm", 0) + 1
-            # The proven plan: first call navigates, second finishes.
+            # M10-07: the worker's agent is browser-use 1.0.9 — a Python-REPL
+            # harness agent exposing exactly ONE tool (`python`) whose code
+            # calls synchronous browser-harness helpers (new_tab/goto_url/
+            # wait_for_load/page_info). The M8-era "browser:Navigate" /
+            # "agent:done" tool names no longer exist in that surface, so
+            # the canned plan drives the REAL protocol: turn 1 navigates
+            # through the REPL, turn 2 answers as plain text (pydantic-ai
+            # finishes the run on a no-tool-call reply).
             if VISITS.get("llm", 0) % 2 == 1:
+                code = (
+                    "new_tab('http://127.0.0.1:" + PORT + "/'); "
+                    "wait_for_load(); page_info()"
+                )
                 tool = {
-                    "function": {
-                        "name": "agent:done" if False else "browser:Navigate",
-                        "arguments": json.dumps({"url": "http://127.0.0.1:" + PORT + "/"}),
-                    }
+                    "id": "call-fixture-navigate",
+                    "type": "function",
+                    "function": {"name": "python", "arguments": json.dumps({"code": code})},
+                }
+                payload = {
+                    "id": "chatcmpl-m8",
+                    "object": "chat.completion",
+                    "model": body.get("model", "fixture-agent"),
+                    "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [tool]}}],
                 }
             else:
-                tool = {"function": {"name": "agent:done", "arguments": json.dumps({"result": "fixture task completed", "success": True})}}
-            payload = {
-                "id": "chatcmpl-m8",
-                "object": "chat.completion",
-                "model": body.get("model", "fixture-agent"),
-                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [tool]}}],
-            }
+                payload = {
+                    "id": "chatcmpl-m8",
+                    "object": "chat.completion",
+                    "model": body.get("model", "fixture-agent"),
+                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Fixture page opened and verified; task finished successfully."}}],
+                }
             out = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -85,6 +100,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "GET":
             self.send_response(404)
             self.end_headers()
+            return
+        # M10-07: honest traffic probe — the walkthrough's HAR assert needs
+        # an independent signal that the agent browser REALLY reached the
+        # fixture site (the HAR is per-session and can miss agent tabs).
+        if path == "/stats":
+            body = json.dumps(VISITS).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         page = PAGES.get(path)
         if page is None:

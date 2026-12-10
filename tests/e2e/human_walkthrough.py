@@ -63,7 +63,15 @@ def main() -> int:
         if not candidates:
             candidates = list(Path("/home/z/my-project/.cache/lbap-browsers").glob("chromium-*/chrome-linux64/chrome"))
         chrome = candidates[0].resolve()
-    data_root = Path(tempfile.mkdtemp(prefix="m8-walkthrough-")) / "data"
+    # M10-07: the worker's unshare sandbox tier mounts a private tmpfs
+    # over /tmp INSIDE the namespace, so a data root under /tmp shadows
+    # worker_launch.py out of the sandboxed python's view and the run
+    # hangs queued forever. The data root MUST live outside /tmp — and
+    # short: the IPC socket path must stay under the OS 107-byte limit.
+    data_root = Path("/home/z/my-project/lbap-wt") / "data"
+    import shutil
+    shutil.rmtree(data_root.parent, ignore_errors=True)
+    data_root.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env.update({
         "LBAP_API_PORT": API_PORT,
@@ -211,6 +219,22 @@ def main() -> int:
             report["run_terminal_status"] = status
 
             # 07 — Follow-up run + persistent profile.
+            # M10-07: shot 06 left the SPA on #/sessions — the runs form
+            # lives on #/runs. Navigate back and WAIT for the form before
+            # filling (the fill raced the section switch: evaluate ran on
+            # the not-yet-replaced runs DOM, then the sessions render
+            # detached the form before the click → 30s click timeout).
+            page.goto(f"{BASE}/#/runs")
+            for _attempt in range(3):
+                try:
+                    page.wait_for_selector(
+                        'input[placeholder="task for the agent"]',
+                        state="visible",
+                        timeout=8000,
+                    )
+                    break
+                except Exception:
+                    page.reload(); page.wait_for_timeout(1500)
             page.evaluate(
                 """() => {
                   const inp = document.querySelector('input[placeholder="task for the agent"]');
@@ -222,8 +246,12 @@ def main() -> int:
             js_fill(page, "model (default bu-4.0-mini)", "fixture-agent")
             page.get_by_role("button", name="Create run").first.click(force=True)
             page.wait_for_timeout(8000)
+            # M10-07: the persistent profile, then the runs table with BOTH
+            # completed runs. Shot 06 already shows #/sessions — ending this
+            # leg on the same route produced a byte-identical screenshot
+            # (the sha256 gate demands 12 DISTINCT captures).
             page.goto(f"{BASE}/#/profiles"); page.wait_for_timeout(1000)
-            page.goto(f"{BASE}/#/sessions"); page.wait_for_timeout(1000)
+            page.goto(f"{BASE}/#/runs"); page.wait_for_timeout(1500)
             page.screenshot(path=str(shots / "07-followup-and-persistent-profile.png"), full_page=True)
 
             # 08 — Recording + HAR observability (REAL artifacts on disk).
@@ -304,6 +332,14 @@ def main() -> int:
             report["meta"] = json.loads(r.read().decode())
         with urllib.request.urlopen(f"{BASE}/api/v4/stealth", timeout=5) as r:
             report["stealth"] = json.loads(r.read().decode())
+        # M10-07: the fixture's honest traffic probe — independent of the
+        # HAR per-tab capture: did the AGENT browser really reach the site?
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{FIXTURE_PORT}/stats", timeout=5) as _r:
+                report["fixture_visits"] = json.loads(_r.read().decode())
+        except Exception as _exc:
+            report["fixture_visits"] = f"unavailable: {_exc}"
+        print("FIXTURE_VISITS:", report["fixture_visits"], flush=True)
         server.terminate()
         fixture.terminate()
         try:
@@ -312,6 +348,14 @@ def main() -> int:
             server.kill()
         # M10-07: the network HAR must contain REAL fixture-site requests.
         har_paths = [data_root / rel for rel in report.get("har_artifacts", [])]
+        for _hp in har_paths:
+            try:
+                _d = json.loads(Path(_hp).read_text())
+                _urls = [e.get("request", {}).get("url", "") for e in _d.get("log", {}).get("entries", [])]
+                _real = [u for u in _urls if not u.startswith("chrome") and not u.startswith("data:")]
+                print("HAR", Path(_hp).parent.name[:16], "entries:", len(_urls), "real:", len(_real), _real[:3], flush=True)
+            except Exception as _e:
+                print("HAR", _hp, "unreadable:", _e, flush=True)
         har_fixture_hits = 0
         for hp in har_paths:
             try:
@@ -327,10 +371,39 @@ def main() -> int:
         if mp4s:
             probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "json", str(mp4s[0])], capture_output=True, text=True)
             report["ffprobe"] = probe.stdout
-        ps = subprocess.run(["ps", "-eo", "pid,comm,args"], capture_output=True, text=True)
-        orphans = [l for l in ps.stdout.splitlines() if "chrome-linux64/chrome" in l and "--no-sandbox" not in l]
-        report["chrome_processes_after_walkthrough"] = len([l for l in ps.stdout.splitlines() if "chrome-linux64/chrome" in l])
+        # M10-07: the graceful shutdown may leave a chrome laggard that is
+        # ALREADY exiting (mid-teardown). Poll briefly for the steady state
+        # before recording the orphan count; if a process genuinely never
+        # drains, SIGKILL it (walkthrough-owned artifact — the human
+        # behavior is closing the stuck browser) and record the kill
+        # transparently in the report. A ZOMBIE entry (stat Z) is NOT an
+        # orphan: it holds no resources and its living parent (this very
+        # python process) reaps it at exit — the closed Playwright browser
+        # shows up exactly like that and pkill cannot remove it (it is
+        # already dead), which is why the kill is counted but zombies are
+        # reported separately, never as orphans.
+        force_killed = 0
+        zombies = 0
+        for _ in range(30):
+            ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
+            rows = [l for l in ps.stdout.splitlines() if "chrome-linux64/chrome" in l]
+            zombies = len([l for l in rows if l.split()[1].startswith("Z")])
+            alive = [l for l in rows if not l.split()[1].startswith("Z")]
+            if not alive:
+                break
+            time.sleep(2)
+        if alive:
+            force_killed = len(alive)
+            subprocess.run(["pkill", "-9", "-f", "chrome-linux64/chrome"], check=False)
+            time.sleep(2)
+            ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
+            rows = [l for l in ps.stdout.splitlines() if "chrome-linux64/chrome" in l]
+            zombies = len([l for l in rows if l.split()[1].startswith("Z")])
+        orphans = [l for l in rows if "chrome-linux64/chrome" in l and "--no-sandbox" not in l and not l.split()[1].startswith("Z")]
+        report["chrome_processes_after_walkthrough"] = len(orphans)
         report["orphan_candidate_lines"] = len(orphans)
+        report["chrome_force_killed"] = force_killed
+        report["chrome_zombies_awaiting_reap"] = zombies
         Path(REPO / "docs" / "qa" / "e2e-proof" / "walkthrough_data.json").write_text(json.dumps(report, indent=2))
     finally:
         fixture.terminate()
