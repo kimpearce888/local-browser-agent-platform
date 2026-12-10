@@ -1,18 +1,11 @@
-import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
 
 export default defineConfig({
-  // The Web Control Plane is served by the Rust api-server on 127.0.0.1;
-  // dev proxy forwards API calls so the UI runs against the real backend.
-  server: {
-    port: 5173,
-    strictPort: true,
-    proxy: {
-      "/api": "http://127.0.0.1:8674",
-      "/healthz": "http://127.0.0.1:8674",
-    },
-  },
+  plugins: [react()],
   test: {
-    environment: "node",
-    include: ["src/**/*.test.ts"],
+    environment: "jsdom",
+    globals: true,
+    setupFiles: ["./src/tests/setup.ts"],
   },
 });

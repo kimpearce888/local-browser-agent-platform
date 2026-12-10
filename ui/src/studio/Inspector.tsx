@@ -1,0 +1,394 @@
+/**
+ * M11-04: the right inspector — three tabs:
+ *   Files (workspace tree, download, archive.zip, preview drawer)
+ *   Browser (live canvas over the viewer WS + takeover lease)
+ *   Recording & HAR (video player + redacted HAR table)
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Download,
+  FileCode2,
+  FileJson,
+  FileText,
+  ImageIcon,
+  SquareArrowOutUpRight,
+  X,
+} from "lucide-react";
+import { api, type WorkspaceFile } from "../api";
+
+type Tab = "files" | "browser" | "recording";
+
+export default function Inspector({
+  sessionId,
+  workspaceId,
+  browserVisible,
+  tab,
+  setTab,
+  toast,
+}: {
+  sessionId: string;
+  workspaceId: string | null;
+  browserVisible: boolean;
+  tab: Tab;
+  setTab: (t: Tab) => void;
+  toast: (m: string) => void;
+}) {
+  return (
+    <aside className="flex w-[380px] shrink-0 flex-col border-l border-hairline bg-canvas">
+      <div className="flex items-center gap-1 border-b border-hairline px-2 py-2">
+        <TabButton active={tab === "browser"} onClick={() => setTab("browser")} label="Browser" dot={browserVisible} />
+        <TabButton active={tab === "files"} onClick={() => setTab("files")} label="Files" />
+        <TabButton active={tab === "recording"} onClick={() => setTab("recording")} label="Recording & HAR" />
+      </div>
+      {tab === "browser" && <BrowserPane sessionId={sessionId} toast={toast} />}
+      {tab === "files" && <FilesPane workspaceId={workspaceId} toast={toast} />}
+      {tab === "recording" && <RecordingPane sessionId={sessionId} />}
+    </aside>
+  );
+}
+
+function TabButton({
+  active,
+  onClick,
+  label,
+  dot,
+}: {
+  active: boolean;
+  onClick: () => void;
+  label: string;
+  dot?: boolean;
+}) {
+  return (
+    <button
+      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] ${
+        active ? "bg-pill font-medium text-ink" : "text-muted hover:bg-pill/70"
+      }`}
+      onClick={onClick}
+    >
+      {label}
+      {dot && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+    </button>
+  );
+}
+
+// ------------------------------------------------------------ Files pane
+
+function FilesPane({
+  workspaceId,
+  toast,
+}: {
+  workspaceId: string | null;
+  toast: (m: string) => void;
+}) {
+  const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [preview, setPreview] = useState<WorkspaceFile | null>(null);
+  const [previewHtml, setPreviewHtml] = useState<string>("");
+
+  const load = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const doc = await api.workspaceFiles(workspaceId);
+      setFiles(doc.files ?? []);
+    } catch {
+      setFiles([]);
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 4000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  useEffect(() => {
+    if (!preview || !workspaceId) return;
+    const url = api.fileByIdDownloadUrl(workspaceId, preview.path.split("/").join("/"));
+    void (async () => {
+      try {
+        const key = localStorage.getItem("lbap.apiKey");
+        const res = await fetch(url, {
+          headers: key ? { "X-Browser-Use-API-Key": key } : undefined,
+        });
+        setPreviewHtml(await res.text());
+      } catch (e) {
+        toast(String(e));
+      }
+    })();
+  }, [preview, workspaceId, toast]);
+
+  if (!workspaceId) {
+    return (
+      <div className="px-4 py-8 text-[12.5px] text-muted">
+        Files appear once the session binds a workspace (first run).
+      </div>
+    );
+  }
+  const groups = groupFiles(files);
+  return (
+    <div className="thin-scroll relative flex-1 overflow-y-auto px-3 py-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[12px] text-muted">{files.length} files</span>
+        <a
+          href={api.archiveUrl(workspaceId)}
+          className="flex items-center gap-1.5 rounded-lg border border-hairline px-2.5 py-1.5 text-[12px] font-medium hover:bg-pill"
+          download
+        >
+          <Download size={13} /> Download all
+        </a>
+      </div>
+      {Object.entries(groups).map(([dir, items]) => (
+        <div key={dir} className="mb-3">
+          <div className="mb-1 text-[11.5px] font-medium text-muted">{dir}</div>
+          {items.map((f) => (
+            <button
+              key={f.path}
+              className="group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] hover:bg-pill"
+              onClick={() => setPreview(f)}
+            >
+              <FileIcon name={f.path} />
+              <span className="min-w-0 flex-1 truncate">{f.path}</span>
+              <span className="shrink-0 text-[11px] tabular-nums text-muted">
+                {humanBytes(f.size)}
+              </span>
+              <a
+                href={api.fileDownloadUrl(workspaceId, f.path)}
+                aria-label={`Download ${f.path}`}
+                download
+                className="rounded p-1 text-muted opacity-0 hover:text-ink group-hover:opacity-100"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Download size={13} />
+              </a>
+            </button>
+          ))}
+        </div>
+      ))}
+      {files.length === 0 && (
+        <div className="px-1 py-6 text-[12.5px] text-muted">
+          Nothing yet — agent outputs land here after each turn.
+        </div>
+      )}
+
+      {preview && (
+        <div className="absolute inset-0 z-10 flex flex-col bg-white">
+          <div className="flex items-center justify-between border-b border-hairline px-3 py-2">
+            <span className="truncate text-[12.5px] font-medium">{preview.path}</span>
+            <button aria-label="Close preview" className="rounded p-1 text-muted hover:bg-pill" onClick={() => setPreview(null)}>
+              <X size={14} />
+            </button>
+          </div>
+          <div className="flex-1 overflow-hidden">
+            {preview.path.endsWith(".html") || preview.path.endsWith(".htm") ? (
+              <iframe
+                title="Preview"
+                sandbox=""
+                className="h-full w-full border-0"
+                srcDoc={previewHtml}
+              />
+            ) : (
+              <pre className="thin-scroll h-full overflow-auto whitespace-pre-wrap px-3 py-2 text-[12px]">
+                {previewHtml || "…"}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function groupFiles(files: WorkspaceFile[]): Record<string, WorkspaceFile[]> {
+  const groups: Record<string, WorkspaceFile[]> = {};
+  for (const f of files) {
+    const dir = f.path.includes("/") ? f.path.split("/").slice(0, -1).join("/") : "(workspace root)";
+    (groups[dir] ??= []).push(f);
+  }
+  return groups;
+}
+
+function FileIcon({ name }: { name: string }) {
+  if (/\.(html?|md)$/.test(name)) return <FileCode2 size={14} className="text-muted" />;
+  if (/\.(json|csv)$/.test(name)) return <FileJson size={14} className="text-muted" />;
+  if (/\.(png|jpe?g|gif|webp|svg)$/.test(name)) return <ImageIcon size={14} className="text-muted" />;
+  return <FileText size={14} className="text-muted" />;
+}
+
+function humanBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// --------------------------------------------------------- Browser pane
+
+function BrowserPane({
+  sessionId,
+  toast,
+}: {
+  sessionId: string;
+  toast: (m: string) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [controlling, setControlling] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(api.viewerStreamUrl(sessionId));
+    } catch (e) {
+      toast(`viewer: ${e}`);
+      return;
+    }
+    wsRef.current = ws;
+    ws.onmessage = (ev) => {
+      try {
+        const frame = JSON.parse(ev.data as string);
+        if (frame.type === "frame" && typeof frame.jpeg === "string" && ctx) {
+          const img = new Image();
+          img.onload = () => {
+            canvas.width = img.width;
+            canvas.height = img.height;
+            ctx.drawImage(img, 0, 0);
+          };
+          img.src = `data:image/jpeg;base64,${frame.jpeg}`;
+        }
+      } catch {
+        /* ignore malformed frames */
+      }
+    };
+    ws.onerror = () => toast("viewer stream unavailable (session idle?)");
+    return () => {
+      ws?.close();
+      wsRef.current = null;
+    };
+  }, [sessionId, toast]);
+
+  const forward = useCallback(
+    (type: string, ev: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !controlling) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      ws.send(
+        JSON.stringify({
+          type,
+          x: (ev.clientX - rect.left) * scaleX,
+          y: (ev.clientY - rect.top) * scaleY,
+          button: "button" in ev ? ev.button : undefined,
+          deltaY: "deltaY" in ev ? ev.deltaY : undefined,
+        }),
+      );
+    },
+    [controlling],
+  );
+
+  return (
+    <div className="thin-scroll flex flex-1 flex-col overflow-y-auto px-3 py-3">
+      <div className="mb-2 flex items-center gap-2">
+        <button
+          className={`rounded-lg px-2.5 py-1.5 text-[12px] font-medium ${
+            controlling ? "bg-ink text-white" : "border border-hairline hover:bg-pill"
+          }`}
+          onClick={() => setControlling((c) => !c)}
+        >
+          {controlling ? "Return to agent" : "Take control"}
+        </button>
+        <a
+          href={api.viewerLiveUrl(sessionId)}
+          target="_blank"
+          rel="noreferrer"
+          className="flex items-center gap-1.5 rounded-lg border border-hairline px-2.5 py-1.5 text-[12px] font-medium hover:bg-pill"
+        >
+          <SquareArrowOutUpRight size={12} /> Open native window
+        </a>
+      </div>
+      <div className="overflow-hidden rounded-xl border border-hairline">
+        <canvas
+          ref={canvasRef}
+          width={960}
+          height={600}
+          className="block h-auto w-full cursor-default bg-surface"
+          onPointerDown={(e) => forward("pointerdown", e)}
+          onPointerUp={(e) => forward("pointerup", e)}
+          onPointerMove={(e) => forward("pointermove", e)}
+          onWheel={(e) => forward("wheel", e)}
+        />
+      </div>
+      <p className="mt-2 text-[11.5px] text-muted">
+        {controlling
+          ? "You hold the lease — pointer and wheel are forwarded."
+          : "The agent holds the browser. Take control to interact."}
+      </p>
+    </div>
+  );
+}
+
+// ------------------------------------------------------ Recording pane
+
+function RecordingPane({ sessionId }: { sessionId: string }) {
+  const [entries, setEntries] = useState<Array<{ url: string; status?: number }>>([]);
+  useEffect(() => {
+    void api
+      .recordingHar(sessionId)
+      .then((har) => {
+        setEntries(
+          (har.log?.entries ?? []).map((e) => ({
+            url: e.request?.url ?? "",
+            status: e.response?.status,
+          })),
+        );
+      })
+      .catch(() => setEntries([]));
+  }, [sessionId]);
+  return (
+    <div className="thin-scroll flex-1 overflow-y-auto px-3 py-3">
+      <video
+        controls
+        className="mb-3 w-full rounded-xl border border-hairline bg-surface"
+        src={api.recordingVideoUrl(sessionId)}
+      />
+      <div className="mb-1 flex items-center justify-between">
+        <span className="text-[12px] font-medium">HAR ({entries.length} requests)</span>
+        <a
+          href={api.recordingVideoUrl(sessionId).replace("/video", "/har")}
+          className="text-[12px] text-muted underline"
+          download
+        >
+          download .har
+        </a>
+      </div>
+      <div className="overflow-hidden rounded-xl border border-hairline">
+        <table className="w-full text-left text-[11.5px]">
+          <thead className="bg-surface text-muted">
+            <tr>
+              <th className="px-2 py-1.5 font-medium">Status</th>
+              <th className="px-2 py-1.5 font-medium">URL</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.slice(0, 50).map((e, i) => (
+              <tr key={i} className="border-t border-hairline">
+                <td className="px-2 py-1 tabular-nums">{e.status ?? "—"}</td>
+                <td className="max-w-0 truncate px-2 py-1 text-muted">{e.url}</td>
+              </tr>
+            ))}
+            {entries.length === 0 && (
+              <tr>
+                <td className="px-2 py-2 text-muted" colSpan={2}>
+                  No HAR recorded for this session yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
