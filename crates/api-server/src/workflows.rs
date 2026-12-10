@@ -63,6 +63,27 @@ fn parse_definition(
         .map_err(|e| bad_request_e(&format!("definition is not a valid WorkflowDef: {e}")))
 }
 
+/// M9-05: the collection list the UI page renders — one row per workflow
+/// (its LATEST version), creation order. Version history stays on
+/// GET /{id} (list_versions); definitions are never bulk-shipped.
+async fn list_workflows(State(state): State<Arc<ControlPlaneState>>) -> ApiResult {
+    let rows = WorkflowStore::list(&state.db).map_err(err)?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "name": r.name,
+                "version": r.version,
+                "sourceRunId": r.source_run_id,
+                "createdAt": r.created_at,
+            })
+        })
+        .collect();
+    let total = items.len();
+    ok(json!({ "items": items, "totalItems": total }))
+}
+
 pub(crate) async fn create_workflow(
     State(state): State<Arc<ControlPlaneState>>,
     axum::Json(body): axum::Json<Value>,
@@ -491,7 +512,10 @@ async fn resume_execution(
 
 pub fn router() -> Router<Arc<ControlPlaneState>> {
     Router::new()
-        .route("/api/v4/workflows", post(create_workflow))
+        .route(
+            "/api/v4/workflows",
+            post(create_workflow).get(list_workflows),
+        )
         .route("/api/v4/workflows/{id}", get(list_versions))
         .route(
             "/api/v4/workflows/{id}/versions/{version}",

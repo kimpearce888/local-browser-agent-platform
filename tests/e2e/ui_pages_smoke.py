@@ -232,6 +232,32 @@ def main() -> int:
             row = page.locator("tr").filter(has_text="smoke-ws")
             assert "yes" in row.inner_text(), "archived flag did not re-render"
             findings.append("workspaces: UI create → row → archive → archived=yes re-render")
+
+            # 8 — Workflows & Schedules (M9-05): seed a REAL workflow via
+            # POST /api/v4/workflows (valid WorkflowDef: navigate step),
+            # discover it through the NEW collection GET through the UI,
+            # then the honest schedules empty state + the executions
+            # row action reporting zero executions.
+            visit("/workflows")
+            assert "No workflows yet" in page.inner_text("body"), "workflows empty-state missing"
+            created_wf = api("POST", "/api/v4/workflows", {
+                "definition": {
+                    "name": "smoke-wf",
+                    "steps": [{"id": "s1", "kind": "navigate", "payload": {"url": "http://127.0.0.1:8917/healthz"}}],
+                }
+            })
+            wf_id = created_wf["workflowId"]
+            visit("/workflows")
+            body = page.inner_text("body")
+            assert "smoke-wf" in body and wf_id in body, "workflow row not rendered from the NEW list endpoint"
+            assert "No schedules yet" in body, "schedules empty-state missing"
+            page.get_by_role("button", name="executions", exact=True).first.click()
+            page.wait_for_timeout(1000)
+            body = page.inner_text("body")
+            assert "No executions yet" in body, "executions honest empty state missing"
+            findings.append(
+                f"workflows: seeded via real POST, discovered via NEW GET /api/v4/workflows ({wf_id[:13]}…); schedules + executions honest empties"
+            )
             browser.close()
     finally:
         server.terminate()
@@ -253,7 +279,7 @@ def main() -> int:
     ok = (
         not other_console
         and not bad_responses
-        and len(findings) == 8
+        and len(findings) == 9
         # every generic-401 console note must pair with an expected-401
         # hit (the reload re-runs the page, so counts scale together —
         # and bad_responses being empty already proves no OTHER 4xx).

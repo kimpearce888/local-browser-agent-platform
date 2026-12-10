@@ -25,6 +25,7 @@ export const VIEWS = [
   "audit",
   "teams",
   "workspaces",
+  "workflows",
 ] as const;
 
 export type ViewId = (typeof VIEWS)[number];

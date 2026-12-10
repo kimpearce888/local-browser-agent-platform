@@ -188,6 +188,30 @@ impl WorkflowStore {
         })
     }
 
+    /// One row per workflow — its LATEST version — in TRUE creation order
+    /// (M9-05: the collection list the UI page renders; version history
+    /// stays on `list_versions`). The sort key is the workflow's FIRST
+    /// version, so a repair (a new version) never reorders the list; the
+    /// row's own created_at stays the latest version's.
+    pub fn list(db: &Db) -> Result<Vec<WorkflowRow>, StorageError> {
+        db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, version, definition_json, source_run_id, created_at
+                     FROM workflows
+                     WHERE version = (SELECT MAX(version) FROM workflows w2 WHERE w2.id = workflows.id)
+                     ORDER BY (SELECT MIN(created_at) FROM workflows w3 WHERE w3.id = workflows.id), id",
+                )
+                .map_err(|e| storage_err(e, "workflow list prepare"))?;
+            let rows = stmt
+                .query_map([], workflow_row_from)
+                .map_err(|e| storage_err(e, "workflow list query"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| storage_err(e, "workflow list read"))?;
+            Ok(rows)
+        })
+    }
+
     /// ZDR purge: workflow definitions of a run's provenance.
     pub fn purge_for_source_run(db: &Db, run_id: &str) -> Result<usize, StorageError> {
         db.with_conn(|conn| {
@@ -570,5 +594,40 @@ mod tests {
         assert!(WorkflowExecutionStore::get(&db, "wx-p1")
             .expect("get")
             .is_none());
+    }
+
+    #[test]
+    fn list_returns_latest_version_of_every_workflow_in_creation_order() {
+        let db = db();
+        let alpha_v1 = def_with(
+            "alpha",
+            json!([{"id": "s", "kind": "navigate", "payload": {"url": "https://a.example/"}}]),
+        );
+        let a1 = WorkflowStore::create_version(&db, "wf-a", &alpha_v1, None).expect("alpha v1");
+        let beta = def_with(
+            "beta",
+            json!([{"id": "s", "kind": "download", "payload": {"url": "https://b.example/"}}]),
+        );
+        let b1 = WorkflowStore::create_version(&db, "wf-b", &beta, None).expect("beta v1");
+        // A repair of "alpha": SAME id, SAME name → version 2.
+        let alpha_v2 = def_with(
+            "alpha",
+            json!([{"id": "s", "kind": "navigate", "payload": {"url": "https://a.example/v2/"}}]),
+        );
+        let a2 = WorkflowStore::create_version(&db, "wf-a", &alpha_v2, None).expect("alpha v2");
+        assert_eq!(a2.version, a1.version + 1);
+
+        let rows = WorkflowStore::list(&db).expect("list");
+        // ONE row per workflow (both alpha versions collapse to the latest),
+        // creation order with the id as the deterministic tie-break.
+        assert_eq!(rows.len(), 2, "one row per workflow, not per version");
+        assert_eq!(rows[0].id, "wf-a");
+        assert_eq!(rows[0].version, a2.version, "the LATEST version");
+        assert!(
+            rows[0].definition_json.contains("/v2/"),
+            "latest definition wins"
+        );
+        assert_eq!(rows[1].id, "wf-b");
+        assert_eq!(rows[1].version, b1.version);
     }
 }

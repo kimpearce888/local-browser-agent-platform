@@ -8,7 +8,7 @@
  * there are no disabled placeholders anywhere.
  */
 import type { ControlPlaneApi } from "./controlPlane";
-import type { Check } from "./controlPlane";
+import type { Check, ScheduleRow, WorkflowExecutionRow, WorkflowRow } from "./controlPlane";
 import { aggregateOverview, formatJudgement, summarizeDeliveries, type ViewId, type WizardState, wizardFromDiagnostics } from "./lib/control";
 import {
   ViewerClient,
@@ -1270,5 +1270,144 @@ export async function renderWorkspaces(container: HTMLElement, api: ControlPlane
       () => void renderWorkspaces(container, api),
     ),
   );
+  container.replaceChildren(...parts);
+}
+
+// ------------------------------------------------- workflows & schedules
+
+// M9-05: the M3-07 workflows/schedules surface, rendered. The backend was
+// nearly complete (create/versions/repair/execute/resume, executions
+// ledger, schedules CRUD + tick); the collection list (M9-05) is the one
+// new wire surface. Execution = POST /{id}/execute; executions are listed
+// per workflow (the wire requires workflowId). Schedules carry a
+// webhook_token on the wire — a capability credential — which is NEVER
+// rendered here (metadata-only, the approvals/secrets precedent).
+
+function workflowExecutionsTable(rows: WorkflowExecutionRow[]): HTMLElement {
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const h of ["Execution", "Version", "Status", "Cursor", "Run", "Updated"]) {
+    const th = el("th");
+    text(th, h);
+    head.append(th);
+  }
+  table.append(head);
+  for (const r of rows) {
+    const tr = el("tr");
+    for (const cell of [r.id, String(r.version), r.status, String(r.cursor), r.run_id, r.updated_at]) {
+      const td = el("td");
+      text(td, String(cell));
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  return table;
+}
+
+export async function renderWorkflows(container: HTMLElement, api: ControlPlaneApi): Promise<void> {
+  setStateMessage(container, "Loading workflows…", "loading");
+  let items: WorkflowRow[];
+  let schedules: ScheduleRow[];
+  try {
+    const [wf, sch] = await Promise.all([api.workflows(), api.schedules()]);
+    items = wf.items;
+    schedules = sch.schedules;
+  } catch (err) {
+    setStateMessage(container, `Workflows unavailable: ${String(err)}`, "error");
+    return;
+  }
+  const parts: HTMLElement[] = [];
+
+  const h1 = el("h2", "section-h");
+  text(h1, "Workflows");
+  parts.push(h1);
+  if (items.length === 0) {
+    parts.push(setStateNote("No workflows yet — create one via POST /api/v4/workflows (a run can also mint one as provenance)."));
+  } else {
+    const table = el("table", "data");
+    const head = el("tr");
+    for (const h of ["Workflow", "Name", "Version", "Created", "Actions"]) {
+      const th = el("th");
+      text(th, h);
+      head.append(th);
+    }
+    table.append(head);
+    for (const w of items) {
+      const tr = el("tr");
+      for (const cell of [w.id, w.name, String(w.version), w.createdAt]) {
+        const td = el("td");
+        text(td, String(cell));
+        tr.append(td);
+      }
+      const actions = el("td");
+      const execRow = el("tr");
+      const execTd = el("td");
+      execTd.colSpan = 5;
+      actions.append(
+        rowAction("executions", async () => {
+          const ledger = await api.executions(w.id);
+          execTd.replaceChildren(
+            ledger.executions.length === 0
+              ? setStateNote("No executions yet — run it via POST /api/v4/workflows/{id}/execute.")
+              : workflowExecutionsTable(ledger.executions),
+          );
+          return `${ledger.executions.length} execution${ledger.executions.length === 1 ? "" : "s"}`;
+        }),
+      );
+      execRow.append(execTd);
+      tr.append(actions);
+      table.append(tr, execRow);
+    }
+    const note = setStateNote(
+      "Execution is POST /api/v4/workflows/{id}/execute (approval-gated steps render on Approvals & Secrets); the ledger loads per workflow via the executions row action.",
+    );
+    parts.push(table, note);
+  }
+
+  const h2 = el("h2", "section-h");
+  text(h2, "Schedules");
+  parts.push(h2);
+  if (schedules.length === 0) {
+    parts.push(setStateNote("No schedules yet — create via POST /api/v4/schedules (spec: cron|interval|webhook, targeting a workflow id + version)."));
+  } else {
+    const table = el("table", "data");
+    const head = el("tr");
+    for (const h of ["Schedule", "Kind", "Workflow", "Overlap", "Last fired", "Enabled", "Actions"]) {
+      const th = el("th");
+      text(th, h);
+      head.append(th);
+    }
+    table.append(head);
+    for (const sc of schedules) {
+      const tr = el("tr");
+      for (const cell of [
+        sc.id,
+        sc.kind,
+        `${sc.workflow_id} @ v${sc.version}`,
+        sc.overlap_policy,
+        sc.last_fired_at ?? "—",
+        sc.enabled ? "yes" : "no",
+      ]) {
+        const td = el("td");
+        text(td, String(cell));
+        tr.append(td);
+      }
+      const actions = el("td");
+      actions.append(
+        rowAction(sc.enabled ? "disable" : "enable", async () => {
+          await api.setScheduleEnabled(sc.id, !sc.enabled);
+          void renderWorkflows(container, api);
+          return sc.enabled ? "disabled" : "enabled";
+        }),
+      );
+      tr.append(actions);
+      table.append(tr);
+    }
+    const note = setStateNote(
+      "The scheduler fires on POST /api/v4/scheduler/tick (a supervisor sidecar or an external cron calls it); webhook schedules fire via POST /api/v4/hooks/{token} — the token itself is a capability and is never displayed.",
+    );
+    parts.push(table, note);
+  }
+
   container.replaceChildren(...parts);
 }

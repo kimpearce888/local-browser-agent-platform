@@ -228,6 +228,37 @@ export interface SessionShareRow {
   shareUrl: string;
 }
 
+export interface WorkflowRow {
+  id: string;
+  name: string;
+  version: number;
+  sourceRunId: string | null;
+  createdAt: string;
+}
+
+export interface WorkflowExecutionRow {
+  id: string;
+  workflow_id: string;
+  version: number;
+  run_id: string;
+  status: string; // running | awaiting_approval | completed | failed
+  cursor: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleRow {
+  id: string;
+  name: string;
+  kind: string; // cron | interval | webhook
+  workflow_id: string;
+  version: number;
+  overlap_policy: string;
+  enabled: boolean;
+  last_fired_at: string | null;
+  created_at: string;
+}
+
 export class QueryError extends Error {
   constructor(
     readonly path: string,
@@ -465,6 +496,31 @@ export class ControlPlaneApi {
   revokeShare(sessionId: string): Promise<SessionShareRow> {
     return this.sendJson("PUT", `/api/v4/sessions/${encodeURIComponent(sessionId)}/share`, {
       isActive: false,
+    });
+  }
+
+  // --------------------- M9-05: workflows & schedules (M3-07 surface)
+
+  /** The collection list (M9-05) — one row per workflow, latest version. */
+  workflows(): Promise<{ items: WorkflowRow[]; totalItems: number }> {
+    return this.getJson<{ items: WorkflowRow[]; totalItems: number }>("/api/v4/workflows");
+  }
+
+  /** The per-workflow executions ledger (workflowId is REQUIRED by the wire). */
+  executions(workflowId: string): Promise<{ executions: WorkflowExecutionRow[] }> {
+    return this.getJson<{ executions: WorkflowExecutionRow[] }>(
+      `/api/v4/executions?workflowId=${encodeURIComponent(workflowId)}`,
+    );
+  }
+
+  schedules(): Promise<{ schedules: ScheduleRow[] }> {
+    return this.getJson<{ schedules: ScheduleRow[] }>("/api/v4/schedules");
+  }
+
+  /** POST /{id}/enable — the wire is an explicit toggle, not an idempotent set. */
+  setScheduleEnabled(scheduleId: string, enabled: boolean): Promise<{ enabled: boolean }> {
+    return this.sendJson("POST", `/api/v4/schedules/${encodeURIComponent(scheduleId)}/enable`, {
+      enabled,
     });
   }
 

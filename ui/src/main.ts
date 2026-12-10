@@ -18,6 +18,7 @@ import {
   renderTeams,
   renderView,
   renderWizard,
+  renderWorkflows,
   renderWorkspaces,
   type ViewerHandles,
 } from "./views";
@@ -56,6 +57,7 @@ function labelFor(view: ViewId): string {
     audit: "Audit & IAM",
     teams: "Teams",
     workspaces: "Workspaces",
+    workflows: "Workflows & Schedules",
   };
   return labels[view];
 }
@@ -85,6 +87,7 @@ function wireControlPlane(): void {
     audit: document.createElement("section"),
     teams: document.createElement("section"),
     workspaces: document.createElement("section"),
+    workflows: document.createElement("section"),
   };
   const loaders: Record<ViewId, () => Promise<void>> = {
     overview: () => renderOverview(views.overview, api, viewer.target),
@@ -103,6 +106,7 @@ function wireControlPlane(): void {
     audit: () => renderAudit(views.audit, api),
     teams: () => renderTeams(views.teams, api),
     workspaces: () => renderWorkspaces(views.workspaces, api),
+    workflows: () => renderWorkflows(views.workflows, api),
   };
   for (const section of Object.values(views)) app.append(section);
 
