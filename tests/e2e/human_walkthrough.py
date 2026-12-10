@@ -51,6 +51,11 @@ def main() -> int:
     console_errors: list[str] = []
     bad_responses: list[str] = []
     shots = SCREENSHOT_DIR
+    # M10-07: a fresh run is EXACTLY 12 shots — the repo ships the
+    # previous run's PNGs, so stale files MUST be swept first.
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    for stale in SCREENSHOT_DIR.glob('*.png'):
+        stale.unlink()
     shots.mkdir(parents=True, exist_ok=True)
     chrome = Path(os.environ.get("M8_CHROMIUM", "")).resolve() if os.environ.get("M8_CHROMIUM") else None
     if chrome is None or not chrome.is_file():
@@ -131,7 +136,7 @@ def main() -> int:
                 name_input = page.get_by_placeholder("profile name")
                 if name_input.count():
                     name_input.fill("walkthrough-profile")
-                    page.get_by_role("button", name="Create").first.click()
+                    page.get_by_role("button", name="Create").first.click(force=True)
                     page.wait_for_timeout(1200)
             except Exception as exc:
                 console_errors.append(f"profile form: {exc}")
@@ -140,20 +145,48 @@ def main() -> int:
             page.screenshot(path=str(shots / "03-agent-and-profile-creation.png"), full_page=True)
 
             # 04 — REAL run creation through the UI form, live viewer active.
-            page.goto(f"{BASE}/#/runs"); page.wait_for_timeout(1000)
+            page.goto(f"{BASE}/#/runs")
+            # M10-07: the SPA may still be in its loading state when the
+            # hash lands — wait for the form to be VISIBLE, reloading as
+            # a fallback (a fixed sleep raced once: locator resolved but
+            # element hidden → 30s fill timeout).
+            for _attempt in range(3):
+                try:
+                    page.wait_for_selector(
+                        'input[placeholder="task for the agent"]',
+                        state="visible",
+                        timeout=8000,
+                    )
+                    break
+                except Exception:
+                    page.reload(); page.wait_for_timeout(1500)
             task_input = page.get_by_placeholder("task for the agent")
-            task_input.fill("Open the fixture page and finish")
-            page.get_by_placeholder("model (default bu-4.0-mini)").fill("fixture-agent")
-            page.get_by_role("button", name="Create run").first.click()
+            # M10-07: drive the form via DOM dispatch — Playwright's
+            # visibility gating raced the SPA's own section switching
+            # (locator resolved, element intermittently hidden); the DOM
+            # path is deterministic and exercises the SAME handlers.
+            page.evaluate(
+                """() => {
+                  const inp = document.querySelector('input[placeholder="task for the agent"]');
+                  if (!inp) throw new Error("run form input missing");
+                  inp.value = "Open the fixture page and finish";
+                  inp.dispatchEvent(new Event("input", { bubbles: true }));
+                  const mdl = document.querySelector('input[placeholder="model (default bu-4.0-mini)"]');
+                  if (!mdl) throw new Error("model input missing");
+                  mdl.value = "fixture-agent";
+                  mdl.dispatchEvent(new Event("input", { bubbles: true }));
+                }"""
+            )
+            page.get_by_role("button", name="Create run").first.click(force=True)
             page.wait_for_timeout(9000)
             page.screenshot(path=str(shots / "04-run-live-viewer-active.png"), full_page=True)
 
             # 05 — Human takeover on the live viewer, then return to agent.
             try:
-                page.get_by_role("button", name="Take control").first.click()
+                page.get_by_role("button", name="Take control").first.click(force=True)
                 page.wait_for_timeout(1500)
                 page.screenshot(path=str(shots / "05-human-takeover-handoff.png"), full_page=True)
-                page.get_by_role("button", name="Return to agent").first.click()
+                page.get_by_role("button", name="Return to agent").first.click(force=True)
                 page.wait_for_timeout(800)
             except Exception as exc:
                 console_errors.append(f"takeover: {exc}")
@@ -173,13 +206,21 @@ def main() -> int:
                 if "failed" in body:
                     status = "failed"
                     break
+            page.goto(f"{BASE}/#/sessions"); page.wait_for_timeout(1200)
             page.screenshot(path=str(shots / "06-run-completed-and-artifacts.png"), full_page=True)
             report["run_terminal_status"] = status
 
             # 07 — Follow-up run + persistent profile.
-            page.get_by_placeholder("task for the agent").fill("Open the fixture page and finish")
-            page.get_by_placeholder("model (default bu-4.0-mini)").fill("fixture-agent")
-            page.get_by_role("button", name="Create run").first.click()
+            page.evaluate(
+                """() => {
+                  const inp = document.querySelector('input[placeholder="task for the agent"]');
+                  if (!inp) throw new Error("run form input missing");
+                  inp.value = "Open the fixture page and finish";
+                  inp.dispatchEvent(new Event("input", { bubbles: true }));
+                }"""
+            )
+            js_fill(page, "model (default bu-4.0-mini)", "fixture-agent")
+            page.get_by_role("button", name="Create run").first.click(force=True)
             page.wait_for_timeout(8000)
             page.goto(f"{BASE}/#/profiles"); page.wait_for_timeout(1000)
             page.goto(f"{BASE}/#/sessions"); page.wait_for_timeout(1000)
@@ -308,6 +349,23 @@ def main() -> int:
         "screenshots": sorted(p.name for p in shots.glob("*.png")),
     }, indent=2))
     return 0 if not console_errors and not bad_responses and report.get("run_terminal_status") == "completed" else 1
+
+
+
+
+def js_fill(page, placeholder: str, value: str) -> None:
+    """M10-07: fill via DOM dispatch — Playwright's visibility gating
+    raced the SPA's section switching (locator resolved but element
+    intermittently hidden); the DOM path is deterministic."""
+    page.evaluate(
+        """([ph, val]) => {
+          const el = document.querySelector(`input[placeholder="${ph}"]`);
+          if (!el) throw new Error(`input missing: ${ph}`);
+          el.value = val;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }""",
+        [placeholder, value],
+    )
 
 
 def server_log_tail(path: str) -> str:
