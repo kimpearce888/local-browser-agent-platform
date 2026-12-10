@@ -31,6 +31,189 @@ pub struct DriveRequest {
     pub session_id: LbapId,
     pub idempotency_key: Option<String>,
     pub skills: Vec<String>,
+    /// M10-02: the RESOLVED provider spec (resolve_provider ran in the
+    /// spawn task; a resolution failure force-fails the run there — the
+    /// worker never sees an unresolvable model).
+    pub model_spec_json: String,
+    /// M10-02: the provider id the slot scheduler keyed the permit on.
+    pub provider_id: String,
+    /// M10-03: the requested structured-output schema, forwarded to
+    /// browser-use (None = free-text result).
+    pub output_schema: Option<Value>,
+}
+
+/// M10-02: dynamic provider resolution (PSD §3.2 local-first, PSD §3.2
+/// vault-sealed remote keys). `LBAP_LLM_PROVIDER` names the provider:
+/// `custom` | `lm_studio` | `ollama` | `unsloth` (default: `lm_studio`;
+/// a bare `LBAP_LLM_BASE_URL` with no provider named keeps its old
+/// meaning — a custom OpenAI-compatible endpoint — so existing
+/// deployments are untouched). Returns the provider id (the slot
+/// scheduler's concurrency key) and the worker spec JSON. Failures are
+/// HONEST and list what is missing — never a fake success.
+pub async fn resolve_provider(
+    config: &crate::queries::ControlPlaneConfig,
+    secrets: Option<&crate::secrets::SecretsHandle>,
+    model: &str,
+) -> Result<(String, Value), String> {
+    let name = if model.trim().is_empty() {
+        std::env::var("LBAP_LLM_MODEL").unwrap_or_else(|_| "local-model".to_string())
+    } else {
+        model.to_string()
+    };
+    let provider = std::env::var("LBAP_LLM_PROVIDER")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| {
+            if std::env::var("LBAP_LLM_BASE_URL").is_ok() {
+                "custom".to_string()
+            } else {
+                "lm_studio".to_string()
+            }
+        });
+    let dialect = |env_key: &str, default: &str| {
+        let raw = std::env::var(env_key).unwrap_or_else(|_| default.to_string());
+        if raw != "openai" && raw != "anthropic" {
+            return Err(format!("{env_key} must be openai|anthropic, got {raw:?}"));
+        }
+        Ok(raw)
+    };
+    let spec = |base: String, key: String, dia: String| {
+        json!({
+            "model": name,
+            "base_url": base,
+            "api_key": key,
+            "dialect": dia,
+        })
+    };
+    match provider.as_str() {
+        "custom" => {
+            let base = std::env::var("LBAP_LLM_BASE_URL")
+                .ok()
+                .filter(|u| !u.trim().is_empty())
+                .ok_or_else(|| "provider 'custom' requires LBAP_LLM_BASE_URL".to_string())?;
+            let dia = dialect("LBAP_LLM_DIALECT", "openai")?;
+            let key = std::env::var("LBAP_LLM_API_KEY").unwrap_or_default();
+            Ok((provider, spec(base, key, dia)))
+        }
+        "lm_studio" => {
+            let dia = dialect("LBAP_LMSTUDIO_DIALECT", "openai")?;
+            let base = config.lm_studio_url.clone();
+            resolve_via_discovery(
+                agent_runtime::ProviderKind::LmStudio,
+                &base,
+                None,
+                &name,
+                dia,
+                "LM Studio",
+            )
+            .await
+            .map(|s| (provider, s))
+        }
+        "ollama" => {
+            let dia = dialect("LBAP_OLLAMA_DIALECT", "openai")?;
+            let base = config.ollama_url.clone();
+            resolve_via_discovery(
+                agent_runtime::ProviderKind::Ollama,
+                &base,
+                None,
+                &name,
+                dia,
+                "Ollama",
+            )
+            .await
+            .map(|s| (provider, s))
+        }
+        "unsloth" => {
+            let dia = dialect("LBAP_UNSLOTH_DIALECT", "openai")?;
+            let base = std::env::var("LBAP_UNSLOTH_URL")
+                .unwrap_or_else(|_| "https://api.unsloth.studio".to_string());
+            let loopback = agent_runtime::discovery::validate_loopback_url(&base).is_ok();
+            let secret_name = std::env::var("LBAP_UNSLOTH_VAULT_SECRET")
+                .unwrap_or_else(|_| "unsloth-api-key".to_string());
+            let handle = secrets.ok_or_else(|| {
+                "provider 'unsloth' requires the vault: no SecretsHandle on this state".to_string()
+            })?;
+            // The guard drops at the end of this block — the vault is
+            // sync-only state and must never be held across an await.
+            let key = {
+                let vault = handle
+                    .get_or_open()
+                    .map_err(|(_, body)| format!("vault unavailable: {}", body.0))?;
+                let vault = vault
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Resolve by NAME over the metadata list (ids are opaque).
+                let meta = vault
+                    .list()
+                    .map_err(|e| format!("vault list: {e}"))?
+                    .into_iter()
+                    .find(|m| m.name == secret_name)
+                    .ok_or_else(|| {
+                        format!(
+                            "provider 'unsloth' requires a vault secret named {secret_name:?} (create it via POST /api/v4/vault/secrets {{\"name\":\"{secret_name}\",\"kind\":\"credential\",\"value\":\"sk-unsloth-...\"}})"
+                        )
+                    })?;
+                let value = vault
+                    .get_value(&meta.id)
+                    .map_err(|e| format!("vault read {secret_name:?}: {e}"))?;
+                String::from_utf8_lossy(&value).trim().to_string()
+            };
+            if loopback {
+                // Local Unsloth Studio: discovery lists its real models.
+                return resolve_via_discovery(
+                    agent_runtime::ProviderKind::UnslothStudio,
+                    &base,
+                    Some(&key),
+                    &name,
+                    dia,
+                    "Unsloth Studio",
+                )
+                .await
+                .map(|s| (provider, s));
+            }
+            // Remote Unsloth (api.unsloth.studio): discovery is
+            // deliberately loopback-only (ADR-014); the requested model
+            // name rides as-is, the vault-sealed key is the Bearer, and
+            // the traffic crosses the egress policy gateway.
+            Ok((provider, spec(base, key, dia)))
+        }
+        other => Err(format!(
+            "LBAP_LLM_PROVIDER must be custom|lm_studio|ollama|unsloth, got {other:?}"
+        )),
+    }
+}
+
+/// M10-02: discovery-backed resolution for the LOCAL providers — the
+/// model is picked against what the server REALLY serves (requested id
+/// first, else the first discovered model); a dead server or an empty
+/// list is an honest resolution failure, never a stale env guess.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_via_discovery(
+    kind: agent_runtime::ProviderKind,
+    base: &str,
+    bearer: Option<&str>,
+    requested: &str,
+    dialect: String,
+    label: &str,
+) -> Result<Value, String> {
+    let models = agent_runtime::discovery::discover(kind, base, bearer)
+        .await
+        .map_err(|e| format!("{label} discovery at {base} failed: {e}"))?;
+    let picked = models
+        .iter()
+        .find(|m| m.model_id == requested)
+        .or_else(|| models.first())
+        .ok_or_else(|| {
+            format!(
+                "{label} at {base} serves no models (asked for {requested:?}); load one or pick another provider"
+            )
+        })?;
+    let resolved = agent_runtime::discovery::resolve_spec(
+        picked,
+        base,
+        agent_runtime::discovery::Dialect::parse(&dialect),
+    );
+    Ok(resolved.to_worker_json())
 }
 
 /// One driveable worker: the child leads its own process group (same
@@ -179,25 +362,6 @@ impl HostWorkerRuntime {
             .ok_or_else(|| format!("worker_dir {} has no parent", self.worker_dir.display()))
     }
 
-    fn model_spec(&self, model: &str) -> Value {
-        let base = std::env::var("LBAP_LLM_BASE_URL")
-            .unwrap_or_else(|_| format!("{}/v1", self.base_llm_url()));
-        let name = if model.trim().is_empty() {
-            std::env::var("LBAP_LLM_MODEL").unwrap_or_else(|_| "local-model".to_string())
-        } else {
-            model.to_string()
-        };
-        json!({
-            "model": name,
-            "base_url": base,
-            "api_key": std::env::var("LBAP_LLM_API_KEY").unwrap_or_else(|_| "local".to_string()),
-        })
-    }
-
-    fn base_llm_url(&self) -> String {
-        std::env::var("LBAP_LMSTUDIO_URL").unwrap_or_else(|_| "http://127.0.0.1:1234".to_string())
-    }
-
     /// Spawn the worker + serve its IPC session to completion. The run's
     /// terminal verdict is persisted by the pinned handler over IPC; a
     /// broken IPC surface force-fails the run honestly.
@@ -208,6 +372,24 @@ impl HostWorkerRuntime {
         followups: Vec<(String, Option<String>)>,
     ) -> Result<ServedOutcome, String> {
         let run_id_s = req.run_id.to_string();
+        // M10-02: callers that did not pre-resolve (the step/task
+        // runners) get dynamic provider resolution here; a failure
+        // force-fails the run honestly instead of hanging queued.
+        let (model_spec_json, _provider_id) = if req.model_spec_json.is_empty() {
+            match resolve_provider(&state.config, Some(&state.secrets), &req.model).await {
+                Ok((pid, spec)) => (spec.to_string(), pid),
+                Err(what) => {
+                    let _ = force_fail(
+                        &self.db,
+                        req.run_id,
+                        &format!("provider resolution failed: {what}"),
+                    );
+                    return Err(what);
+                }
+            }
+        } else {
+            (req.model_spec_json.clone(), req.provider_id.clone())
+        };
         // 1. Browser: the session's live tree, or a managed headless one.
         let cdp_http = self.ensure_session_browser(&state, req.session_id).await?;
         // 2. Session IPC: socket + one-time token under the run dir.
@@ -274,10 +456,7 @@ impl HostWorkerRuntime {
             server.token_file_path().display().to_string(),
         );
         session_env.insert("LBAP_SESSION_CDP_URL".to_string(), cdp_http.clone());
-        session_env.insert(
-            "LBAP_MODEL_SPEC_JSON".to_string(),
-            self.model_spec(&req.model).to_string(),
-        );
+        session_env.insert("LBAP_MODEL_SPEC_JSON".to_string(), model_spec_json);
         session_env.insert("LBAP_RUN_TASK".to_string(), req.task.clone());
         session_env.insert("LBAP_WORKER_KEEP_ALIVE".to_string(), "1".to_string());
         session_env.insert("UV_FROZEN".to_string(), "1".to_string());
@@ -655,6 +834,9 @@ impl RealStepRunner {
                     session_id: session.id,
                     idempotency_key: None,
                     skills: Vec::new(),
+                    model_spec_json: String::new(),
+                    provider_id: "test".to_string(),
+                    output_schema: None,
                 };
                 runtime
                     .drive_run(Arc::clone(&state), req, Vec::new())
@@ -752,6 +934,9 @@ impl RealTaskRunner {
                     session_id: session.id,
                     idempotency_key: None,
                     skills: Vec::new(),
+                    model_spec_json: String::new(),
+                    provider_id: "test".to_string(),
+                    output_schema: None,
                 };
                 runtime
                     .drive_run(Arc::clone(&state), req, Vec::new())
@@ -886,19 +1071,71 @@ mod tests {
         assert!(!rt.cancel("no-such-run"), "cancel of unknown run is false");
     }
 
-    #[test]
-    fn model_spec_prefers_the_request_model() {
+    #[tokio::test]
+    async fn resolve_provider_contract() {
+        // ONE test fn so the process-global provider env mutations stay
+        // sequential (parallel tests must not race these vars).
         let root = tempfile::tempdir().expect("tmp");
         let dir = root.path().join("host_worker");
         std::fs::create_dir_all(&dir).expect("dir");
         std::fs::write(dir.join("worker.py"), "# gate").expect("write");
         let cfg = config(Some(PathBuf::from("/usr/bin/uv")), Some(dir));
-        let rt = HostWorkerRuntime::from_config(fake_db(root.path()), &cfg, true).expect("some");
-        let spec = rt.model_spec("fixture-agent");
-        assert_eq!(spec["model"], "fixture-agent");
-        assert!(spec["base_url"].as_str().expect("url").ends_with("/v1"));
-        let fallback = rt.model_spec("  ");
-        assert_eq!(fallback["model"], "local-model");
+        let mut cfg = cfg;
+        cfg.lm_studio_url = "http://127.0.0.1:1234".to_string();
+        cfg.ollama_url = "http://127.0.0.1:11434".to_string();
+
+        // Back-compat: a bare LBAP_LLM_BASE_URL with no provider named
+        // keeps its old meaning (custom OpenAI-compatible endpoint).
+        std::env::set_var("LBAP_LLM_BASE_URL", "http://127.0.0.1:8919/v1");
+        std::env::remove_var("LBAP_LLM_PROVIDER");
+        let (pid, spec) = resolve_provider(&cfg, None, "fixture-agent")
+            .await
+            .expect("custom");
+        assert_eq!(pid, "custom");
+        assert_eq!(spec["base_url"], "http://127.0.0.1:8919/v1");
+        assert_eq!(spec["dialect"], "openai");
+
+        // An explicit provider name wins; an unknown one is refused with
+        // the full legal set (honest, not silent).
+        std::env::set_var("LBAP_LLM_PROVIDER", "wat");
+        let refused = resolve_provider(&cfg, None, "m")
+            .await
+            .expect_err("refused");
+        assert!(
+            refused.contains("custom|lm_studio|ollama|unsloth"),
+            "{refused}"
+        );
+        std::env::set_var("LBAP_LLM_PROVIDER", "custom");
+        std::env::set_var("LBAP_LLM_DIALECT", "bogus");
+        let bad_dialect = resolve_provider(&cfg, None, "m")
+            .await
+            .expect_err("dialect");
+        assert!(bad_dialect.contains("openai|anthropic"), "{bad_dialect}");
+        std::env::set_var("LBAP_LLM_DIALECT", "anthropic");
+        let (pid, spec) = resolve_provider(&cfg, None, "remote-model")
+            .await
+            .expect("custom anth");
+        assert_eq!(pid, "custom");
+        assert_eq!(spec["dialect"], "anthropic");
+
+        // Unsloth WITHOUT the vault secret: the honest error names the
+        // missing piece and the exact create command — never a fake spec.
+        std::env::set_var("LBAP_LLM_PROVIDER", "unsloth");
+        std::env::remove_var("LBAP_LLM_BASE_URL");
+        std::env::remove_var("LBAP_LLM_DIALECT");
+        let missing = resolve_provider(&cfg, None, "qwen3")
+            .await
+            .expect_err("no secrets handle");
+        assert!(missing.contains("vault"), "{missing}");
+
+        // Local-first default with NOTHING configured: lm_studio is the
+        // provider and a dead server is an honest discovery failure.
+        std::env::remove_var("LBAP_LLM_PROVIDER");
+        let dead = resolve_provider(&cfg, None, "qwen3")
+            .await
+            .expect_err("dead lm studio");
+        assert!(dead.contains("discovery"), "{dead}");
+        std::env::remove_var("LBAP_LLM_BASE_URL");
     }
 
     // ------------------------------------------------- M10-01 sandbox

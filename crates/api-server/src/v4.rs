@@ -466,20 +466,59 @@ async fn create_run(
     // the run in the background — the 201 still returns `queued` (the
     // SDK poll contract); events/usage/verdict stream in over IPC.
     if let Some(worker) = state.browser_rt.worker() {
-        let drive = crate::runner::DriveRequest {
-            run_id: run.id,
-            task: task.clone(),
-            model: model.clone(),
-            session_id: session.id,
-            idempotency_key: body
-                .get("idempotencyKey")
-                .and_then(Value::as_str)
-                .map(String::from),
-            skills: skill_names.clone(),
-        };
         let drive_state = Arc::clone(&state);
         let drive_worker = Arc::clone(&worker);
+        let drive_model = model.clone();
+        let drive_skills = skill_names.clone();
+        let drive_run_id = run.id;
+        let drive_session = session.id;
+        let drive_idem = body
+            .get("idempotencyKey")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let drive_output_schema = body.get("outputSchema").cloned();
         tokio::spawn(async move {
+            // M10-02: resolve the provider BEFORE driving (a resolution
+            // failure force-fails the run with the HONEST reason — the
+            // run never hangs queued behind a bad spec). The slot
+            // scheduler permit (RAII) is held across the whole drive.
+            let (provider_id, spec) = match crate::runner::resolve_provider(
+                &drive_state.config,
+                Some(&drive_state.secrets),
+                &drive_model,
+            )
+            .await
+            {
+                Ok(resolved) => resolved,
+                Err(what) => {
+                    eprintln!("lbap: run {drive_run_id} provider resolution failed: {what}");
+                    let _ = crate::runner::force_fail(
+                        &drive_state.db,
+                        drive_run_id,
+                        &format!("provider resolution failed: {what}"),
+                    );
+                    return;
+                }
+            };
+            let scheduler = drive_state.slot_scheduler.get().cloned();
+            // Acquire BEFORE the drive: turns against one
+            // (provider, model) queue here by design (local servers
+            // serve one turn at a time — SlotSchedulerConfig).
+            let _permit = match &scheduler {
+                Some(sched) => Some(sched.acquire(&provider_id, &drive_model).await),
+                None => None, // test states without a scheduler: honest skip
+            };
+            let drive = crate::runner::DriveRequest {
+                run_id: drive_run_id,
+                task: task.clone(),
+                model: drive_model,
+                session_id: drive_session,
+                idempotency_key: drive_idem,
+                skills: drive_skills,
+                model_spec_json: spec.to_string(),
+                provider_id,
+                output_schema: drive_output_schema,
+            };
             if let Err(what) = drive_worker.drive_run(drive_state, drive, Vec::new()).await {
                 eprintln!("lbap: run drive failed: {what}");
             }
