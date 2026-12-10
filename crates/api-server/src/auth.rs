@@ -58,7 +58,16 @@ fn read_urandom(buf: &mut [u8]) -> std::io::Result<()> {
 
 /// Whether the middleware enforces anything at all.
 pub fn auth_enabled(state: &ControlPlaneState) -> bool {
-    state.auth.api_key.is_some()
+    live_key(state).is_some()
+}
+
+/// The LIVE key (rotate swaps it without a restart).
+pub fn live_key(state: &ControlPlaneState) -> Option<String> {
+    state
+        .api_key
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Middleware: the single gate over the whole control-plane router.
@@ -67,7 +76,7 @@ pub async fn authorize(
     req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let Some(expected) = state.auth.api_key.clone() else {
+    let Some(expected) = live_key(&state) else {
         return next.run(req).await; // OFF — no key configured.
     };
 

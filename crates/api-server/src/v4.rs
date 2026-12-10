@@ -121,6 +121,47 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
             "/api/v4/workspaces/{workspace_id}/files/download",
             get(download_workspace_file),
         )
+        // M11-02: per-file download by ROW id (the Files pane icon) and
+        // the whole-workspace ZIP (`Download all`).
+        .route(
+            "/api/v4/workspaces/{workspace_id}/files/{file_id}/download",
+            get(crate::v4b::download_workspace_file_by_id),
+        )
+        .route(
+            "/api/v4/workspaces/{workspace_id}/archive.zip",
+            get(crate::v4b::download_workspace_archive),
+        )
+        // M11-02: the Studio provider registry + qualification.
+        .route(
+            "/api/v1/providers",
+            get(crate::providers::list_providers).post(crate::providers::upsert_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}",
+            delete(crate::providers::delete_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}/qualify",
+            post(crate::providers::qualify_provider),
+        )
+        .route(
+            "/api/v1/providers/models",
+            get(crate::providers::aggregate_models),
+        )
+        // M11-02: the locally-scoped API key for SDK/CLI/MCP quick access.
+        .route(
+            "/api/v1/local-api-key",
+            get(crate::providers::get_local_api_key),
+        )
+        .route(
+            "/api/v1/local-api-key/rotate",
+            post(crate::providers::rotate_local_api_key),
+        )
+        // M11-02: the multi-turn chat timeline (Studio center pane).
+        .route(
+            "/api/v4/sessions/{session_id}/timeline",
+            get(crate::providers::session_timeline),
+        )
         // browsers (map onto durable sessions with browser metadata)
         .route(
             "/api/v4/browsers",

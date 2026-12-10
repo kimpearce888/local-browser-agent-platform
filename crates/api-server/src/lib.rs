@@ -24,6 +24,7 @@ pub mod auth;
 pub mod canary_boot;
 pub mod challenge;
 pub mod integrations_oauth;
+pub mod providers;
 pub mod queries;
 pub mod recordings;
 pub mod runner;
@@ -209,6 +210,18 @@ pub fn control_plane_router_in(data_root: std::path::PathBuf) -> Result<Router, 
         &config,
         browser_rt.executable.is_some(),
     );
+    // M11-02: the local API key — env wins, then the persisted kv. A
+    // key present at boot turns the gate ON (see auth::authorize).
+    let boot_key = std::env::var("LBAP_API_KEY")
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .or_else(|| {
+            storage::LocalConfig::get(&db, crate::providers::LOCAL_API_KEY_CONFIG)
+                .ok()
+                .flatten()
+        });
+    let api_key_handle = Arc::new(std::sync::RwLock::new(boot_key));
     let real_step = worker_runtime.as_ref().map(|w| {
         Arc::new(crate::runner::RealStepRunner {
             runtime: Arc::clone(w),
@@ -235,6 +248,7 @@ pub fn control_plane_router_in(data_root: std::path::PathBuf) -> Result<Router, 
     };
     let state = Arc::new(queries::ControlPlaneState {
         auth: crate::auth::AuthConfig::from_env(),
+        api_key: api_key_handle,
         db,
         config,
         meta: ServerMeta::current(),

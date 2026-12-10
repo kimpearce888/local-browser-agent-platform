@@ -159,6 +159,10 @@ pub struct ControlPlaneState {
     /// M11-01: lean single-user API-key auth (see auth.rs) — OFF
     /// unless `LBAP_API_KEY` is configured (local-first default).
     pub auth: crate::auth::AuthConfig,
+    /// M11-02: the LIVE local API key behind the gate — RwLock because
+    /// POST /api/v1/local-api-key/rotate swaps it without a restart.
+    /// `Some(k)` = the gate is ON (see auth::authorize).
+    pub api_key: Arc<std::sync::RwLock<Option<String>>>,
 }
 
 /// Build the full read-model router and merge it over the base router,
@@ -686,6 +690,7 @@ mod tests {
         (
             Arc::new(ControlPlaneState {
                 auth: crate::auth::AuthConfig::off(),
+                api_key: Default::default(),
                 db: Arc::new(db),
                 browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,
@@ -743,6 +748,7 @@ mod tests {
         };
         let state = Arc::new(ControlPlaneState {
             auth: crate::auth::AuthConfig::off(),
+            api_key: Default::default(),
             db: Arc::new(db),
             browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
             config,
@@ -812,6 +818,7 @@ mod tests {
             config.worker_dir = Some(dir.path().join("host_worker"));
             let doc = diagnostics_payload(&ControlPlaneState {
                 auth: crate::auth::AuthConfig::off(),
+                api_key: Default::default(),
                 db: Arc::clone(&state.db),
                 browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
                 config,

@@ -3263,3 +3263,262 @@ mod tests {
         );
     }
 }
+
+// --------------------------------------------------- M11-02: studio hooks
+
+/// Bind a session to a workspace (creating the default one when the
+/// session has none) — the Files pane's stable anchor across turns.
+fn session_workspace(
+    state: &ControlPlaneState,
+    session_id: LbapId,
+) -> Result<LbapId, (StatusCode, Json<Value>)> {
+    let session = SessionStore::get(&state.db, session_id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("session"))?;
+    if let Some(ws) = session.workspace_id {
+        return Ok(ws);
+    }
+    let ws =
+        WorkspaceStore::create_default(&state.db, None, Some("session workspace")).map_err(err)?;
+    storage::SessionStore::bind_workspace(&state.db, session_id, ws.id).map_err(err)?;
+    std::fs::create_dir_all(workspace_root(state, ws.id)).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("workspace dir: {e}")})),
+        )
+    })?;
+    Ok(ws.id)
+}
+
+/// Mirror NEW/CHANGED files from the run workspace directory (the
+/// worker's HOME — `outputs/`, `MEMORY.md`, …) into the session's
+/// workspace: bytes under `workspaces/<ws_id>/<rel>`, rows upserted
+/// with exact size, MIME and SHA-256. Called after every turn AND
+/// lazily before any Files listing, so the pane is always honest.
+pub fn sync_run_workspace_to_session(
+    state: &ControlPlaneState,
+    session_id: LbapId,
+    run_workspace_dir: &std::path::Path,
+) -> Result<LbapId, String> {
+    let ws_id = session_workspace(state, session_id)
+        .map_err(|(_, e)| e.0.as_str().unwrap_or("workspace bind failed").to_string())?;
+    let ws_root = workspace_root(state, ws_id);
+    // The run dir also carries harness plumbing that is NOT a workspace
+    // file — skip it outright.
+    const SKIP: &[&str] = &[
+        "ipc.sock",
+        "ipc.token",
+        "worker.log",
+        "worker_launch.py",
+        "skills",
+    ];
+    let mut stack = vec![run_workspace_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let rel = match path.strip_prefix(run_workspace_dir) {
+                Ok(r) => r.to_string_lossy().to_string(),
+                Err(_) => continue,
+            };
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            // Byte copy (atomic) under the workspace root.
+            let physical = ws_root.join(&rel);
+            if let Some(parent) = physical.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if physical.exists() {
+                if let Ok(existing) = std::fs::read(&physical) {
+                    if existing == bytes {
+                        continue; // unchanged — no churn
+                    }
+                }
+            }
+            let tmp = physical.with_extension(format!(".sync-{}", std::process::id()));
+            if std::fs::write(&tmp, &bytes).is_err() {
+                continue;
+            }
+            if std::fs::rename(&tmp, &physical).is_err() {
+                continue;
+            }
+            let mime = mime_for_path(&name);
+            let sha = sha256_hex(&bytes);
+            let _ = WorkspaceStore::add_file(
+                &state.db,
+                ws_id,
+                &rel,
+                bytes.len() as i64,
+                Some(&mime),
+                Some(&sha),
+                core_domain::FileProvenance::Download,
+            );
+        }
+    }
+    Ok(ws_id)
+}
+
+/// Sync every run's workspace for this session (the lazy path used by
+/// the Files/archive endpoints so late worker writes still surface).
+pub fn sync_session_runs(state: &ControlPlaneState, session_id: LbapId) {
+    let runs =
+        storage::RunStore::list(&state.db, Some(&crate::v4::project_id()), 500).unwrap_or_default();
+    for run in runs.into_iter().filter(|r| r.session_id == session_id) {
+        let dir = state
+            .config
+            .data_root
+            .join("worker-runs")
+            .join(run.id.to_string());
+        if dir.is_dir() {
+            let _ = sync_run_workspace_to_session(state, session_id, &dir);
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn mime_for_path(name: &str) -> String {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "txt" => "text/plain",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+/// GET /api/v4/workspaces/{id}/files/{file_id}/download — raw bytes by
+/// ROW id (the Files pane's per-file icon) with honest Content-Type +
+/// Content-Disposition.
+pub async fn download_workspace_file_by_id(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath((workspace_id, file_id)): AxumPath<(String, String)>,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    use axum::response::Response;
+    let ws = parse_id(&workspace_id)?;
+    let fid = parse_id(&file_id)?;
+    let row = WorkspaceStore::get_file_by_id(&state.db, ws, fid)
+        .map_err(err)?
+        .ok_or_else(|| not_found("file"))?;
+    let physical = workspace_root(&state, ws).join(&row.path);
+    let bytes = std::fs::read(&physical).map_err(|e| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("file bytes unreadable: {e}")})),
+        )
+    })?;
+    let content_type = row
+        .content_type
+        .clone()
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+    let disposition = file_disposition(&row.path);
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", content_type)
+        .header("content-length", bytes.len())
+        .header("content-disposition", disposition)
+        .body(axum::body::Body::from(bytes))
+        .unwrap())
+}
+
+fn file_disposition(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or("file");
+    format!("attachment; filename=\"{name}\"")
+}
+
+/// GET /api/v4/workspaces/{id}/archive.zip — REAL ZIP stream of the
+/// whole workspace (the Files pane's `Download all`).
+pub async fn download_workspace_archive(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(workspace_id): AxumPath<String>,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    use axum::response::Response;
+    use std::io::{Read as _, Write as _};
+    let ws = parse_id(&workspace_id)?;
+    WorkspaceStore::get(&state.db, ws)
+        .map_err(err)?
+        .ok_or_else(|| not_found("workspace"))?;
+    let root = workspace_root(&state, ws);
+    let mut entries: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(read) = std::fs::read_dir(&dir) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    if let Ok(rel) = path.strip_prefix(&root) {
+                        entries.push((rel.to_string_lossy().to_string(), path));
+                    }
+                }
+            }
+        }
+    }
+    entries.sort();
+    let mut bytes = Vec::<u8>::new();
+    {
+        let cursor = std::io::Cursor::new(&mut bytes);
+        let mut zip = zip::ZipWriter::new(cursor);
+        let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (rel, path) in &entries {
+            if zip.start_file(rel.clone(), options).is_err() {
+                continue;
+            }
+            if let Ok(mut f) = std::fs::File::open(path) {
+                let mut chunk = Vec::new();
+                if f.read_to_end(&mut chunk).is_ok() {
+                    let _ = zip.write_all(&chunk);
+                }
+            }
+        }
+        let _ = zip.finish();
+    }
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "application/zip")
+        .header("content-length", bytes.len())
+        .header(
+            "content-disposition",
+            format!("attachment; filename=\"workspace-{ws}.zip\""),
+        )
+        .body(axum::body::Body::from(bytes))
+        .unwrap())
+}

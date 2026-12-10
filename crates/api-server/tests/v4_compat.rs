@@ -165,6 +165,7 @@ fn env() -> TestEnv {
     };
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -1341,6 +1342,7 @@ fn skills_env(dir: &tempfile::TempDir) -> axum::Router {
     let config = m2_06_config(dir, None, 3_600);
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -1568,6 +1570,7 @@ async fn share_ttl_expiry_is_enforced_at_read_time() {
     };
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -1626,6 +1629,7 @@ async fn share_of_a_live_browser_session_exposes_the_real_viewer() {
     };
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -1870,6 +1874,7 @@ async fn challenge_detection_classifies_widget_bot_wall_and_none_with_real_chrom
     let config = m2_06_config(&dir, Some(executable), 3_600);
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2025,6 +2030,7 @@ async fn challenge_handoff_flow_and_solver_without_adapter_are_honest() {
     let config = m2_06_config(&dir, Some(executable), 3_600);
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2175,6 +2181,7 @@ async fn challenge_solver_adapter_dispatch_and_honest_502() {
     config.captcha_solver_url = Some(format!("http://127.0.0.1:{solver_port}/solve"));
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2240,6 +2247,7 @@ async fn challenge_solver_adapter_dispatch_and_honest_502() {
     config_bad.captcha_solver_url = Some(format!("http://127.0.0.1:{bad_port}/solve"));
     let state_bad = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config_bad),
         config: config_bad,
@@ -2292,6 +2300,7 @@ async fn challenge_no_live_tree_and_unknown_session_are_honest() {
     let config = m2_06_config(&dir, None, 3_600);
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2360,6 +2369,7 @@ async fn live_url_serves_the_real_screencast_for_the_session() {
     let config = m2_06_config(&dir, Some(executable), 3_600);
     let state = Arc::new(api_server::queries::ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: Arc::new(Db::open_in_memory().expect("db")),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2487,6 +2497,7 @@ async fn timeout_reaper_reaps_expired_trees_and_marks_them_durably() {
     let config = m2_06_config(&dir, Some(executable.clone()), 0);
     let state = Arc::new(api_server::queries::ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: Arc::new(Db::open_in_memory().expect("db")),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2540,6 +2551,7 @@ async fn reaper_leaves_young_trees_and_plain_sessions_alone() {
     let config = m2_06_config(&dir, Some(executable), 3_600);
     let state = Arc::new(api_server::queries::ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: Arc::new(Db::open_in_memory().expect("db")),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2604,6 +2616,7 @@ async fn browser_sessions_launch_real_chromium_and_stop_durably() {
     };
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,
@@ -2771,6 +2784,7 @@ async fn restricted_mode_refuses_root_chromium_launch_honestly() {
     };
     let state = Arc::new(ControlPlaneState {
         auth: api_server::auth::AuthConfig::off(),
+        api_key: Default::default(),
         db: db.clone(),
         browser_rt: api_server::v4b::BrowserRuntimeState::from_config(&config),
         config,

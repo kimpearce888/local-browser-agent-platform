@@ -415,6 +415,35 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         CREATE INDEX IF NOT EXISTS idx_team_artifacts_team ON team_artifacts(team_id);
         "#,
     ),
+    (
+        14,
+        // M11-02: the Studio provider registry (multi-provider model
+        // sources resolved per-run WITHOUT env restarts) + the local
+        // config kv (the local API key and other operator-scoped
+        // settings live here, never in a user directory — the multi-user
+        // IAM plane is gone).
+        r#"
+        CREATE TABLE IF NOT EXISTS provider_registry (
+            id            TEXT PRIMARY KEY,
+            name          TEXT NOT NULL,
+            kind          TEXT NOT NULL,
+            base_url      TEXT NOT NULL,
+            dialect       TEXT NOT NULL DEFAULT 'openai',
+            model_ids     TEXT NOT NULL DEFAULT '[]',
+            vault_secret  TEXT,
+            qualified_at  TEXT,
+            qualification TEXT NOT NULL DEFAULT '{}',
+            created_at    TEXT NOT NULL,
+            updated_at    TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS local_config (
+            key        TEXT PRIMARY KEY,
+            value      TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        "#,
+    ),
 ];
 
 /// Apply all pending migrations inside one transaction per migration.

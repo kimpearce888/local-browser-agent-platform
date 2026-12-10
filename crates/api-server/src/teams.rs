@@ -567,6 +567,7 @@ mod tests {
         (
             StdArc::new(ControlPlaneState {
                 auth: crate::auth::AuthConfig::off(),
+                api_key: Default::default(),
                 db: StdArc::new(db),
                 browser_rt: BrowserRuntimeState::from_config(&config),
                 config,

@@ -500,6 +500,13 @@ impl HostWorkerRuntime {
             server.token_file_path().display().to_string(),
         );
         session_env.insert("LBAP_SESSION_CDP_URL".to_string(), cdp_http.clone());
+        // M11-02: the run workspace IS the worker's HOME — naming it
+        // explicitly lets the agent (and the fixture) write outputs into
+        // a directory the server later syncs into the session workspace.
+        session_env.insert(
+            "LBAP_WORKSPACE_DIR".to_string(),
+            session_dir.display().to_string(),
+        );
         // M10-07: browser-harness builds its runtime socket under
         // $BH_RUNTIME_DIR — under the default XDG path that socket exceeds
         // the OS 107-byte limit inside the long per-run workspace and the
@@ -619,6 +626,19 @@ impl HostWorkerRuntime {
             handle.stop().await;
         }
         let outcome = served.map_err(|e| e.to_string())?;
+        // M11-02: mirror the run workspace into the session workspace
+        // (Files pane / archive.zip) — even on a polite client exit the
+        // agent may have written outputs worth surfacing.
+        {
+            let dir = state
+                .config
+                .data_root
+                .join("worker-runs")
+                .join(req.run_id.to_string());
+            if dir.is_dir() {
+                let _ = crate::v4b::sync_run_workspace_to_session(&state, req.session_id, &dir);
+            }
+        }
         // 7. Force-fail ONLY on a broken IPC surface: a polite
         //    Shutdown/ClientClosed means the worker persisted its own
         //    verdict; a protocol error means the session never completed.

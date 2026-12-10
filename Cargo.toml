@@ -46,7 +46,6 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
-hex = "0.4.3"
 
 axum = { version = "0.8", features = ["ws", "multipart"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process"] }
