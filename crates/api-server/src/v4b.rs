@@ -204,13 +204,34 @@ impl BrowserRuntimeState {
         // page target; Network.enable per handed-out session captures all
         // tabs (entries merge: keyed by requestId, not sessionId). The
         // gateway dies with the pump — the stop funnel aborts the task.
-        let gateway = match browser_runtime::cdp::gateway::CdpGateway::connect(&browser_ws_url)
-            .await
-        {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!("lbap: har capture for {session_id}: browser gateway connect failed (non-fatal): {e}");
-                return;
+        // The browser DevTools socket may not accept yet when the pump
+        // starts (launch races the DevTools server bind) — retry a few
+        // times before giving up honestly (M11-06: the walkthrough HAR
+        // gate lost this race intermittently).
+        let gateway = {
+            let mut last_err = String::new();
+            let mut connected = None;
+            for attempt in 0..5 {
+                match browser_runtime::cdp::gateway::CdpGateway::connect(&browser_ws_url).await {
+                    Ok(g) => {
+                        connected = Some(g);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            400 * (attempt + 1),
+                        ))
+                        .await;
+                    }
+                }
+            }
+            match connected {
+                Some(g) => g,
+                Err(_) => {
+                    eprintln!("lbap: har capture for {session_id}: browser gateway connect failed (non-fatal): {last_err}");
+                    return;
+                }
             }
         };
         let collector = Arc::new(Mutex::new(browser_runtime::har::HarCollector::new()));

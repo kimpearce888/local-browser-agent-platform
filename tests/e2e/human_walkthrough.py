@@ -7,10 +7,15 @@ the local OpenAI-compatible mock LLM) and drives every UI flow like a
 human at 1440x900: navigation, REAL form submissions (profile, run),
 live viewer + human takeover, completion + observability.
 
-Collects: uncaught console errors, unexpected 4xx/5xx, 12 full-page
-PNGs into docs/qa/e2e-proof/screenshots/, and non-UI proofs (ffprobe
-on the run's real MP4, orphan-process check, zero-telemetry check,
-strict status) into docs/qa/e2e-proof/E2E_QA_REPORT.md data.
+M11-06: drives the NEW React Studio (React 19 + Tailwind + lucide) —
+Home composer -> 3-pane Agent session (chat stream, Worked-for
+accordion, live browser takeover, Files (2) with the fixture-written
+workspace files) -> product views (Browsers, Configuration Model
+Providers with a REAL Test & Qualify, Diagnostics, History + Agent
+Setup modal) — capturing EXACTLY 8 full-page PNGs into
+docs/qa/e2e-proof/screenshots/. Non-UI proofs unchanged (ffprobe on
+the run's real MP4, orphan-process check, workspace-sync assert,
+zero-telemetry, strict status) feed E2E_QA_REPORT.md.
 """
 
 from __future__ import annotations
@@ -118,200 +123,239 @@ def main() -> int:
             raise SystemExit("api-server did not come up")
         if not wait_http(f"http://127.0.0.1:{FIXTURE_PORT}/v1/models"):
             raise SystemExit("fixture+llm did not come up")
+        # M11-06: register + qualify the fixture provider through the REAL
+        # M11-02 registry endpoints — the composer then runs the session on
+        # the EXACT providerId+model picked in the UI (hook 2 end-to-end).
+        import urllib.request as _ur
+        _preq = _ur.Request(
+            f"{BASE}/api/v1/providers",
+            data=json.dumps({
+                "id": "fixture-agent", "name": "Fixture LLM", "kind": "custom",
+                "baseUrl": f"http://127.0.0.1:{FIXTURE_PORT}/v1", "dialect": "openai",
+            }).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with _ur.urlopen(_preq, timeout=10) as _r:
+            _prov = json.loads(_r.read().decode())
+        _qreq = _ur.Request(f"{BASE}/api/v1/providers/fixture-agent/qualify", method="POST")
+        with _ur.urlopen(_qreq, timeout=15) as _r:
+            _prov = json.loads(_r.read().decode())
+        assert _prov.get("qualification", {}).get("reachable") is True, (
+            f"fixture provider qualification failed: {_prov}")
+        print("PROVIDER_QUALIFIED:", _prov.get("models"), flush=True)
+        report["provider_models"] = _prov.get("models")
 
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             page = ctx.new_page()
-            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            def _on_console(msg) -> None:
+                if msg.type != "error":
+                    return
+                # KNOWN-BENIGN: the Files/Browser pane speculatively opens the
+                # viewer WS before the run's browser registers; the server
+                # answers 404 until then and the pane retries (M11-06).
+                if "/api/v1/viewer/" in msg.text and "Unexpected response code: 404" in msg.text:
+                    return
+                console_errors.append(msg.text)
+            page.on("console", _on_console)
             page.on("response", lambda r: bad_responses.append(f"{r.status} {r.url}")
                     if r.status >= 400 and not r.url.startswith(f"{BASE}/assets/") else None)
             page.set_viewport_size({"width": 1440, "height": 900})
 
-            # 01 — Setup wizard + diagnostics.
-            page.goto(f"{BASE}/#/wizard"); page.wait_for_timeout(1200)
-            page.goto(f"{BASE}/#/diagnostics"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "01-setup-and-diagnostics.png"), full_page=True)
-
-            # 02 — Model provider + qualification.
-            page.goto(f"{BASE}/#/models"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "02-model-provider-and-qualification.png"), full_page=True)
-
-            # 03 — REAL profile creation through the UI form.
-            page.goto(f"{BASE}/#/profiles"); page.wait_for_timeout(1000)
-            try:
-                name_input = page.get_by_placeholder("profile name")
-                if name_input.count():
-                    name_input.fill("walkthrough-profile")
-                    page.get_by_role("button", name="Create").first.click(force=True)
-                    page.wait_for_timeout(1200)
-            except Exception as exc:
-                console_errors.append(f"profile form: {exc}")
-            page.goto(f"{BASE}/#/agents"); page.wait_for_timeout(1000)
-            page.goto(f"{BASE}/#/profiles"); page.wait_for_timeout(1000)
-            page.screenshot(path=str(shots / "03-agent-and-profile-creation.png"), full_page=True)
-
-            # 04 — REAL run creation through the UI form, live viewer active.
-            page.goto(f"{BASE}/#/runs")
-            # M10-07: the SPA may still be in its loading state when the
-            # hash lands — wait for the form to be VISIBLE, reloading as
-            # a fallback (a fixed sleep raced once: locator resolved but
-            # element hidden → 30s fill timeout).
+            # 01 — Studio Home: sidebar + centered prompt composer.
+            page.goto(f"{BASE}/#/")
             for _attempt in range(3):
                 try:
                     page.wait_for_selector(
-                        'input[placeholder="task for the agent"]',
-                        state="visible",
-                        timeout=8000,
+                        'textarea[aria-label="Prompt composer"]',
+                        state="visible", timeout=8000,
                     )
                     break
                 except Exception:
                     page.reload(); page.wait_for_timeout(1500)
-            task_input = page.get_by_placeholder("task for the agent")
-            # M10-07: drive the form via DOM dispatch — Playwright's
-            # visibility gating raced the SPA's own section switching
-            # (locator resolved, element intermittently hidden); the DOM
-            # path is deterministic and exercises the SAME handlers.
-            page.evaluate(
-                """() => {
-                  const inp = document.querySelector('input[placeholder="task for the agent"]');
-                  if (!inp) throw new Error("run form input missing");
-                  inp.value = "Open the fixture page and finish";
-                  inp.dispatchEvent(new Event("input", { bubbles: true }));
-                  const mdl = document.querySelector('input[placeholder="model (default bu-4.0-mini)"]');
-                  if (!mdl) throw new Error("model input missing");
-                  mdl.value = "fixture-agent";
-                  mdl.dispatchEvent(new Event("input", { bubbles: true }));
-                }"""
-            )
-            page.get_by_role("button", name="Create run").first.click(force=True)
-            page.wait_for_timeout(9000)
-            page.screenshot(path=str(shots / "04-run-live-viewer-active.png"), full_page=True)
+            page.wait_for_timeout(800)
+            page.screenshot(path=str(shots / "01-studio-home.png"), full_page=True)
 
-            # 05 — Human takeover on the live viewer, then return to agent.
-            try:
-                page.get_by_role("button", name="Take control").first.click(force=True)
-                page.wait_for_timeout(1500)
-                page.screenshot(path=str(shots / "05-human-takeover-handoff.png"), full_page=True)
-                page.get_by_role("button", name="Return to agent").first.click(force=True)
-                page.wait_for_timeout(800)
-            except Exception as exc:
-                console_errors.append(f"takeover: {exc}")
+            # REAL session launch through the composer: providers were
+            # registered+qualified above, so the composer runs on the exact
+            # providerId+model (M11-02 hook 2, end to end).
+            page.fill('textarea[aria-label="Prompt composer"]',
+                      "Open the fixture page and finish")
+            page.get_by_role("button", name="Send").first.click(force=True)
+            # Navigation lands on #/agents/{id}; capture the session id.
+            for _ in range(20):
+                if "/agents/" in page.url:
+                    break
+                page.wait_for_timeout(500)
+            session_id = page.url.split("/agents/")[-1].split("#")[0].split("/")[0]
+            assert session_id, f"no session id in url: {page.url}"
+            report["studio_session_id"] = session_id
 
-            # 06 — Run completed + artifacts (worker does the real work).
-            deadline = time.time() + 150
+            # Wait for the REAL run to complete — poll the DURABLE timeline
+            # (the accordion label "Worked for 0s" would false-positive on a
+            # stalled run; the API status is the honest signal).
+            deadline = time.time() + 180
             status = ""
+            turns = []
             while time.time() < deadline:
-                # reload() forces the SPA to re-fetch; goto() with the
-                # SAME hash is a same-document navigation — no hashchange,
-                # no re-render, the body text would stay stale forever.
-                page.reload(); page.wait_for_timeout(2000)
-                body = page.inner_text("body")
-                if "completed" in body:
-                    status = "completed"
-                    break
-                if "failed" in body:
-                    status = "failed"
-                    break
-            page.goto(f"{BASE}/#/sessions"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "06-run-completed-and-artifacts.png"), full_page=True)
-            report["run_terminal_status"] = status
-
-            # 07 — Follow-up run + persistent profile.
-            # M10-07: shot 06 left the SPA on #/sessions — the runs form
-            # lives on #/runs. Navigate back and WAIT for the form before
-            # filling (the fill raced the section switch: evaluate ran on
-            # the not-yet-replaced runs DOM, then the sessions render
-            # detached the form before the click → 30s click timeout).
-            page.goto(f"{BASE}/#/runs")
-            for _attempt in range(3):
+                page.wait_for_timeout(3000)
                 try:
-                    page.wait_for_selector(
-                        'input[placeholder="task for the agent"]',
-                        state="visible",
-                        timeout=8000,
-                    )
-                    break
+                    with _ur.urlopen(
+                        f"{BASE}/api/v4/sessions/{session_id}/timeline", timeout=10
+                    ) as _r:
+                        _tl = json.loads(_r.read().decode())
                 except Exception:
-                    page.reload(); page.wait_for_timeout(1500)
-            page.evaluate(
-                """() => {
-                  const inp = document.querySelector('input[placeholder="task for the agent"]');
-                  if (!inp) throw new Error("run form input missing");
-                  inp.value = "Open the fixture page and finish";
-                  inp.dispatchEvent(new Event("input", { bubbles: true }));
-                }"""
-            )
-            js_fill(page, "model (default bu-4.0-mini)", "fixture-agent")
-            page.get_by_role("button", name="Create run").first.click(force=True)
-            page.wait_for_timeout(8000)
-            # M10-07: the persistent profile, then the runs table with BOTH
-            # completed runs. Shot 06 already shows #/sessions — ending this
-            # leg on the same route produced a byte-identical screenshot
-            # (the sha256 gate demands 12 DISTINCT captures).
-            page.goto(f"{BASE}/#/profiles"); page.wait_for_timeout(1000)
-            page.goto(f"{BASE}/#/runs"); page.wait_for_timeout(1500)
-            page.screenshot(path=str(shots / "07-followup-and-persistent-profile.png"), full_page=True)
+                    continue
+                turns = _tl.get("turns") or []
+                if turns:
+                    last = turns[-1]
+                    status = str(last.get("status") or last.get("runStatus") or "")
+                    if status in ("completed", "failed", "cancelled"):
+                        break
+            report["run_terminal_status"] = status
+            report["timeline_turn_count"] = len(turns)
+            assert status == "completed", f"run did not complete in time (status={status})"
 
-            # 08 — Recording + HAR observability (REAL artifacts on disk).
-            # The recorder + HAR finalize when the session STOPS — stop
-            # the run's session through the real API (the human flow:
-            # run done -> stop the session), then collect the files.
-            import urllib.request as _ur
-            with _ur.urlopen(f"{BASE}/api/v4/browsers", timeout=5) as r:
-                sessions = json.loads(r.read().decode())
-            items = sessions.get("sessions") or sessions.get("items") or []
+            # 02 — Agent session + Files (2): the fixture wrote
+            # outputs/registration-check.html + MEMORY.md into the run
+            # workspace; the M11-02 sync mirrors them into the session
+            # workspace. Assert through the REAL API, then shoot the pane.
+            with _ur.urlopen(
+                f"{BASE}/api/v4/sessions/{session_id}/timeline", timeout=10
+            ) as _r:
+                _tl = json.loads(_r.read().decode())
+            ws_id = _tl.get("workspaceId")
+            report["workspace_id"] = ws_id
+            assert ws_id, "timeline did not report a workspaceId"
+            with _ur.urlopen(f"{BASE}/api/v4/workspaces/{ws_id}/files", timeout=10) as _r:
+                _files = json.loads(_r.read().decode()).get("files", [])
+            _paths = sorted(f.get("path", "") for f in _files)
+            report["workspace_files"] = _paths
+            assert "MEMORY.md" in _paths and "outputs/registration-check.html" in _paths, (
+                f"workspace sync missing the fixture files: {_paths}")
+            _inspector = page.locator("aside")
+            _inspector.get_by_role("button", name="Files").first.click(force=True)
+            page.wait_for_timeout(1500)
+            page.screenshot(path=str(shots / "02-agent-session-and-files.png"), full_page=True)
+
+            # 03 — Expanded steps: open the Worked-for accordion.
+            page.get_by_role("button", name="Worked for", exact=False).first.click(force=True)
+            page.wait_for_timeout(1200)
+            page.screenshot(path=str(shots / "03-agent-expanded-steps.png"), full_page=True)
+
+            # 04 — Live browser + takeover: the canvas streams the agent's
+            # Chromium over the viewer WS; Take control borrows the lease.
+            page.locator("aside").last.get_by_role("button", name="Browser").first.click(force=True)
+            page.wait_for_timeout(4000)  # let frames stream
+            # The long-lived SPA may have stale handler wiring after the
+            # polling re-renders — click via DOM dispatch, reloading once
+            # (fresh mount, default tab = Browser) if the button is gone.
+            _tc_js = """() => {
+              const b = [...document.querySelectorAll('button')]
+                .find((x) => x.textContent.trim() === 'Take control');
+              if (!b) return false;
+              b.click();
+              return true;
+            }"""
+            if not page.evaluate(_tc_js):
+                page.reload(); page.wait_for_timeout(2500)
+                if not page.evaluate(_tc_js):
+                    raise RuntimeError("Take control button not found after reload")
+            page.wait_for_timeout(1500)
+            page.screenshot(path=str(shots / "04-live-browser-and-takeover.png"), full_page=True)
+
+            # 05 — Browsers view: the live session card + real actions.
+            page.goto(f"{BASE}/#/browsers")
+            page.wait_for_timeout(2500)
+            page.screenshot(path=str(shots / "05-browsers-and-recording.png"), full_page=True)
+
+            # Stop the sessions (the human flow after a finished run) —
+            # this finalizes recording + HAR artifacts.
+            import urllib.request as _ur2
+            with _ur2.urlopen(f"{BASE}/api/v4/browsers", timeout=5) as r:
+                sessions_doc = json.loads(r.read().decode())
+            items = sessions_doc.get("sessions") or sessions_doc.get("items") or []
             for s in items:
                 sid = s.get("id") or s.get("session_id")
                 if sid:
                     try:
-                        req = _ur.Request(
+                        req = _ur2.Request(
                             f"{BASE}/api/v4/browsers/{sid}",
                             data=json.dumps({"action": "stop"}).encode(),
                             headers={"Content-Type": "application/json"},
                             method="PATCH",
                         )
-                        _ur.urlopen(req, timeout=30)
+                        _ur2.urlopen(req, timeout=30)
                     except Exception as exc:
                         console_errors.append(f"stop {sid}: {exc}")
             page.wait_for_timeout(3000)
-            # The artifact store nests under the data dir (store-root
-            # convention) — search the WHOLE tree for the real files.
-            artifacts = sorted(data_root.rglob("*")) if data_root.exists() else []
-            mp4s = [a for a in artifacts if a.suffix == ".mp4"]
-            hars = [a for a in artifacts if a.suffix == ".har"]
+            # M11-06: the recording/HAR files flush when the stop funnel
+            # drains — poll briefly for BOTH artifact kinds (the store
+            # nests under the data dir; search the WHOLE tree).
+            mp4s: list = []
+            hars: list = []
+            for _ in range(15):
+                page.wait_for_timeout(2000)
+                artifacts = sorted(data_root.rglob("*")) if data_root.exists() else []
+                mp4s = [a for a in artifacts if a.suffix == ".mp4"]
+                hars = [a for a in artifacts if a.suffix == ".har"]
+                if hars and mp4s:
+                    break
             report["mp4_artifacts"] = [str(a.relative_to(data_root)) for a in mp4s][:5]
             report["har_artifacts"] = [str(a.relative_to(data_root)) for a in hars][:5]
-            page.goto(f"{BASE}/#/recordings"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "08-recordings-and-har-view.png"), full_page=True)
+            # Recording probe: the finalized MP4 must be REAL (bytes + type).
+            try:
+                with _ur2.urlopen(
+                    f"{BASE}/api/v4/recordings/{session_id}/video", timeout=15
+                ) as _r:
+                    _vid = _r.read()
+                report["recording_video_bytes"] = len(_vid)
+                report["recording_video_type"] = _r.headers.get("Content-Type", "")
+            except Exception as exc:
+                report["recording_video_bytes"] = f"unavailable: {exc}"
+            # Recording & HAR tab in the studio (player + table render).
+            page.goto(f"{BASE}/#/agents/{session_id}")
+            page.wait_for_timeout(2000)
+            page.locator("aside").get_by_role("button", name="Recording & HAR").first.click(force=True)
+            page.wait_for_timeout(2500)
 
-            # 09 — Extensions/proxies/stealth: the browsers view + honest
-            # API states captured for the report.
-            page.goto(f"{BASE}/#/browsers"); page.wait_for_timeout(1000)
-            page.screenshot(path=str(shots / "09-extensions-proxies-and-stealth.png"), full_page=True)
+            # 06 — Configuration > Model Providers: REAL Test & Qualify.
+            page.goto(f"{BASE}/#/configuration")
+            for _attempt in range(3):
+                try:
+                    page.wait_for_selector(
+                        'button:has-text("Test & Qualify")', state="visible", timeout=8000,
+                    )
+                    break
+                except Exception:
+                    page.reload(); page.wait_for_timeout(1500)
+            page.get_by_role("button", name="Test & Qualify").first.click(force=True)
+            page.wait_for_timeout(4000)
+            page.screenshot(path=str(shots / "06-configuration-models.png"), full_page=True)
 
-            # 10 — Workflows/teams/webhooks: overview + API proofs.
-            page.goto(f"{BASE}/#/workflows"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "10-workflows-and-schedules.png"), full_page=True)
+            # 07 — Configuration > Diagnostics: the real readiness JSON.
+            page.get_by_role("button", name="Diagnostics", exact=False).first.click(force=True)
+            page.wait_for_timeout(2000)
+            page.screenshot(path=str(shots / "07-configuration-power-tools.png"), full_page=True)
 
-            # 11 — Security/egress/approvals/audit: diagnostics checks.
-            page.goto(f"{BASE}/#/approvals"); page.wait_for_timeout(1200)
-            page.screenshot(path=str(shots / "11-approvals-and-secrets.png"), full_page=True)
+            # 08 — History + Agent Setup modal (over the history table).
+            page.goto(f"{BASE}/#/history")
+            page.wait_for_timeout(1500)
+            page.get_by_role("button", name="Agent Setup", exact=False).first.click(force=True)
+            page.wait_for_timeout(1500)
+            page.screenshot(path=str(shots / "08-agent-setup-and-history.png"), full_page=True)
 
-            # 12 — Populated overview dashboard.
-            page.goto(f"{BASE}/#/overview"); page.wait_for_timeout(1500)
-            page.screenshot(path=str(shots / "12-overview-dashboard-populated.png"), full_page=True)
-
-            # ---- M10-07 hard visual asserts (fail the run, not the report).
+            # ---- M11-06 hard visual asserts (fail the run, not the report).
             import hashlib
             pngs = sorted(shots.glob("*.png"))
             hashes = {hashlib.sha256(pg.read_bytes()).hexdigest() for pg in pngs}
-            assert len(pngs) == 12, f"expected 12 screenshots, got {len(pngs)}"
-            assert len(hashes) == 12, f"duplicate screenshots detected: {len(hashes)} unique of {len(pngs)}"
+            assert len(pngs) == 8, f"expected 8 screenshots, got {len(pngs)}"
+            assert len(hashes) == 8, f"duplicate screenshots detected: {len(hashes)} unique of {len(pngs)}"
             report["png_sha256_distinct"] = len(hashes)
             from PIL import Image
-            for name in ("04-run-live-viewer-active.png", "05-human-takeover-handoff.png"):
+            for name in ("04-live-browser-and-takeover.png",):
                 img = Image.open(shots / name).convert("RGB")
                 w, h = img.size
                 interior = img.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))

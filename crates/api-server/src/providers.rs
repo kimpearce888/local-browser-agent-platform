@@ -202,7 +202,16 @@ async fn probe_provider(
                 "messages": [{"role": "user", "content": "ping"}]
             }))
     } else {
-        client.get(format!("{}/v1/models", row.base_url))
+        // OpenAI base-URL convention: the base already carries /v1 when
+        // the operator registered it that way — append only what's missing.
+        let models_url = if row.base_url.ends_with("/v1") {
+            format!("{}/models", row.base_url)
+        } else if row.base_url.ends_with("/v1/") {
+            format!("{}/models", row.base_url.trim_end_matches('/'))
+        } else {
+            format!("{}/v1/models", row.base_url)
+        };
+        client.get(models_url)
     };
     if let Some(secret) = &row.vault_secret {
         // The BYOK bearer lives in the vault — resolve by NAME at probe

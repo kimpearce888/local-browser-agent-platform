@@ -80,17 +80,16 @@ export default function AgentsView({
     async (task: string) => {
       if (!task.trim()) return;
       try {
-        let sid = sessionId;
-        if (!sid) {
-          const created = await api.createSession(task);
-          sid = created.id;
-        }
+        // The on-the-fly session path (create_run binds the session) —
+        // the drive launches its own managed browser for the session.
         const created = await api.createRun({
           task,
-          sessionId: sid,
+          sessionId: sessionId || undefined,
           model: model || undefined,
           providerId: providerId || undefined,
         });
+        const sid = created.sessionId || sessionId;
+        if (!sid) throw new Error("run accepted without a sessionId");
         onSessionCreated(sid);
         toast(`Run ${created.id.slice(0, 13)}… accepted`);
         setRunning(true);
@@ -326,7 +325,9 @@ function ChatStream({
 function TurnBlock({ turn }: { turn: TimelineTurn }) {
   const [expanded, setExpanded] = useState(false);
   const worked = turn.workedSeconds ?? 0;
-  const live = turn.status === "running" || turn.status === "queued";
+  const live = ["running", "queued", "created", "pending", "dispatching"].includes(
+    turn.status,
+  );
   const steps = turn.steps ?? [];
   return (
     <div>
