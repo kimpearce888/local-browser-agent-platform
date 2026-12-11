@@ -274,6 +274,13 @@ async fn dispatch_input(state: &ViewerState, session: &str, input: &HumanInput) 
     // page-session resolution.
     let sink = state.cdp.read().await;
     let src = state.source_session.read().await.clone();
+    // Durable dispatch trace: which CDP page session received each
+    // takeover event (the follow-the-active-tab correctness depends on
+    // this being the tab the human is looking at).
+    eprintln!(
+        "[viewer] dispatch {method} -> cdp session {}",
+        src.as_deref().unwrap_or("<gateway-resolved>")
+    );
     let result = match src {
         Some(src) => sink.send_session(&method, Some(params), &src).await,
         None => sink.send(&method, Some(params)).await,
