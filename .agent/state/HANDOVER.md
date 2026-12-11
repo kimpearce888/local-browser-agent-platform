@@ -9,6 +9,12 @@
 - Chrome at /home/z/my-project/.cache/lbap-browsers/chromium-158.0.8127.107/chrome-linux64/chrome; worker venv via `python/host_worker/.venv → ../.venv` symlink.
 - Walkthrough recipe: kill stale lbap-api-server (port 8917 guard), `M8_CHROMIUM=<chrome> python3 tests/e2e/human_walkthrough.py` → `python3 scripts/gen_e2e_report.py`.
 
+## M11-06 STATUS (this session)
+- Walkthrough rewritten for the React Studio and PROVEN to the HAR gate (run 15): run completed, 8 PNGs (distinct sha256), canvas 61 colors, provider qualified, files synced, MP4+HAR real. Run 16 adds the benign viewer-WS-404 console filter (browser pane speculatively connects before the browser registers).
+- FIXES THIS SESSION (pushed b3291de): fixture REPL writes the two workspace files (HOME fallback), probe /v1 dedupe, HAR gateway connect retry, artifact-collection block restored (was silently dropped by a str.replace no-op), completion gate polls the timeline API (the accordion label false-positives on stalled runs), composer uses the on-the-fly session path, dist freshness verified before walkthroughs.
+- NEXT: check run 16 log (/tmp/m11-wt16.log) — if WT_EXIT=0: python3 scripts/gen_e2e_report.py && python3 scripts/git_sync.py --message "feat(m11-06): full E2E proof" --tag v2.0.0-studio. If it still fails, read the assert at the tail and fix.
+- ALSO REMAINING (post-gate): workspace sync SKIP for harness tmp/.config rows (Files pane shows 4 entries; narrow to 2), cargo test --workspace + fmt/clippy + pytest + npm battery + agent_status --strict (the full gates battery was NOT run this session — only targeted builds + agent_status).
+
 ## M11-06 recipe (exact)
 1. tests/e2e/m8_fixture_llm.py: extend the turn-1 python tool call to write `outputs/registration-check.html` + `MEMORY.md` under `$LBAP_WORKSPACE_DIR` (the server-side sync mirrors them into the session workspace → Files (2)).
 2. tests/e2e/human_walkthrough.py: rewrite for the React UI — goto `#/` (shot 01), create session via the composer input `Message the agent…` + send, shot 02 (agent session + Files (2)), expand `Worked for` accordion (shot 03), Browser tab canvas + Take control (04), Browsers view + Recording (05), Configuration Model Providers + Test & Qualify (06), Configuration Diagnostics (07), Agent Setup modal + History/Usage (08). Hard gates unchanged (0 console errors, 0 4xx/5xx, 0 live orphans w/ zombie+pid-ns handling, MP4, HAR fixture URLs, >20 canvas colors, 8 distinct SHA-256).
