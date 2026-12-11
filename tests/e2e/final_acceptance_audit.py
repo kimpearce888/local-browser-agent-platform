@@ -556,12 +556,14 @@ def main() -> int:
                         time.sleep(0.15)
                         _ws_key(vws, "Tab", "Tab", None, False)
                         time.sleep(0.4)
-                        for ch in "human@fixture.dev":
-                            _ws_key(vws, ch, "", ch, True)
-                            time.sleep(0.04)
-                            _ws_key(vws, ch, "", ch, False)
-                            time.sleep(0.04)
-                        time.sleep(0.4)
+                        # Text entry via the takeover protocol's
+                        # insert_text path (Input.insertText at the caret)
+                        # — per-char key emulation dropped symbols (the
+                        # "." never landed; runs 44-45 recorded
+                        # human@fixturedev).
+                        vws.send(json.dumps({"kind": "input", "input": {
+                            "type": "insert_text", "text": "human@fixture.dev"}}))
+                        time.sleep(0.6)
                         _ws_key(vws, "Enter", "Enter", "\r", True)
                         time.sleep(0.15)
                         _ws_key(vws, "Enter", "Enter", "\r", False)
