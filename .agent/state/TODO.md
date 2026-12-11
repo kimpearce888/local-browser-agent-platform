@@ -170,3 +170,9 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 - [x] Fail-fast dist guard + window-key capture + dispatch trace.
 - [ ] **NEXT: audit 42** — _ws_key now omits empty `code` (Chromium drops text insertion for empty-code keys; Tab/Enter worked, chars did not). Expect 33/33.
 - [ ] **GATE 4**: gates battery (scripts/run_gates_battery.sh) -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline screenshots) -> README hero -> push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check.
+
+## Hostile Audit TURN 5 state
+- [x] insert_text text entry — the takeover email proof is GREEN (33-check era closed; the fixture email gate bug found: the form posts to /done, not /form).
+- [x] S5 fill hardening — the full 65-check battery now runs to the end (60/65).
+- [ ] **NEXT: 5 FAILs** — (a) share capability URL 401 regression in the api-server share route (capability token = the credential; no API key needed; revoked -> 404 not 401); (b) audit finally must pkill chrome + host_worker before the orphan count. Then audit 48 -> 65/65.
+- [ ] **GATE 4**: gates battery -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline PNGs) -> README hero -> push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check.

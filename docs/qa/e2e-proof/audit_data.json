@@ -1,0 +1,439 @@
+{
+  "console_errors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "page_errors": [],
+  "unexpected_responses": [
+    "401 http://127.0.0.1:8917/api/v4/recordings/01a266e6-8769-766f-8952-870a52da8f56/video"
+  ],
+  "attach_probe": {
+    "draft_id": "01a266e6-8769-766f-8952-870a52da8f56",
+    "workspace": "01a266e6-8a47-7227-8840-1a7a790ff193",
+    "files": [
+      "audit-input.txt"
+    ]
+  },
+  "run_accepted_status": "created",
+  "session_id": "01a266e6-8769-766f-8952-870a52da8f56",
+  "workspace_id": "01a266e6-8a47-7227-8840-1a7a790ff193",
+  "canvas_unique_colors": 1760,
+  "fixture_visits": {
+    "llm": 1,
+    "/": 1,
+    "/form": 1,
+    "email:human@fixture.dev": 1,
+    "/done": 1
+  },
+  "run_terminal_status": "completed",
+  "recording_video_bytes": 193257,
+  "ffprobe": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"161.533333\"\n    }\n}\n",
+  "har_fixture_request_hits": 4,
+  "png_sha256_distinct": 10,
+  "meta": {
+    "cloud_fallback": false,
+    "milestone": "v1.0",
+    "name": "local-browser-agent-platform",
+    "spec": "5.0",
+    "version": "1.0.0"
+  },
+  "chrome_orphans": 1,
+  "chrome_zombies_awaiting_reap": 0,
+  "chrome_force_killed": 1,
+  "checks": [
+    {
+      "section": "S1-light-mode",
+      "name": "body background is light",
+      "ok": true,
+      "detail": "rgb(255, 255, 255)"
+    },
+    {
+      "section": "S1-light-mode",
+      "name": "app shell background is light (not #0b1020 navy)",
+      "ok": true,
+      "detail": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Home'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Agents'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Browsers'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'History'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Usage'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Configuration'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Recent sessions'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'API Key'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Agent Setup'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-sidebar",
+      "name": "sidebar has 'Documentation'",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S1-bootstrap",
+      "name": "API Key modal stored the local key (UI auth bootstrap)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S2-provider",
+      "name": "provider card rendered after UI save",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S2-provider",
+      "name": "UI form created provider + Test & Qualify reached the fixture",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S2-provider",
+      "name": "provider + qualification persist after page.reload() (SQLite)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S3-composer",
+      "name": "composer auto-selected the qualified model",
+      "ok": true,
+      "detail": "fixture-agent"
+    },
+    {
+      "section": "S3-upload",
+      "name": "paperclip upload landed in the session workspace",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S3-run",
+      "name": "session studio opened from Home send",
+      "ok": true,
+      "detail": "01a266e6-8769-766f-8952-870a52da8f56"
+    },
+    {
+      "section": "S3-run",
+      "name": "run accepted by the durable timeline",
+      "ok": true,
+      "detail": "created"
+    },
+    {
+      "section": "S4-canvas",
+      "name": "live canvas interior has > 20 unique RGB colors",
+      "ok": true,
+      "detail": "1760"
+    },
+    {
+      "section": "S4-takeover",
+      "name": "Take control acquires the server lease",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S4-takeover",
+      "name": "real canvas click opened the fixture /form page",
+      "ok": true,
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1} | [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a266e6-8769-766f-8952-870a52da8f56\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a266e6-8769-766f-8952-870a52da8f56\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a266e6-8769-766f-8952-870a52da8f56\"}"
+    },
+    {
+      "section": "S4-takeover",
+      "name": "real click submitted the fixture order form",
+      "ok": true,
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1, \"email:human@fixture.dev\": 1, \"/done\": 1}"
+    },
+    {
+      "section": "S4-takeover",
+      "name": "typed email reached the fixture server (server-side proof)",
+      "ok": true,
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1, \"email:human@fixture.dev\": 1, \"/done\": 1} | [takeover] lease msg: {\"controller\":null,\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a266e6-8769-766f-8952-870a52da8f56\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a266e6-8769-766f-8952-870a52da8f56\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a266e6-8769-766f-8952-870a52da8f56\"}"
+    },
+    {
+      "section": "S4-takeover",
+      "name": "Return to agent releases the lease",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S4-run",
+      "name": "run completed after the human takeover",
+      "ok": true,
+      "detail": "completed"
+    },
+    {
+      "section": "S3-studio",
+      "name": "prompt bubble + live Worked-for progress visible",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S3-files",
+      "name": "Files pane lists run outputs + the upload",
+      "ok": true,
+      "detail": "['MEMORY.md', 'audit-input.txt', 'outputs/registration-check.html']"
+    },
+    {
+      "section": "S3-files",
+      "name": "uploaded file byte size matches exactly",
+      "ok": true,
+      "detail": "480"
+    },
+    {
+      "section": "S3-download",
+      "name": "per-file download returns HTTP 200 with exact bytes",
+      "ok": true,
+      "detail": "480B"
+    },
+    {
+      "section": "S3-archive",
+      "name": "Download all (archive.zip) is a valid ZIP with every file",
+      "ok": true,
+      "detail": "['MEMORY.md', 'audit-input.txt', 'outputs/registration-check.html']"
+    },
+    {
+      "section": "S3-studio",
+      "name": "expanded accordion shows real REPL/browser steps",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S5-multiturn",
+      "name": "follow-up executed as a SECOND turn in the same session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S5-multiturn",
+      "name": "both turns persist across page.reload()",
+      "ok": true,
+      "detail": "2 turns"
+    },
+    {
+      "section": "S5-share",
+      "name": "share link created (capability URL)",
+      "ok": true,
+      "detail": "http://127.0.0.1:8917/api/v4/share/01a266e8f0e3747b9a98afb7585e11d5"
+    },
+    {
+      "section": "S5-share",
+      "name": "share URL serves HTTP 200 in a separate context",
+      "ok": false,
+      "detail": "401"
+    },
+    {
+      "section": "S5-share",
+      "name": "share page carries session content",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "section": "S5-share",
+      "name": "revoked share URL answers HTTP 404",
+      "ok": false,
+      "detail": "401"
+    },
+    {
+      "section": "S6-browsers",
+      "name": "Browsers view renders",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-browsers",
+      "name": "stop action accepted for every session",
+      "ok": true,
+      "detail": "1 stopped"
+    },
+    {
+      "section": "S6-history",
+      "name": "History lists the audited session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-usage",
+      "name": "Usage view renders real stats",
+      "ok": true,
+      "detail": "520 chars"
+    },
+    {
+      "section": "S6-recording",
+      "name": "Recording tab renders a <video> player",
+      "ok": true,
+      "detail": "/api/v4/recordings/01a266e6-8769-766f-8952-870a52da8f56/video"
+    },
+    {
+      "section": "S6-recording",
+      "name": "recorded MP4 served over HTTP (non-empty)",
+      "ok": true,
+      "detail": "193257B"
+    },
+    {
+      "section": "S6-recording",
+      "name": "ffprobe confirms a real H.264/MP4 container",
+      "ok": true,
+      "detail": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"161.533333\"\n    }\n}\n"
+    },
+    {
+      "section": "S6-har",
+      "name": "HAR contains real fixture-site requests",
+      "ok": true,
+      "detail": "4 hits"
+    },
+    {
+      "section": "S6-har",
+      "name": "HAR leaks no secret canaries",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "section": "S6-agent-setup",
+      "name": "Agent Setup modal shows copyable SDK/CLI/MCP snippets",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-api-key",
+      "name": "API Key view renders the local key",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Model Providers' renders",
+      "ok": true,
+      "detail": "Model Providers"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Browser Profiles' renders",
+      "ok": true,
+      "detail": "Browser Profiles"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Proxies & Stealth' renders",
+      "ok": true,
+      "detail": "Proxies & Stealth"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Extensions' renders",
+      "ok": true,
+      "detail": "Extensions"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Workflows & Schedules' renders",
+      "ok": true,
+      "detail": "Workflows & Schedules"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Teams' renders",
+      "ok": true,
+      "detail": "Teams"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Integrations & Webhooks' renders",
+      "ok": true,
+      "detail": "Integrations & Webhooks"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Approvals & Secrets' renders",
+      "ok": true,
+      "detail": "Approvals & Secrets"
+    },
+    {
+      "section": "S6-config",
+      "name": "Configuration tab 'Diagnostics' renders",
+      "ok": true,
+      "detail": "Diagnostics"
+    },
+    {
+      "section": "S7-proof",
+      "name": "EXACTLY 10 full-page PNGs captured",
+      "ok": true,
+      "detail": "10 files"
+    },
+    {
+      "section": "S7-proof",
+      "name": "zero duplicate screenshots",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S7-proof",
+      "name": "zero blank canvases",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "section": "S8-orphan",
+      "name": "0 live Chrome processes after shutdown",
+      "ok": false,
+      "detail": "alive=1 zombies=0 force_killed=1"
+    },
+    {
+      "section": "S8-orphan",
+      "name": "0 live host_worker processes after shutdown",
+      "ok": false,
+      "detail": "4"
+    },
+    {
+      "section": "S8-telemetry",
+      "name": "server log carries no telemetry beacons",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "summary": {
+    "total": 65,
+    "passed": 60,
+    "failed": 5
+  }
+}
