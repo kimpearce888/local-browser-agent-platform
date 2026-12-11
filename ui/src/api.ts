@@ -86,6 +86,12 @@ export const api = {
       body: JSON.stringify({ task }),
     }),
   timeline: (sessionId: string) => req<Timeline>(`/api/v4/sessions/${sessionId}/timeline`),
+  // M11 audit: resolve (or lazily bind) the session's workspace so the
+  // composer paperclip can upload before the first run exists.
+  sessionWorkspace: (sessionId: string) =>
+    req<{ workspaceId: string }>(`/api/v4/sessions/${sessionId}/workspace`, {
+      method: "POST",
+    }),
   createRun: (payload: {
     task: string;
     sessionId?: string;

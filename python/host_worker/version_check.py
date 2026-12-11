@@ -12,13 +12,13 @@ from .clamp import BROWSER_USE_DEFAULT_MAX_CONTEXT_CHARS  # noqa: F401  (re-expo
 from .ipc import PROTOCOL_NAME  # noqa: F401
 from .telemetry import CloudKeyPresentError, disable_telemetry, ensure_cloud_key_absent  # noqa: F401
 
-# ADR-009: exact upstream pins of browser-use 1.0.9 (uv.lock enforces the
+# ADR-009: exact upstream pins of browser-use 1.0.12 (uv.lock enforces the
 # full tree; this subset is asserted at every worker start).
 LOCKED_VERSIONS: dict[str, str] = {
-    "browser-use": "1.0.9",
-    "browser-harness": "0.1.13",
+    "browser-use": "1.0.12",
+    "browser-harness": "0.1.16",
     "mcp": "2.3.0",
-    "pillow": "12.3.0",
+    "pillow": "13.0.0",
     "pydantic-ai-slim": "2.66.0",
 }
 

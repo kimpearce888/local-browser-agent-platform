@@ -5,7 +5,16 @@ import { ChatStream, TurnBlock } from "../studio/AgentsView";
 
 describe("studio components", () => {
   it("renders the Home composer with chips and disabled send", () => {
-    render(<HomeComposer providers={[]} onLaunch={() => {}} />);
+    render(
+      <HomeComposer
+        providers={[]}
+        providerId=""
+        model=""
+        onProviderChange={() => {}}
+        onAttach={() => {}}
+        onLaunch={() => {}}
+      />,
+    );
     expect(screen.getByText(/What should your local browser agent do\?/)).toBeTruthy();
     expect(screen.getByPlaceholderText(/Message the agent/)).toBeTruthy();
   });

@@ -74,7 +74,10 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         )
         .route(
             "/api/v4/sessions/{session_id}/share",
-            get(get_share).post(create_share).put(update_share),
+            get(get_share)
+                .post(create_share)
+                .put(update_share)
+                .delete(revoke_share),
         )
         .route(
             // M2-07 (ADR-028): the capability URL itself — an HTML page
@@ -161,6 +164,12 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
         .route(
             "/api/v4/sessions/{session_id}/timeline",
             get(crate::providers::session_timeline),
+        )
+        // M11 audit: resolve (or lazily bind) the session workspace — the
+        // composer paperclip uploads here before the first run exists.
+        .route(
+            "/api/v4/sessions/{session_id}/workspace",
+            post(crate::v4b::session_workspace_route),
         )
         // browsers (map onto durable sessions with browser metadata)
         .route(
@@ -1254,6 +1263,31 @@ async fn update_share(
     }
     let row =
         storage::ShareStore::set_active(&state.db, id, is_active, state.config.share_ttl_secs)
+            .map_err(err)?;
+    Ok(Json(share_view(&row, &host_from_headers(&headers))))
+}
+
+/// DELETE = durable revoke (same truth as PUT isActive=false): the
+/// capability URL answers 404 from that moment on. The Studio's Share
+/// popover Revoke button calls exactly this verb.
+async fn revoke_share(
+    State(state): State<Arc<ControlPlaneState>>,
+    headers: axum::http::HeaderMap,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let id = parse_id(&session_id)?;
+    SessionStore::get(&state.db, id)
+        .map_err(err)?
+        .ok_or_else(|| not_found("session"))?;
+    // 404 honestly when the session was never shared.
+    if storage::ShareStore::get_by_session(&state.db, id)
+        .map_err(err)?
+        .is_none()
+    {
+        return Err(not_found("session share"));
+    }
+    let row =
+        storage::ShareStore::set_active(&state.db, id, false, state.config.share_ttl_secs)
             .map_err(err)?;
     Ok(Json(share_view(&row, &host_from_headers(&headers))))
 }

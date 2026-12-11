@@ -4,10 +4,10 @@ from host_worker.version_check import LOCKED_VERSIONS, assert_locked_versions, r
 
 
 def test_lock_constants_match_pyproject_pin():
-    assert LOCKED_VERSIONS["browser-use"] == "1.0.9"
-    assert LOCKED_VERSIONS["browser-harness"] == "0.1.13"
+    assert LOCKED_VERSIONS["browser-use"] == "1.0.12"
+    assert LOCKED_VERSIONS["browser-harness"] == "0.1.16"
     assert LOCKED_VERSIONS["mcp"] == "2.3.0"
-    assert LOCKED_VERSIONS["pillow"] == "12.3.0"
+    assert LOCKED_VERSIONS["pillow"] == "13.0.0"
     assert LOCKED_VERSIONS["pydantic-ai-slim"] == "2.66.0"
 
 

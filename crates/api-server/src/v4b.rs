@@ -3309,6 +3309,18 @@ fn session_workspace(
     Ok(ws.id)
 }
 
+/// M11 audit: resolve (or lazily create + bind) the session's workspace
+/// and return its id — the composer paperclip uploads into this
+/// workspace BEFORE the first run exists.
+pub async fn session_workspace_route(
+    State(state): State<Arc<ControlPlaneState>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> ApiResult {
+    let sid = parse_id(&session_id)?;
+    let ws = session_workspace(&state, sid)?;
+    ok(json!({ "workspaceId": ws.to_string() }))
+}
+
 /// Mirror NEW/CHANGED files from the run workspace directory (the
 /// worker's HOME — `outputs/`, `MEMORY.md`, …) into the session's
 /// workspace: bytes under `workspaces/<ws_id>/<rel>`, rows upserted

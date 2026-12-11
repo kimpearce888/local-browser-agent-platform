@@ -1,3 +1,5 @@
+## HOSTILE AUDIT SESSION (v2.0.0-verified attempt)
+Bugs fixed in product code (all built green): real paperclip upload (server route + UI), share DELETE revoke, takeover lease+keyboard protocol. browser-use 1.0.12 upgrade verified (112 pytest under uv --frozen). Audit script tests/e2e/final_acceptance_audit.py at 18 checks, S1/S2 green; S3+ debug continues next session (see TODO block). Run logs: /tmp/audit-run*.log; rust gates: /tmp/audit-rust.log.
 # HANDOVER — M11 in progress (M11-01..05 pushed; M11-06 capture pending)
 
 **Pushed this session:** 9194a07 (M11-01 prune) → ab0185a (M11-02 hooks) → 72b902c (providerId wiring) → 52a2ef2 (React Studio UI).

@@ -43,6 +43,9 @@ export default function AgentsView({
     "browser",
   );
   const [browserVisible, setBrowserVisible] = useState(true);
+  // M11 audit: a session created by the FIRST paperclip attach from Home
+  // (uploads need a workspace; the run then binds to this session).
+  const [draftSessionId, setDraftSessionId] = useState<string | null>(null);
 
   useEffect(() => {
     void api
@@ -82,9 +85,11 @@ export default function AgentsView({
       try {
         // The on-the-fly session path (create_run binds the session) —
         // the drive launches its own managed browser for the session.
+        // A draft session (paperclip attach from Home) is reused so the
+        // uploaded files already live in THIS session's workspace.
         const created = await api.createRun({
           task,
-          sessionId: sessionId || undefined,
+          sessionId: sessionId || draftSessionId || undefined,
           model: model || undefined,
           providerId: providerId || undefined,
         });
@@ -98,11 +103,51 @@ export default function AgentsView({
         toast(String(e));
       }
     },
-    [sessionId, model, providerId, onSessionCreated, toast, refresh],
+    [sessionId, draftSessionId, model, providerId, onSessionCreated, toast, refresh],
+  );
+
+  // M11 audit: REAL paperclip attach — resolve (or create) the session
+  // workspace and upload the file into it BEFORE any run exists. From
+  // Home the first attach creates the draft session; the run then binds
+  // to it, so the Files pane lists the upload alongside run outputs.
+  const attachFiles = useCallback(
+    async (file: File) => {
+      try {
+        let sid = sessionId || draftSessionId;
+        if (!sid) {
+          const created = await api.createSession("Draft — attachments pending");
+          sid = created.id;
+          setDraftSessionId(sid);
+          onSessionCreated(sid);
+          toast(`Session ${sid.slice(0, 13)}… created for attachments`);
+        }
+        const tl = timeline?.workspaceId
+          ? { workspaceId: timeline.workspaceId }
+          : await api.sessionWorkspace(sid);
+        await api.uploadFile(tl.workspaceId, file);
+        toast(`Attached ${file.name} to the session workspace`);
+        void refresh();
+      } catch (e) {
+        toast(String(e));
+      }
+    },
+    [sessionId, draftSessionId, timeline, onSessionCreated, toast, refresh],
   );
 
   if (homeMode || !sessionId) {
-    return <HomeComposer providers={providers} onLaunch={launch} />;
+    return (
+      <HomeComposer
+        providers={providers}
+        providerId={providerId}
+        model={model}
+        onProviderChange={(pid, m) => {
+          setProviderId(pid);
+          setModel(m);
+        }}
+        onAttach={attachFiles}
+        onLaunch={launch}
+      />
+    );
   }
 
   const title = timeline?.title || timeline?.task || "Session";
@@ -183,6 +228,7 @@ export default function AgentsView({
           setModel={setModel}
           timeline={timeline}
           onSend={launch}
+          onAttach={attachFiles}
           toast={toast}
         />
       </div>
@@ -398,6 +444,7 @@ function Composer({
   setModel,
   timeline,
   onSend,
+  onAttach,
   toast,
 }: {
   running: boolean;
@@ -408,6 +455,7 @@ function Composer({
   setModel: (v: string) => void;
   timeline: Timeline | null;
   onSend: (task: string) => void;
+  onAttach: (file: File) => void | Promise<void>;
   toast: (m: string) => void;
 }) {
   const [text, setText] = useState("");
@@ -416,6 +464,7 @@ function Composer({
   const [visionOnly, setVisionOnly] = useState(false);
   const [judge, setJudge] = useState(true);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  const attachRef = useRef<HTMLInputElement>(null);
   const provider = providers.find((p) => p.id === providerId);
 
   const send = () => {
@@ -453,10 +502,20 @@ function Composer({
         <button
           aria-label="Attach file"
           className="rounded-md p-1.5 text-muted hover:bg-pill hover:text-ink"
-          onClick={() => toast("Attach uploads into the session workspace")}
+          onClick={() => attachRef.current?.click()}
         >
           <Paperclip size={15} />
         </button>
+        <input
+          ref={attachRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void onAttach(f);
+          }}
+        />
         <div className="relative">
           <button
             className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 hover:bg-pill"

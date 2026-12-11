@@ -255,6 +255,11 @@ function BrowserPane({
             ctx.drawImage(img, 0, 0);
           };
           img.src = `data:image/jpeg;base64,${frame.jpeg}`;
+        } else if (frame.kind === "lease" && frame.accepted) {
+          setControlling(true);
+          canvas.focus();
+        } else if (frame.kind === "lease" && frame.released) {
+          setControlling(false);
         }
       } catch {
         /* ignore malformed frames */
@@ -267,26 +272,87 @@ function BrowserPane({
     };
   }, [sessionId, toast]);
 
-  const forward = useCallback(
-    (type: string, ev: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>) => {
+  const sendControl = useCallback((kind: "take_control" | "release") => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind }));
+  }, []);
+
+  const sendInput = useCallback(
+    (input: Record<string, unknown>) => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN || !controlling) return;
+      ws.send(JSON.stringify({ kind: "input", input }));
+    },
+    [controlling],
+  );
+
+  const forward = useCallback(
+    (
+      eventType: "mousePressed" | "mouseReleased" | "mouseMoved",
+      ev: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>,
+    ) => {
+      if (!controlling) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      ws.send(
-        JSON.stringify({
-          type,
-          x: (ev.clientX - rect.left) * scaleX,
-          y: (ev.clientY - rect.top) * scaleY,
-          button: "button" in ev ? ev.button : undefined,
-          deltaY: "deltaY" in ev ? ev.deltaY : undefined,
-        }),
-      );
+      const x = Math.round((ev.clientX - rect.left) * (canvas.width / rect.width));
+      const y = Math.round((ev.clientY - rect.top) * (canvas.height / rect.height));
+      if ("deltaY" in ev) {
+        sendInput({
+          type: "wheel",
+          deltaX: Math.round(ev.deltaX),
+          deltaY: Math.round(ev.deltaY),
+          x,
+          y,
+        });
+        return;
+      }
+      sendInput({
+        type: "mouse",
+        event_type: eventType,
+        x,
+        y,
+        button: ev.button === 2 ? "right" : ev.button === 1 ? "middle" : "left",
+        click_count: eventType === "mousePressed" ? 1 : 0,
+      });
     },
-    [controlling],
+    [controlling, sendInput],
+  );
+
+  // M11 audit: REAL keyboard takeover — printable characters become a
+  // text-bearing keyDown (+ keyUp); Enter carries "\r" so form
+  // submission actually fires on the remote page.
+  const forwardKey = useCallback(
+    (ev: React.KeyboardEvent<HTMLCanvasElement>, down: boolean) => {
+      if (!controlling) return;
+      const k = ev.key;
+      if (k.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        sendInput({
+          type: "key",
+          event_type: down ? "keyDown" : "keyUp",
+          key: k,
+          code: ev.code,
+          text: down ? k : undefined,
+          modifiers: 0,
+        });
+        return;
+      }
+      if (k === "Enter") {
+        sendInput({
+          type: "key",
+          event_type: down ? "keyDown" : "keyUp",
+          key: "Enter",
+          code: "Enter",
+          text: down ? "\r" : undefined,
+          modifiers: 0,
+        });
+        return;
+      }
+      if (k === "Backspace" || k === "Tab" || k === "Escape" || k.startsWith("Arrow")) {
+        sendInput({ type: "key", event_type: down ? "keyDown" : "keyUp", key: k, code: ev.code, modifiers: 0 });
+      }
+    },
+    [controlling, sendInput],
   );
 
   return (
@@ -296,7 +362,7 @@ function BrowserPane({
           className={`rounded-lg px-2.5 py-1.5 text-[12px] font-medium ${
             controlling ? "bg-ink text-white" : "border border-hairline hover:bg-pill"
           }`}
-          onClick={() => setControlling((c) => !c)}
+          onClick={() => sendControl(controlling ? "release" : "take_control")}
         >
           {controlling ? "Return to agent" : "Take control"}
         </button>
@@ -314,16 +380,19 @@ function BrowserPane({
           ref={canvasRef}
           width={960}
           height={600}
-          className="block h-auto w-full cursor-default bg-surface"
-          onPointerDown={(e) => forward("pointerdown", e)}
-          onPointerUp={(e) => forward("pointerup", e)}
-          onPointerMove={(e) => forward("pointermove", e)}
-          onWheel={(e) => forward("wheel", e)}
+          tabIndex={0}
+          className="block h-auto w-full cursor-default bg-surface focus:outline-none"
+          onPointerDown={(e) => forward("mousePressed", e)}
+          onPointerUp={(e) => forward("mouseReleased", e)}
+          onPointerMove={(e) => forward("mouseMoved", e)}
+          onWheel={(e) => forward("mouseMoved", e)}
+          onKeyDown={(e) => forwardKey(e, true)}
+          onKeyUp={(e) => forwardKey(e, false)}
         />
       </div>
       <p className="mt-2 text-[11.5px] text-muted">
         {controlling
-          ? "You hold the lease — pointer and wheel are forwarded."
+          ? "You hold the lease — pointer, wheel and keys are forwarded."
           : "The agent holds the browser. Take control to interact."}
       </p>
     </div>

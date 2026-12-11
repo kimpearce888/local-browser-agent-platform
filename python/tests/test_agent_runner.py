@@ -1,6 +1,6 @@
 """AgentRunner invariant tests: one-Agent-one-Browser, sequential turns,
 exact constructor kwargs, telemetry gate — with a fake browser_use module —
-plus a real-construction smoke against the pinned browser-use 1.0.9 in the
+plus a real-construction smoke against the pinned browser-use 1.0.12 in the
 locked venv (construction only: nothing connects, nothing runs).
 """
 
@@ -255,7 +255,7 @@ def test_run_one_task_announces_streams_and_finishes(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Real pinned browser-use 1.0.9 construction smoke (venv from uv.lock).
+# Real pinned browser-use 1.0.12 construction smoke (venv from uv.lock).
 # ---------------------------------------------------------------------------
 
 
@@ -268,10 +268,10 @@ def test_real_import_refused_without_kill_switch(monkeypatch):
 def test_real_pinned_construction_smoke(monkeypatch):
     """Real Browser + Agent construction from the pinned venv, offline:
     construction performs no connection and no model call; it validates our
-    exact kwargs against the real 1.0.9 API surface."""
+    exact kwargs against the real 1.0.12 API surface."""
     monkeypatch.setenv("ANONYMIZED_TELEMETRY", "false")
     bu = load_browser_use()
-    assert bu.__version__ == "1.0.9"
+    assert bu.__version__ == "1.0.12"
 
     browser = bu.Browser(
         cdp_url="ws://127.0.0.1:1/devtools/browser/never-connected",
@@ -283,7 +283,7 @@ def test_real_pinned_construction_smoke(monkeypatch):
     local_search_action(tools)
     assert len(tools.functions) == 1, "local search action registered on real Tools"
 
-    # browser-use 1.0.9 rejects duck-typed LLMs: it requires a Pydantic AI
+    # browser-use 1.0.12 rejects duck-typed LLMs: it requires a Pydantic AI
     # Model (or model string) — so the smoke builds the REAL model through
     # the worker's factory against a never-contacted local base_url.
     from host_worker.model_factory import build_model
@@ -318,7 +318,7 @@ def test_local_search_backend_pluggable_and_honest():
 
 
 def test_history_usage_extracts_the_109_result_shape() -> None:
-    """M2-04 (ADR-025): usage JSON comes from browser-use 1.0.9's
+    """M2-04 (ADR-025): usage JSON comes from browser-use 1.0.12's
     AgentRunResult — usage dict + cost_usd + number_of_steps()/errors()."""
     from host_worker.agent_runner import _history_usage
 

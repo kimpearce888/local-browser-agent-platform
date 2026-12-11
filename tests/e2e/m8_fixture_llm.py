@@ -115,6 +115,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
+        # M11 audit: record real form submissions (query string intact) so
+        # a HUMAN takeover click+type proof can be verified server-side.
+        if path == "/form" and "?" in self.path:
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(self.path).query)
+            email = (qs.get("email") or [""])[0]
+            if email:
+                VISITS[f"email:{email}"] = VISITS.get(f"email:{email}", 0) + 1
         # M10-07: honest traffic probe — the walkthrough's HAR assert needs
         # an independent signal that the agent browser REALLY reached the
         # fixture site (the HAR is per-session and can miss agent tabs).
