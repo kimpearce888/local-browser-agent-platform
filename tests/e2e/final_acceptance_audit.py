@@ -528,7 +528,12 @@ def main() -> int:
 
             def _ws_key(vws, k, code, text, down):
                 payload = {"type": "key", "event_type": "keyDown" if down else "keyUp",
-                           "key": k, "code": code, "modifiers": 0}
+                           "key": k, "modifiers": 0}
+                if code:
+                    # An EMPTY code kills text insertion in Chromium —
+                    # Tab/Enter (real codes) work, chars with code:"" do
+                    # not (runs 37-41). Omit the field entirely.
+                    payload["code"] = code
                 if text and down:
                     payload["text"] = text
                 vws.send(json.dumps({"kind": "input", "input": payload}))

@@ -1,3 +1,32 @@
+## HOSTILE AUDIT TURN 4 — 32/33 STABLE; the email check is one keystroke-semantics fix away
+**State: 32 PASS / 1 FAIL** across runs 36-41 (logs /tmp/audit-run3x.log). The ONLY red check:
+`S4-takeover :: typed email reached the fixture server` — clicks open /form, the form SUBMITS
+(/done hits, Tab+Enter AND button-click paths both fire), but typed CHARACTERS never insert.
+
+**Findings this turn (all pushed):**
+1. Sandbox reset AGAIN wiped ui/dist + node_modules (stale Dec-8 dark bundle served!). Added a
+   fail-fast dist guard to the audit (index-*.js < 100KB -> SystemExit). Rebuild: `cd ui &&
+   npm install && npm run build` (35KB css/403KB js are healthy).
+2. Screenshot working-tree files get DELETED by the reset (tracked, `D`) — the audit regenerates
+   all 10 on every run; `git checkout` restores if needed.
+3. getTargets DIFF follow pushed (60c2cf0): browser-use new_tab emits NO targetCreated on our
+   connection and its tabs show attached=false — newcomer-wins diffing per 6s tick is the
+   reliable follow; run 35+ click-through 100% green (form opens, submits, lease releases).
+4. Window-level key capture added to Inspector (524bd16) — correct product behavior for real
+   humans, but Playwright's page.keyboard events NEVER fired it (zero dispatchKeyEvent acks in
+   runs 39-41 console evidence) — do NOT rely on the studio path for the audit's typing.
+5. Dispatch trace added (dca119f): `[viewer] dispatch Input.dispatchKeyEvent -> cdp session …` —
+   114 key events DID reach CDP (one consistent session, mouse 57 + keys 114, no flapping).
+6. **THE SMOKING GUN**: Tab/Enter (code="Tab"/"Enter") WORK; chars were sent with code:"" —
+   runs 37-41 all had `code:""` on chars. Chromium drops text insertion for empty-code keys.
+   FIX IN TREE (untested): tests/e2e/final_acceptance_audit.py _ws_key now OMITS code when
+   empty. NEXT TURN: audit 42 -> expect 33/33.
+
+**Environment after reset #4:** rustup reinstalled; PATH needs $HOME/.cargo/bin; worker venv
+self-heals per run (uv sync unconditional, in the 12:36+ binary). Screenshots + dist regenerate.
+**Run recipe:** M8_CHROMIUM=/home/z/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome python3 tests/e2e/final_acceptance_audit.py (~7 min).
+**After 33/33:** gates battery (scripts/run_gates_battery.sh — fmt/clippy/test/ruff/pytest/npm/agent_status), then GATE 4: docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline PNGs, hero 02-studio-light.png or 06-browser-canvas.png), README hero, state update, push, tag v2.0.0-verified + CI check.
+
 ## HOSTILE AUDIT TURN 3 (pushed 2d16862 + this commit) — S4 TAKEOVER 32/33, ONE CHECK LEFT
 **Audit 32 result: 32 PASS / 1 FAIL** (log /tmp/audit-run32.log). The single remaining FAIL:
 `S4-takeover :: typed email reached the fixture server (server-side proof)` — the submit lands

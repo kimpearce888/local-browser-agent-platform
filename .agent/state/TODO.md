@@ -163,3 +163,10 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 - [ ] **NEXT: audit run 33** — expect 33/33 (email retry now keyed on the fixture's server-side email key). If green: 33 PASS / 0 FAIL.
 - [ ] **GATE 4**: docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline screenshots, hero = 02-studio-light.png or 06-browser-canvas), README refresh, .agent/state update, push, then `python3 scripts/git_sync.py --tag v2.0.0-verified` ONLY on 33/33 + CI green.
 - [ ] Before tag: full gates battery (cargo fmt/clippy/test, python ruff+pytest, npm typecheck/lint/test/build, agent_status --strict).
+
+## Hostile Audit TURN 4 state (pushed: 60c2cf0, 524bd16, dca119f + this commit)
+- [x] S4 click-through + submit + lease release GREEN (runs 35-41).
+- [x] getTargets diff follow (newcomer-wins) — the reliable tab follow.
+- [x] Fail-fast dist guard + window-key capture + dispatch trace.
+- [ ] **NEXT: audit 42** — _ws_key now omits empty `code` (Chromium drops text insertion for empty-code keys; Tab/Enter worked, chars did not). Expect 33/33.
+- [ ] **GATE 4**: gates battery (scripts/run_gates_battery.sh) -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline screenshots) -> README hero -> push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check.
