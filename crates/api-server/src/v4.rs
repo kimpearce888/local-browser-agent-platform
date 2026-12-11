@@ -1286,9 +1286,8 @@ async fn revoke_share(
     {
         return Err(not_found("session share"));
     }
-    let row =
-        storage::ShareStore::set_active(&state.db, id, false, state.config.share_ttl_secs)
-            .map_err(err)?;
+    let row = storage::ShareStore::set_active(&state.db, id, false, state.config.share_ttl_secs)
+        .map_err(err)?;
     Ok(Json(share_view(&row, &host_from_headers(&headers))))
 }
 

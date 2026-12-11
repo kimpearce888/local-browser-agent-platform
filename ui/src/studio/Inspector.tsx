@@ -375,6 +375,54 @@ function BrowserPane({
     [controlling, sendInput],
   );
 
+  // The canvas only receives keys while it holds DOM focus — the takeover
+  // pointer clicks routinely blur it, silently killing every keystroke
+  // (M11 audit: the takeover form submitted EMPTY). While the human holds
+  // the lease, keys are captured at WINDOW level (capture phase) and never
+  // reach the studio's own inputs.
+  useEffect(() => {
+    if (!controlling) return;
+    const forwardRaw = (ev: KeyboardEvent, down: boolean) => {
+      const k = ev.key;
+      if (k.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        sendInput({
+          type: "key",
+          event_type: down ? "keyDown" : "keyUp",
+          key: k,
+          code: ev.code,
+          text: down ? k : undefined,
+          modifiers: 0,
+        });
+        ev.preventDefault();
+        return;
+      }
+      if (k === "Enter") {
+        sendInput({
+          type: "key",
+          event_type: down ? "keyDown" : "keyUp",
+          key: "Enter",
+          code: "Enter",
+          text: down ? "\r" : undefined,
+          modifiers: 0,
+        });
+        ev.preventDefault();
+        return;
+      }
+      if (k === "Backspace" || k === "Tab" || k === "Escape" || k.startsWith("Arrow")) {
+        sendInput({ type: "key", event_type: down ? "keyDown" : "keyUp", key: k, code: ev.code, modifiers: 0 });
+        ev.preventDefault();
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => forwardRaw(ev, true);
+    const onKeyUp = (ev: KeyboardEvent) => forwardRaw(ev, false);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [controlling, sendInput]);
+
   return (
     <div className="thin-scroll flex flex-1 flex-col overflow-y-auto px-3 py-3">
       <div className="mb-2 flex items-center gap-2">

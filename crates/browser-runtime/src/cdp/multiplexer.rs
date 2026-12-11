@@ -209,9 +209,9 @@ impl ScreencastMultiplexer {
         let is_page = |t: &Value| t.get("type").and_then(|v| v.as_str()) == Some("page");
         let latest_alive = latest_created
             .filter(|id| {
-                infos.iter().any(|t| {
-                    is_page(t) && t.get("targetId").and_then(|v| v.as_str()) == Some(*id)
-                })
+                infos
+                    .iter()
+                    .any(|t| is_page(t) && t.get("targetId").and_then(|v| v.as_str()) == Some(*id))
             })
             .map(|id| id.to_string());
         let target_id = latest_alive

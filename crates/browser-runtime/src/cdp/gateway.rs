@@ -188,8 +188,7 @@ impl Shared {
             .ok_or_else(|| {
                 CdpError::Parse("Target.getTargets result missing targetInfos".into())
             })?;
-        let is_page =
-            |t: &Value| t.get("type").and_then(|v| v.as_str()) == Some("page");
+        let is_page = |t: &Value| t.get("type").and_then(|v| v.as_str()) == Some("page");
         // M11 audit fix: the agent may open SEVERAL tabs (browser-use's
         // `new_tab`); the screencast shows the ACTIVE tab while the first
         // page target can be a hidden about:blank. Prefer the target the
@@ -233,7 +232,10 @@ impl Shared {
         }
         if needs_session(method) {
             let session = self.ensure_page_session().await?;
-            match self.send_core(method, params.clone(), Some(session.clone())).await {
+            match self
+                .send_core(method, params.clone(), Some(session.clone()))
+                .await
+            {
                 Ok(reply) => Ok(reply),
                 Err(first) => {
                     // The cached page session can outlive its target (the
@@ -242,8 +244,10 @@ impl Shared {
                     // a stale tab.
                     let stale = match &first {
                         CdpError::Parse(msg) => {
-                            msg.contains("session") || msg.contains("Session")
-                                || msg.contains("target") || msg.contains("Target")
+                            msg.contains("session")
+                                || msg.contains("Session")
+                                || msg.contains("target")
+                                || msg.contains("Target")
                         }
                         _ => false,
                     };
