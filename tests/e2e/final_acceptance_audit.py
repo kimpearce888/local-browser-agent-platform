@@ -516,14 +516,11 @@ def main() -> int:
             # under the h1 (y≈74-130 at 1280 width). Click candidate spots,
             # type, then click submit candidates — the fixture only records
             # the email on a real submit.
-            for x, y in ((100, 90), (140, 90), (100, 110), (140, 110), (170, 90), (170, 110), (80, 95), (80, 115)):
-                click_canvas(x, y)
-                page.wait_for_timeout(250)
-            page.keyboard.type("human@fixture.dev", delay=40)
-            page.wait_for_timeout(400)
             # A /done hit WITHOUT the email key means the submit landed but
-            # the typing never reached the input (a candidate click missed
-            # focus) — retry the whole fill+submit flow up to 3 times.
+            # the typing never reached the input. The DETERMINISTIC fill:
+            # Tab focuses the form's first (only) control — the email input
+            # — typed chars land via the window-level key capture, and
+            # Enter submits the form without any button hunting.
             def _email_seen() -> bool:
                 s = fixture_stats()
                 return any(str(k).startswith("email:human@fixture.dev") for k in s)
@@ -533,11 +530,17 @@ def main() -> int:
                 if email_seen:
                     submit = True
                     break
-                for x, y in ((100, 90), (140, 90), (100, 110), (170, 90), (80, 95)):
-                    click_canvas(x, y)
-                    page.wait_for_timeout(250)
+                page.keyboard.press("Tab")
+                page.wait_for_timeout(400)
                 page.keyboard.type("human@fixture.dev", delay=40)
                 page.wait_for_timeout(400)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(1200)
+                if _email_seen():
+                    email_seen = True
+                    submit = True
+                    break
+                # Fallback: click submit candidates (mouse path).
                 for x, y in ((250, 90), (280, 90), (250, 110), (280, 110), (220, 95), (310, 95)):
                     click_canvas(x, y)
                     page.wait_for_timeout(900)
