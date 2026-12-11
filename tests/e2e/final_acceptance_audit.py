@@ -200,6 +200,14 @@ def main() -> int:
 
             page.on("console", _on_console)
             page.on("pageerror", lambda e: page_errors.append(str(e)))
+            # Takeover diagnostics: the Inspector logs every pointer event
+            # and lease message — capture them for the S4 evidence trail.
+            takeover_log: list[str] = []
+
+            def _on_takeover(msg) -> None:
+                if "[takeover]" in msg.text:
+                    takeover_log.append(msg.text)
+            page.on("console", _on_takeover)
             page.on(
                 "response",
                 lambda r: bad_responses.append(f"{r.status} {r.url}")
@@ -478,11 +486,13 @@ def main() -> int:
             page.wait_for_timeout(1500)
             stats = fixture_stats()
             form_visits = int(stats.get("/form", 0))
+            # The fixture home renders "Form" at ≈(49-81, 134-149) in the
+            # 1280-wide page — click the ANCHOR TEXT, not the bullet.
             clicked = False
-            for dx in (0, 12, -12, 0, 20, -20, 0, 30, -30, 0):
-                for dy in (0, 10, -10):
-                    click_canvas(40 + dx, 138 + dy)
-                    page.wait_for_timeout(1200)
+            for dx in (0, 10, -10, 20, -20, 30, -30, 40):
+                for dy in (0, 8, -8, 16, -16):
+                    click_canvas(62 + dx, 141 + dy)
+                    page.wait_for_timeout(900)
                     stats = fixture_stats()
                     if int(stats.get("/form", 0)) > form_visits:
                         clicked = True
@@ -490,22 +500,25 @@ def main() -> int:
                 if clicked:
                     break
             check("S4-takeover", "real canvas click opened the fixture /form page", clicked,
-                  json.dumps(fixture_stats()))
+                  json.dumps(fixture_stats()) + " | " + " ; ".join(takeover_log[-8:]))
             page.wait_for_timeout(1500)
-            click_canvas(380, 160)
+            # The form page lays out at browser defaults: the email input
+            # (≈170px wide) and the "Place order" button sit on ONE row
+            # under the h1 (y≈74-130 at 1280 width). Click candidate spots,
+            # type, then click submit candidates — the fixture only records
+            # the email on a real submit.
+            for x, y in ((100, 90), (140, 90), (100, 110), (140, 110), (170, 90), (170, 110), (80, 95), (80, 115)):
+                click_canvas(x, y)
+                page.wait_for_timeout(250)
             page.keyboard.type("human@fixture.dev", delay=40)
             page.wait_for_timeout(400)
             submit = False
-            email_seen = False
-            for dx in (0, 15, -15, 0, 30, -30, 0, 45):
-                for dy in (0, 12, -12):
-                    click_canvas(60 + dx, 118 + dy)
-                    page.wait_for_timeout(1200)
-                    stats = fixture_stats()
-                    if int(stats.get("/done", 0)) >= 1:
-                        submit = True
-                        break
-                if submit:
+            for x, y in ((250, 90), (280, 90), (250, 110), (280, 110), (220, 95), (310, 95), (220, 115), (310, 115)):
+                click_canvas(x, y)
+                page.wait_for_timeout(900)
+                stats = fixture_stats()
+                if int(stats.get("/done", 0)) >= 1:
+                    submit = True
                     break
             stats = fixture_stats()
             email_seen = any(str(k).startswith("email:human@fixture.dev") for k in stats)

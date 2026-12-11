@@ -476,6 +476,13 @@ impl HostWorkerRuntime {
         let worker_log_err = worker_log
             .try_clone()
             .map_err(|e| format!("worker log clone: {e}"))?;
+        // The worker's STARTUP verdicts (self-check, env contract, token)
+        // are JSON on STDOUT — a null stdout loses them forever and a
+        // stalled run has no diagnostics. Route stdout into the same
+        // durable log (ADR-057).
+        let worker_log_out = worker_log_err
+            .try_clone()
+            .map_err(|e| format!("worker log clone: {e}"))?;
         let mut handler = PinnedRunHandler::new(Arc::clone(&self.db), run_id_s.clone());
         // 3. Follow-up queue: caller-supplied follow-ups FIRST, then the
         //    session's pending QueueStore messages are DRAINED into the
@@ -507,10 +514,13 @@ impl HostWorkerRuntime {
         //    when `LBAP_EGRESS_PROXY` enables the policy gateway).
         let python_root = self.python_root()?;
         let venv_python = self.worker_dir.join(".venv/bin/python");
-        if !venv_python.is_file() {
-            // Self-heal: lay out the frozen venv once (Dockerfile and the
-            // walkthrough both run `uv sync --frozen`; a bare checkout
-            // gets the same deterministic result).
+        {
+            // Self-heal EVERY run: `uv sync --frozen` is idempotent and
+            // no-ops in ~1s when the venv already matches the lock. The
+            // old is_file() gate skipped a STALE venv (interpreter present,
+            // wrong locked versions) and the worker's version self-check
+            // then killed the run with no LLM call ever made (M11 audit
+            // finding — the silent run-stall flake).
             let out = tokio::process::Command::new(&self.uv)
                 .args(["sync", "--frozen"])
                 .current_dir(&self.worker_dir)
@@ -640,7 +650,7 @@ impl HostWorkerRuntime {
             .env_clear()
             .envs(&plan.env)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::from(worker_log_out))
             .stderr(worker_log_err)
             .kill_on_drop(true)
             .process_group(0);

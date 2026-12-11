@@ -139,6 +139,7 @@ pub fn detached_viewer_state(viewport: Viewport) -> Arc<ViewerState> {
         cdp: Arc::new(tokio::sync::RwLock::new(
             Arc::new(NotAttachedSink) as Arc<dyn crate::viewer::CdpSink>
         )),
+        source_session: Arc::new(tokio::sync::RwLock::new(None)),
     })
 }
 

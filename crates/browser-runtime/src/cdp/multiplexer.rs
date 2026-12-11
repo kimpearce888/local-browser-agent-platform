@@ -76,6 +76,9 @@ pub struct MultiplexedFrame {
     pub frame_id: String,
     pub data_base64: String,
     pub metadata: Option<Value>,
+    /// The CDP page session that produced this frame — the tab the
+    /// viewer displays. Human takeover input targets it.
+    pub source_session: Option<String>,
     /// Monotonic sequence within this multiplexer instance.
     pub seq: u64,
 }
@@ -177,11 +180,81 @@ impl ScreencastMultiplexer {
             .await?
             .into_ok()?;
         self.active = true;
-        self.spawn_pump(events);
+        self.spawn_pump(events, config);
         Ok(())
     }
 
-    fn spawn_pump(&self, events: broadcast::Receiver<CdpEvent>) {
+    /// Resolve the agent's ACTIVE page target (the tab the takeover sees).
+    /// `latest_created` — the most recently OBSERVED page-target creation —
+    /// wins: `new_tab` does not reorder `Target.getTargets`, so the first
+    /// attached page is often the ORIGINAL tab (the Live Viewer would
+    /// follow the wrong tab forever). Returns (targetId, None) when the
+    /// target is UNCHANGED (no new attach — the caller keeps its session),
+    /// or (targetId, Some(session)) after attaching a fresh page session
+    /// for a NEW target.
+    async fn resolve_active_page(
+        system: &crate::cdp::gateway::ScopedSender,
+        current_target: Option<&str>,
+        latest_created: Option<&str>,
+    ) -> Result<(String, Option<String>), crate::cdp::gateway::CdpError> {
+        let targets = system.send("Target.getTargets", None).await?.into_ok()?;
+        let infos = targets
+            .get("targetInfos")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                crate::cdp::gateway::CdpError::Parse(
+                    "Target.getTargets result missing targetInfos".into(),
+                )
+            })?;
+        let is_page = |t: &Value| t.get("type").and_then(|v| v.as_str()) == Some("page");
+        let latest_alive = latest_created
+            .filter(|id| {
+                infos.iter().any(|t| {
+                    is_page(t) && t.get("targetId").and_then(|v| v.as_str()) == Some(*id)
+                })
+            })
+            .map(|id| id.to_string());
+        let target_id = latest_alive
+            .or_else(|| {
+                infos
+                    .iter()
+                    .find(|t| {
+                        is_page(t) && t.get("attached").and_then(|v| v.as_bool()) == Some(true)
+                    })
+                    .and_then(|t| t.get("targetId").and_then(|v| v.as_str()))
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                infos
+                    .iter()
+                    .find(|t| is_page(t))
+                    .and_then(|t| t.get("targetId").and_then(|v| v.as_str()))
+                    .map(str::to_string)
+            })
+            .ok_or(crate::cdp::gateway::CdpError::NoPageTarget)?;
+        if current_target == Some(target_id.as_str()) {
+            return Ok((target_id, None)); // unchanged — keep the session
+        }
+        let attached = system
+            .send(
+                "Target.attachToTarget",
+                Some(serde_json::json!({ "targetId": target_id, "flatten": true })),
+            )
+            .await?
+            .into_ok()?;
+        let session = attached
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                crate::cdp::gateway::CdpError::Parse(
+                    "attachToTarget result missing sessionId".into(),
+                )
+            })?
+            .to_string();
+        Ok((target_id, Some(session)))
+    }
+
+    fn spawn_pump(&self, events: broadcast::Receiver<CdpEvent>, config: ScreencastConfig) {
         let viewer_tx = self.viewer_tx.clone();
         let recorder_tx = self.recorder_tx.clone();
         let secondary_tx = self.secondary_tx.clone();
@@ -189,9 +262,127 @@ impl ScreencastMultiplexer {
         let system = self.system.clone();
         tokio::spawn(async move {
             let mut events = events;
+            // The screencast must FOLLOW the agent's active page: `new_tab`
+            // destroys the original target and the Live Viewer would freeze
+            // on the last frame of a dead tab (M11 audit finding). Track the
+            // watched target, re-acquire on destruction and on every tick.
+            let mut current_target: Option<String> = None;
+            let mut current_session: Option<String> = None;
+            // The newest page target the agent created (new_tab): the
+            // tab the takeover must show. Cleared when it is destroyed.
+            let mut latest_created: Option<String> = None;
+            let params = config.to_params();
+            let mut follow = tokio::time::interval(std::time::Duration::from_secs(6));
+            follow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                match events.recv().await {
-                    Ok(event) => {
+                tokio::select! {
+                    _ = follow.tick() => {
+                        eprintln!(
+                            "[multiplexer] tick cur={current_target:?} latest={latest_created:?}"
+                        );
+                        match Self::resolve_active_page(
+                            &system,
+                            current_target.as_deref(),
+                            latest_created.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok((target_id, None)) => {} // unchanged
+                            Ok((target_id, Some(session))) => {
+                                if let Some(old) = current_session.take() {
+                                    let _ = system
+                                        .send_session("Page.stopScreencast", None, &old)
+                                        .await;
+                                }
+                                match system
+                                    .send_session(
+                                        "Page.startScreencast",
+                                        Some(params.clone()),
+                                        &session,
+                                    )
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        eprintln!(
+                                            "[multiplexer] screencast follows active target {target_id}"
+                                        );
+                                        current_target = Some(target_id);
+                                        current_session = Some(session);
+                                    }
+                                    Err(err) => {
+                                        eprintln!("[multiplexer] recast failed: {err}");
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("[multiplexer] follow tick: {err}");
+                            }
+                        }
+                    }
+                    event = events.recv() => {
+                        let event = match event {
+                            Ok(event) => event,
+                            Err(broadcast::error::RecvError::Lagged(n)) => {
+                                // Honest: report the drop count, keep going.
+                                eprintln!("[multiplexer] event channel lagged, {n} events dropped");
+                                continue;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => return,
+                        };
+                        if event.method.starts_with("Target.") {
+                            eprintln!("[multiplexer] evt {}", event.method);
+                        }
+                        if event.method == "Target.targetCreated" {
+                            let info = event.params.get("targetInfo");
+                            let is_page = info
+                                .and_then(|t| t.get("type"))
+                                .and_then(|v| v.as_str())
+                                == Some("page");
+                            let tid = info
+                                .and_then(|t| t.get("targetId"))
+                                .and_then(|v| v.as_str());
+                            if is_page {
+                                if let Some(tid) = tid {
+                                    if latest_created.as_deref() != Some(tid) {
+                                        latest_created = Some(tid.to_string());
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if event.method == "Target.targetDestroyed" {
+                            let destroyed =
+                                event.params.get("targetId").and_then(|v| v.as_str());
+                            if destroyed.is_some() && latest_created.as_deref() == destroyed {
+                                latest_created = None;
+                            }
+                            if destroyed.is_some()
+                                && current_target.as_deref() == destroyed
+                            {
+                                eprintln!(
+                                    "[multiplexer] screencast target destroyed — re-acquiring"
+                                );
+                                current_target = None;
+                                current_session = None;
+                                if let Ok((target_id, Some(session))) =
+                                    Self::resolve_active_page(&system, None, None).await
+                                {
+                                    if system
+                                        .send_session(
+                                            "Page.startScreencast",
+                                            Some(params.clone()),
+                                            &session,
+                                        )
+                                        .await
+                                        .is_ok()
+                                    {
+                                        current_target = Some(target_id);
+                                        current_session = Some(session);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let frame = match ScreencastFrame::try_from(&event) {
                             Ok(f) => f,
                             Err(_) => {
@@ -210,6 +401,7 @@ impl ScreencastMultiplexer {
                         };
                         // Fan out first, ack immediately after enqueue — the
                         // bounded broadcast IS the backpressure boundary.
+                        let source_session = frame.source_session.clone();
                         let out = MultiplexedFrame {
                             frame_id: if frame.frame_id.is_empty() {
                                 frame
@@ -221,6 +413,7 @@ impl ScreencastMultiplexer {
                             },
                             data_base64: frame.data_base64,
                             metadata: frame.metadata,
+                            source_session: source_session.clone(),
                             seq: seq.fetch_add(1, Ordering::Relaxed),
                         };
                         #[cfg(feature = "cdp_debug")]
@@ -241,18 +434,20 @@ impl ScreencastMultiplexer {
                         } else {
                             serde_json::json!({ "frameId": frame.frame_id })
                         };
-                        if let Err(err) = system
+                        if let Some(src) = source_session.as_ref() {
+                            if let Err(err) = system
+                                .send_session("Page.screencastFrameAck", Some(ack_params), src)
+                                .await
+                            {
+                                eprintln!("[multiplexer] ack failed: {err}");
+                            }
+                        } else if let Err(err) = system
                             .send("Page.screencastFrameAck", Some(ack_params))
                             .await
                         {
                             eprintln!("[multiplexer] ack failed: {err}");
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        // Honest: report the drop count, keep going.
-                        eprintln!("[multiplexer] event channel lagged, {n} events dropped");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return,
                 }
             }
         });

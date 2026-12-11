@@ -33,6 +33,23 @@ pub trait CdpSink: Send + Sync {
         method: &'a str,
         params: Option<Value>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CdpError>> + Send + 'a>>;
+
+    /// Session-scoped variant: dispatch into the CDP page session that
+    /// PRODUCED the screencast frames (the tab the human sees). Sinks
+    /// that cannot target sessions fail honestly.
+    fn send_session<'a>(
+        &'a self,
+        method: &'a str,
+        params: Option<Value>,
+        _session: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CdpError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            Err(CdpError::Parse(
+                "sink does not support session-scoped dispatch".into(),
+            ))
+        })
+    }
 }
 
 /// Production impl: forward through the gateway's System sender (the
@@ -48,6 +65,21 @@ impl CdpSink for GatewayCdpSink {
     {
         Box::pin(async move { self.0.send(method, params).await.map(|_| ()) })
     }
+
+    fn send_session<'a>(
+        &'a self,
+        method: &'a str,
+        params: Option<Value>,
+        session: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CdpError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.0
+                .send_session(method, params, session)
+                .await
+                .map(|_| ())
+        })
+    }
 }
 
 /// Shared Live Viewer state (one per supervisor/browser).
@@ -59,6 +91,11 @@ pub struct ViewerState {
     pub frames: broadcast::Sender<MultiplexedFrame>,
     /// Swap-in-able sink (None-attached placeholder until M1-11 attach).
     pub cdp: Arc<tokio::sync::RwLock<Arc<dyn CdpSink>>>,
+    /// The CDP page session of the frames the viewer is CURRENTLY
+    /// showing (updated per frame). Takeover input dispatches into it so
+    /// the human steers exactly what they see — even after the agent
+    /// opened extra tabs.
+    pub source_session: Arc<tokio::sync::RwLock<Option<String>>>,
 }
 
 /// Build the router with the viewer WS route attached.
@@ -95,6 +132,12 @@ pub async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session:
             frame = frames.recv() => {
                 match frame {
                     Ok(frame) => {
+                        if let Some(src) = &frame.source_session {
+                            let mut slot = state.source_session.write().await;
+                            if slot.as_deref() != Some(src.as_str()) {
+                                *slot = Some(src.clone());
+                            }
+                        }
                         #[cfg(feature = "attach_debug")]
                         eprintln!(
                             "[viewer-ws] forward frame seq={} bytes={}",
@@ -125,8 +168,19 @@ pub async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session:
                 }
             }
             msg = socket.recv() => {
-                let Some(Ok(WsMessage::Text(text))) = msg else {
-                    break;
+                // Protocol frames are NOT disconnects: a client ping (the
+                // `websockets` client pings every 20s) must be answered,
+                // never treated as the end of the stream (M11 audit: the
+                // viewer WS died at the first ping and the takeover froze).
+                let text = match msg {
+                    Some(Ok(WsMessage::Text(text))) => text,
+                    Some(Ok(WsMessage::Ping(payload))) => {
+                        let _ = socket.send(WsMessage::Pong(payload)).await;
+                        continue;
+                    }
+                    Some(Ok(WsMessage::Pong(_))) | Some(Ok(WsMessage::Binary(_))) => continue,
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => continue,
                 };
                 let reply = handle_client_message(&state, &session, &text).await;
                 let changed_lease = matches!(
@@ -215,7 +269,17 @@ async fn dispatch_input(state: &ViewerState, session: &str, input: &HumanInput) 
             "message": format!("scope {effective_scope:?} forbids {method}"),
         });
     }
-    match state.cdp.read().await.send(&method, Some(params)).await {
+    // Dispatch into the session that produced the frames whenever we
+    // know it (the displayed tab), falling back to the gateway's own
+    // page-session resolution.
+    let sink = state.cdp.read().await;
+    let src = state.source_session.read().await.clone();
+    let result = match src {
+        Some(src) => sink.send_session(&method, Some(params), &src).await,
+        None => sink.send(&method, Some(params)).await,
+    };
+    drop(sink);
+    match result {
         Ok(()) => json!({ "kind": "ack", "method": method, "session": session }),
         Err(e) => json!({ "kind": "error", "message": e.to_string() }),
     }
@@ -276,6 +340,7 @@ mod tests {
             }),
             frames: frames.clone(),
             cdp: Arc::new(tokio::sync::RwLock::new(sink.clone() as Arc<dyn CdpSink>)),
+            source_session: Arc::new(tokio::sync::RwLock::new(None)),
         });
         (state, frames, sink)
     }
@@ -444,6 +509,7 @@ mod tests {
                 frame_id: "f1".into(),
                 data_base64: "aGVsbG8=".into(),
                 metadata: Some(json!({"w": 1280})),
+                source_session: Some("page-session-1".into()),
                 seq: 7,
             })
             .expect("frame");
@@ -451,6 +517,11 @@ mod tests {
         assert_eq!(frame["kind"], "frame");
         assert_eq!(frame["seq"], 7);
         assert_eq!(frame["data_base64"], "aGVsbG8=");
+        // The source session is recorded for session-scoped takeover input.
+        assert_eq!(
+            state.source_session.read().await.clone().as_deref(),
+            Some("page-session-1")
+        );
     }
 
     #[tokio::test]

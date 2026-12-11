@@ -264,10 +264,14 @@ function BrowserPane({
             };
             img.src = `data:image/jpeg;base64,${frame.data_base64}`;
           } else if (frame.kind === "lease" && frame.accepted) {
+            console.log("[takeover] accepted -> controlling=true");
             setControlling(true);
             canvas.focus();
           } else if (frame.kind === "lease" && frame.released) {
+            console.log("[takeover] released -> controlling=false");
             setControlling(false);
+          } else if (frame.kind !== "frame") {
+            console.log("[takeover] lease msg:", JSON.stringify(frame));
           }
         } catch {
           /* ignore malformed frames */
@@ -306,6 +310,7 @@ function BrowserPane({
       eventType: "mousePressed" | "mouseReleased" | "mouseMoved",
       ev: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>,
     ) => {
+      console.log("[takeover] pointer", eventType, "controlling=", controlling);
       if (!controlling) return;
       const canvas = canvasRef.current;
       if (!canvas) return;

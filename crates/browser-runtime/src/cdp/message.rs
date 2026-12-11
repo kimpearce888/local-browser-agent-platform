@@ -90,6 +90,11 @@ pub struct ScreencastFrame {
     /// Base64-encoded JPEG/PNG bytes exactly as CDP delivered them.
     pub data_base64: String,
     pub metadata: Option<Value>,
+    /// The CDP PAGE session that produced this frame (event ENVELOPE
+    /// `sessionId`) — i.e. the tab the screencast shows. Takeover input
+    /// must be dispatched into THIS session so the human steers exactly
+    /// what they see, whatever `new_tab` did to target order.
+    pub source_session: Option<String>,
 }
 
 impl TryFrom<&CdpEvent> for ScreencastFrame {
@@ -125,6 +130,7 @@ impl TryFrom<&CdpEvent> for ScreencastFrame {
             frame_number,
             data_base64,
             metadata,
+            source_session: event.session_id.clone(),
         })
     }
 }
