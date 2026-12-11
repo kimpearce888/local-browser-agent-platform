@@ -688,8 +688,18 @@ def main() -> int:
             page.screenshot(path=str(shots / "05-agent-expanded-steps.png"), full_page=True)
 
             # ---------------- SECTION 5: multi-turn + share ------------
-            page.fill('textarea[aria-label="Prompt composer"]',
-                      "Follow up: confirm the fixture page is reachable and finish")
+            # The takeover phase can leave the studio mid-refresh with no
+            # composer mounted — reload once, then fill whichever composer
+            # the view exposes (session: "Message the agent"; bare Home:
+            # "Prompt composer").
+            page.reload()
+            page.wait_for_timeout(2500)
+            _task2 = page.locator('textarea[aria-label="Message the agent"]')
+            if _task2.first.is_visible():
+                _task2.first.fill("Follow up: confirm the fixture page is reachable and finish")
+            else:
+                page.fill('textarea[aria-label="Prompt composer"]',
+                          "Follow up: confirm the fixture page is reachable and finish")
             page.get_by_role("button", name="Send").first.click(force=True)
             turn2 = False
             deadline = time.time() + 180
