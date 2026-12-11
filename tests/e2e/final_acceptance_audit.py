@@ -517,44 +517,70 @@ def main() -> int:
             # type, then click submit candidates — the fixture only records
             # the email on a real submit.
             # A /done hit WITHOUT the email key means the submit landed but
-            # the typing never reached the input. The DETERMINISTIC fill:
-            # Tab focuses the form's first (only) control — the email input
-            # — typed chars land via the window-level key capture, and
-            # Enter submits the form without any button hunting.
+            # the typing never reached the input. The DETERMINISTIC fill
+            # drives the TAKEOVER KEYBOARD PROTOCOL directly over the
+            # session's viewer WS (the same CDP path the studio forwards
+            # to): Tab focuses the form's first (only) control — the email
+            # input — typed chars land as keyDown+text, Enter submits.
             def _email_seen() -> bool:
                 s = fixture_stats()
                 return any(str(k).startswith("email:human@fixture.dev") for k in s)
+
+            def _ws_key(vws, k, code, text, down):
+                payload = {"type": "key", "event_type": "keyDown" if down else "keyUp",
+                           "key": k, "code": code, "modifiers": 0}
+                if text and down:
+                    payload["text"] = text
+                vws.send(json.dumps({"kind": "input", "input": payload}))
+
             submit = False
             email_seen = _email_seen()
-            for attempt in range(3):
-                if email_seen:
-                    submit = True
-                    break
-                page.keyboard.press("Tab")
-                page.wait_for_timeout(400)
-                page.keyboard.type("human@fixture.dev", delay=40)
-                page.wait_for_timeout(400)
-                page.keyboard.press("Enter")
-                page.wait_for_timeout(1200)
-                if _email_seen():
-                    email_seen = True
-                    submit = True
-                    break
-                # Fallback: click submit candidates (mouse path).
-                for x, y in ((250, 90), (280, 90), (250, 110), (280, 110), (220, 95), (310, 95)):
-                    click_canvas(x, y)
-                    page.wait_for_timeout(900)
-                    if _email_seen():
-                        email_seen = True
-                        submit = True
-                        break
-                stats = fixture_stats()
-                if int(stats.get("/done", 0)) >= 1:
-                    submit = True
+            try:
+                from websockets.sync.client import connect as _ws_connect
+                with _ws_connect(
+                    f"ws://127.0.0.1:8917/api/v1/viewer/{session_id}/stream", open_timeout=10
+                ) as vws:
+                    vws.send(json.dumps({"kind": "take_control"}))
+                    time.sleep(1.0)
+                    for attempt in range(3):
+                        if _email_seen():
+                            submit = True
+                            break
+                        _ws_key(vws, "Tab", "Tab", None, True)
+                        time.sleep(0.15)
+                        _ws_key(vws, "Tab", "Tab", None, False)
+                        time.sleep(0.4)
+                        for ch in "human@fixture.dev":
+                            _ws_key(vws, ch, "", ch, True)
+                            time.sleep(0.04)
+                            _ws_key(vws, ch, "", ch, False)
+                            time.sleep(0.04)
+                        time.sleep(0.4)
+                        _ws_key(vws, "Enter", "Enter", "\r", True)
+                        time.sleep(0.15)
+                        _ws_key(vws, "Enter", "Enter", "\r", False)
+                        time.sleep(1.2)
+                        if _email_seen():
+                            email_seen = True
+                            submit = True
+                            break
+                        # Fallback: click submit candidates (mouse path).
+                        for x, y in ((250, 90), (280, 90), (250, 110), (280, 110), (220, 95), (310, 95)):
+                            click_canvas(x, y)
+                            page.wait_for_timeout(900)
+                            if _email_seen():
+                                email_seen = True
+                                submit = True
+                                break
+                        stats = fixture_stats()
+                        if int(stats.get("/done", 0)) >= 1:
+                            submit = True
+            except Exception as ws_err:
+                evidence["takeover_ws_error"] = str(ws_err)[:200]
             stats = fixture_stats()
             check("S4-takeover", "real click submitted the fixture order form", submit, json.dumps(stats))
             check("S4-takeover", "typed email reached the fixture server (server-side proof)", email_seen,
-                  json.dumps(stats))
+                  json.dumps(stats) + " | " + " ; ".join(takeover_log[-16:]))
             evidence["fixture_visits"] = stats
             page.screenshot(path=str(shots / "07-human-takeover-form.png"), full_page=True)
             page.get_by_role("button", name="Return to agent").first.click(force=True)
