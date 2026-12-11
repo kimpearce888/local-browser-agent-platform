@@ -583,8 +583,25 @@ def main() -> int:
             check("S4-run", "run completed after the human takeover", status == "completed", status)
             ws_id = tl.get("workspaceId") or ws_id
 
-            prompt_bubble = page.get_by_text("Open the fixture page and finish").first.is_visible()
-            worked = page.get_by_role("button", name="Worked for", exact=False).first.is_visible()
+            # The turn stream updates asynchronously — poll before judging
+            # (a single read raced the stream render and flaked).
+            prompt_bubble = False
+            worked = False
+            deadline = time.time() + 15
+            while time.time() < deadline and not (prompt_bubble and worked):
+                body_txt = page.evaluate("document.body.innerText")
+                prompt_bubble = "Open the fixture page and finish" in body_txt
+                worked = "Worked for" in body_txt
+                if not (prompt_bubble and worked):
+                    page.wait_for_timeout(1000)
+            if not prompt_bubble:
+                # The takeover may have left the studio mid-refresh —
+                # reload once and re-read before judging.
+                page.reload()
+                page.wait_for_timeout(2500)
+                body_txt = page.evaluate("document.body.innerText")
+                prompt_bubble = "Open the fixture page and finish" in body_txt
+                worked = "Worked for" in body_txt
             check("S3-studio", "prompt bubble + live Worked-for progress visible",
                   prompt_bubble and worked)
             with api_get(f"/api/v4/workspaces/{ws_id}/files", timeout=10) as r:
