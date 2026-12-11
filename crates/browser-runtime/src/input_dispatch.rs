@@ -162,6 +162,27 @@ fn cdp_call(input: &HumanInput, viewport: Viewport) -> Result<(String, Value), I
             if let Some(m) = modifiers {
                 params["modifiers"] = json!(m);
             }
+            // Chromium's renderer needs the virtual key code: text
+            // insertion (typed characters into inputs) is dropped for
+            // key events with keyCode 0 — Tab/Enter kept working because
+            // their DEFAULT handlers don't need it (runs 37-42 evidence).
+            let vk = match key.as_deref() {
+                Some("Tab") => 9,
+                Some("Enter") => 13,
+                Some("Backspace") => 8,
+                Some("Escape") => 27,
+                Some("ArrowLeft") => 37,
+                Some("ArrowUp") => 38,
+                Some("ArrowRight") => 39,
+                Some("ArrowDown") => 40,
+                _ => text
+                    .as_deref()
+                    .and_then(|t| t.chars().next())
+                    .map(|c| (c.to_ascii_uppercase() as u8) as i64)
+                    .unwrap_or(0),
+            };
+            params["windowsVirtualKeyCode"] = json!(vk);
+            params["nativeVirtualKeyCode"] = json!(vk);
             Ok(("Input.dispatchKeyEvent".to_string(), params))
         }
         HumanInput::InsertText { text } => {
