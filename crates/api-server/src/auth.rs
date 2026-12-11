@@ -83,17 +83,21 @@ pub async fn authorize(
     let path = req.uri().path();
     let is_v4 = path.starts_with("/api/v4");
     // Peer address rides the request extensions (set by
-    // into_make_service_with_connect_info). ABSENT (oneshot tests,
-    // embedders) = treated as non-loopback — strict is the safe
-    // default for an enabled gate.
-    let is_loopback = req
+    // into_make_service_with_connect_info, which stores the WRAPPED
+    // `ConnectInfo<SocketAddr>` — read both forms so the loopback trust
+    // actually applies to real served traffic). ABSENT (oneshot tests,
+    // embedders) = treated as non-loopback — strict is the safe default
+    // for an enabled gate.
+    let peer_ip: Option<IpAddr> = req
         .extensions()
-        .get::<std::net::SocketAddr>()
-        .map(|sa| match sa.ip() {
-            IpAddr::V4(ip) => ip.is_loopback(),
-            IpAddr::V6(ip) => ip.is_loopback(),
-        })
-        .unwrap_or(false);
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip())
+        .or_else(|| {
+            req.extensions()
+                .get::<std::net::SocketAddr>()
+                .map(|sa| sa.ip())
+        });
+    let is_loopback = peer_ip.is_some_and(|ip| ip.is_loopback());
 
     let presented = req
         .headers()

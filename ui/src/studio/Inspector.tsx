@@ -237,36 +237,51 @@ function BrowserPane({
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(api.viewerStreamUrl(sessionId));
-    } catch (e) {
-      toast(`viewer: ${e}`);
-      return;
-    }
-    wsRef.current = ws;
-    ws.onmessage = (ev) => {
+    let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    // The session's browser attaches a moment AFTER the studio opens —
+    // the first WS upgrade answers 404 until then. Reconnect honestly
+    // instead of leaving a dead pane the user can only fix by
+    // switching tabs away and back.
+    const connect = () => {
+      if (disposed) return;
       try {
-        const frame = JSON.parse(ev.data as string);
-        if (frame.type === "frame" && typeof frame.jpeg === "string" && ctx) {
-          const img = new Image();
-          img.onload = () => {
-            canvas.width = img.width;
-            canvas.height = img.height;
-            ctx.drawImage(img, 0, 0);
-          };
-          img.src = `data:image/jpeg;base64,${frame.jpeg}`;
-        } else if (frame.kind === "lease" && frame.accepted) {
-          setControlling(true);
-          canvas.focus();
-        } else if (frame.kind === "lease" && frame.released) {
-          setControlling(false);
-        }
-      } catch {
-        /* ignore malformed frames */
+        ws = new WebSocket(api.viewerStreamUrl(sessionId));
+      } catch (e) {
+        toast(`viewer: ${e}`);
+        return;
       }
+      wsRef.current = ws;
+      ws.onmessage = (ev) => {
+        try {
+          const frame = JSON.parse(ev.data as string);
+          if (frame.kind === "frame" && typeof frame.data_base64 === "string" && ctx) {
+            const img = new Image();
+            img.onload = () => {
+              canvas.width = img.width;
+              canvas.height = img.height;
+              ctx.drawImage(img, 0, 0);
+            };
+            img.src = `data:image/jpeg;base64,${frame.data_base64}`;
+          } else if (frame.kind === "lease" && frame.accepted) {
+            setControlling(true);
+            canvas.focus();
+          } else if (frame.kind === "lease" && frame.released) {
+            setControlling(false);
+          }
+        } catch {
+          /* ignore malformed frames */
+        }
+      };
+      ws.onclose = () => {
+        wsRef.current = null;
+        if (!disposed) retryTimer = setTimeout(connect, 2000);
+      };
     };
-    ws.onerror = () => toast("viewer stream unavailable (session idle?)");
+    connect();
     return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
       wsRef.current = null;
     };

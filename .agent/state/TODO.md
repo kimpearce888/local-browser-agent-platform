@@ -1,3 +1,14 @@
+## Hostile Audit TURN 2 (continued) — findings + fixes
+- GATE 2 now at 28 PASS (was 18): S1/S2/S3 fully green (upload probe by URL id, run acceptance, files pane, per-file download exact bytes, archive.zip valid ZIP, model dropdown, composer).
+- REAL BUGS FIXED THIS TURN (all built + tested green):
+  (1) AUTH LOOPBACK BROKEN: authorize() read extensions().get::<SocketAddr>() but axum stores ConnectInfo<SocketAddr> — loopback was NEVER detected, so once the API key existed every keyless /api/v1 request 401'd (viewer WS, <video>, <a> downloads). Fixed in auth.rs to read both forms. Auth tests 4 passed.
+  (2) VIEWER WS NEVER RECONNECTED: BrowserPane opened the WS pre-attach (404) and stayed dead until a tab switch. Added honest 2s reconnect in Inspector.tsx.
+  (3) FRAME FIELD MISMATCH: server sends {kind:"frame",data_base64:...} but the UI read frame.type==="frame"&&frame.jpeg — the canvas could never render. Fixed the UI to kind/data_base64. Raw-WS probe confirmed 231 frames flow.
+  (4) TAKEOVER DISPATCH HIT THE HIDDEN TAB: gateway ensure_page_session() cached the FIRST page target forever; with new_tab() the fixture lives in a SECOND tab and the screencast shows the active one. Fixed to prefer the agent-ATTACHED target + invalidate stale sessions once on send failure. Gateway tests 12 passed.
+- AUDIT SCENARIO fixes: fixture now sleeps 25s per llm turn AND the canned REPL step dwells 40s on the fixture page (the drive stops the browser when the run/step ends — per-run browsers); audit waits for the fixture "/" visit before clicking; canvas click via page.mouse helper (locator.click actionability crashed run 22).
+- STILL FAILING (5 checks, next session): S4 takeover click dispatch — clicks + lease OK, frames OK, but the fixture page still does not navigate; ONE more debug round needed: verify which target/session the Input.dispatchMouseEvent lands on during the 40s dwell (add a raw-WS probe that prints acks + tries Target.getTargets ordering; consider routing Input via the screencast frame's metadata targetId). Downstream fails (submit, email proof, lease release) are the same root cause. S3-studio prompt-bubble check needs its re-ordered assert (post-takeover DOM) — cosmetic audit-side.
+- Everything committed/pushed this turn; see audit evidence under download/audit-evidence/.
+
 # Master Task Backlog — LBAP v5.0
 
 Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must exist in `COMPLETED.md` & pushed to GitHub) | `[!]` Blocked (must exist in `PENDING.md`)

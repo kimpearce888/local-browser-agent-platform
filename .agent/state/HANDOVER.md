@@ -1,3 +1,5 @@
+## HOSTILE AUDIT TURN 2 (pushed)
+28/33 audit checks PASS. Six real product bugs fixed (auth ConnectInfo loopback, viewer WS reconnect, frame data_base64, takeover page-session routing, + prior turn's paperclip/share). Remaining: S4 click dispatch lands on the wrong/dead target — one raw-WS probe round to finish; then GATE 3 rest + GATE 4 scorecard/tag. Evidence: /tmp/audit-run*.log, download/audit-evidence/.
 ## HOSTILE AUDIT SESSION (v2.0.0-verified attempt)
 Bugs fixed in product code (all built green): real paperclip upload (server route + UI), share DELETE revoke, takeover lease+keyboard protocol. browser-use 1.0.12 upgrade verified (112 pytest under uv --frozen). Audit script tests/e2e/final_acceptance_audit.py at 18 checks, S1/S2 green; S3+ debug continues next session (see TODO block). Run logs: /tmp/audit-run*.log; rust gates: /tmp/audit-rust.log.
 # HANDOVER — M11 in progress (M11-01..05 pushed; M11-06 capture pending)

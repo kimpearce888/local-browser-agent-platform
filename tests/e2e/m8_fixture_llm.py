@@ -12,6 +12,7 @@ dialect). Serves on one port:
 from __future__ import annotations
 
 import json
+import time
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -67,6 +68,11 @@ class Handler(BaseHTTPRequestHandler):
             # the canned plan drives the REAL protocol: turn 1 navigates
             # through the REPL, turn 2 answers as plain text (pydantic-ai
             # finishes the run on a no-tool-call reply).
+            # M11 audit: simulate a realistic tool-call latency on EVERY
+            # llm turn so the E2E audit has a real window to take over the
+            # live browser (the browser stops when the run completes —
+            # a slow FINISH turn keeps it alive after the navigation).
+            time.sleep(25)
             if VISITS.get("llm", 0) % 2 == 1:
                 # M11-06: the agent ALSO writes real workspace files into
                 # $LBAP_WORKSPACE_DIR (the runner passes the per-run dir;
@@ -84,7 +90,11 @@ class Handler(BaseHTTPRequestHandler):
                     "- Wrote outputs/registration-check.html.\\n"
                     "- Task finished successfully.\\n'); "
                     "new_tab('http://127.0.0.1:" + PORT + "/'); "
-                    "wait_for_load(); page_info()"
+                    "wait_for_load(); page_info(); "
+                    # M11 audit: dwell on the fixture page so the human
+                    # takeover has a real window — the drive stops this
+                    # run's browser the moment the step returns.
+                    "import time as _t; _t.sleep(40)"
                 )
                 tool = {
                     "id": "call-fixture-navigate",

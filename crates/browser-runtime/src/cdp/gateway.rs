@@ -188,9 +188,17 @@ impl Shared {
             .ok_or_else(|| {
                 CdpError::Parse("Target.getTargets result missing targetInfos".into())
             })?;
+        let is_page =
+            |t: &Value| t.get("type").and_then(|v| v.as_str()) == Some("page");
+        // M11 audit fix: the agent may open SEVERAL tabs (browser-use's
+        // `new_tab`); the screencast shows the ACTIVE tab while the first
+        // page target can be a hidden about:blank. Prefer the target the
+        // agent itself is ATTACHED to (its current page — exactly what
+        // the human takeover sees), falling back to the first page.
         let page_target = infos
             .iter()
-            .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+            .find(|t| is_page(t) && t.get("attached").and_then(|v| v.as_bool()) == Some(true))
+            .or_else(|| infos.iter().find(|t| is_page(t)))
             .and_then(|t| t.get("targetId").and_then(|v| v.as_str()))
             .ok_or(CdpError::NoPageTarget)?;
         let attached = self
@@ -225,7 +233,29 @@ impl Shared {
         }
         if needs_session(method) {
             let session = self.ensure_page_session().await?;
-            self.send_core(method, params, Some(session)).await
+            match self.send_core(method, params.clone(), Some(session.clone())).await {
+                Ok(reply) => Ok(reply),
+                Err(first) => {
+                    // The cached page session can outlive its target (the
+                    // agent closes or replaces the tab). Invalidate and
+                    // re-resolve ONCE so takeover input never dies with
+                    // a stale tab.
+                    let stale = match &first {
+                        CdpError::Parse(msg) => {
+                            msg.contains("session") || msg.contains("Session")
+                                || msg.contains("target") || msg.contains("Target")
+                        }
+                        _ => false,
+                    };
+                    if stale {
+                        *self.page_session.lock().await = None;
+                        let session = self.ensure_page_session().await?;
+                        self.send_core(method, params, Some(session)).await
+                    } else {
+                        Err(first)
+                    }
+                }
+            }
         } else {
             self.send_core(method, params, None).await
         }

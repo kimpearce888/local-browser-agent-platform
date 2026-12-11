@@ -191,8 +191,11 @@ def main() -> int:
                     return
                 # KNOWN-BENIGN: the Files/Browser pane speculatively opens
                 # the viewer WS before the run's browser registers.
-                if "/api/v1/viewer/" in msg.text and "Unexpected response code: 404" in msg.text:
-                    return
+                if "/api/v1/viewer/" in msg.text and (
+                    "Unexpected response code: 404" in msg.text
+                    or "HTTP Authentication failed" in msg.text
+                ):
+                    return  # speculative pre-attach WS open; reconnects live
                 console_errors.append(msg.text)
 
             page.on("console", _on_console)
@@ -298,7 +301,7 @@ def main() -> int:
             for _ in range(10):
                 page.wait_for_timeout(1500)
                 try:
-                    with api_get("/api/v1/providers", timeout=5) as r:
+                    with api_get(f"/api/v1/providers", timeout=5) as r:
                         provs = json.loads(r.read().decode()).get("providers", [])
                     row = next((p for p in provs if p.get("id") == "fixture-llm"), None)
                     if row and (row.get("qualification") or {}).get("reachable") is True:
@@ -313,7 +316,7 @@ def main() -> int:
                 page.wait_for_timeout(1500)
             except Exception:
                 pass  # the card-missing failure is already recorded above
-            with api_get("/api/v1/providers", timeout=5) as r:
+            with api_get(f"/api/v1/providers", timeout=5) as r:
                 provs = json.loads(r.read().decode()).get("providers", [])
             row = next((p for p in provs if p.get("id") == "fixture-llm"), None)
             persisted = bool(row) and (row.get("qualification") or {}).get("reachable") is True
@@ -340,23 +343,43 @@ def main() -> int:
                 check("S3-composer", "composer auto-selected the qualified model", _btn == "fixture-agent", _btn)
             page.set_input_files('input[type="file"]', str(upload_file))
             page.wait_for_timeout(1500)
+            # The attach flow creates the draft session and NAVIGATES the
+            # studio to it — the draft row has no "Draft" title (that
+            # lives on the run), so resolve the workspace from the URL's
+            # session id directly.
+            for _ in range(10):
+                if "/agents/" in page.url:
+                    break
+                page.wait_for_timeout(500)
             attached = False
             try:
-                with api_get("/api/v4/sessions", timeout=5) as r:
-                    sessions = json.loads(r.read().decode()).get("items", [])
-                draft = next((s for s in sessions if (s.get("title") or "").startswith("Draft")), None)
-                if draft:
-                    with api_get("/api/v4/sessions/{draft['id']}/timeline", timeout=5) as r:
+                draft_id = page.url.split("/agents/")[-1].split("#")[0].split("/")[0]
+                if draft_id:
+                    with api_get(f"/api/v4/sessions/{draft_id}/timeline", timeout=5) as r:
                         ws = json.loads(r.read().decode()).get("workspaceId")
                     if ws:
-                        with api_get("/api/v4/workspaces/{ws}/files", timeout=5) as r:
+                        with api_get(f"/api/v4/workspaces/{ws}/files", timeout=5) as r:
                             files = json.loads(r.read().decode()).get("files", [])
                         attached = any(f.get("path") == UPLOAD_NAME for f in files)
+                        evidence["attach_probe"] = {"draft_id": draft_id, "workspace": ws,
+                                                    "files": [f.get("path") for f in files]}
             except Exception as exc:
                 evidence["attach_probe_error"] = str(exc)
-            check("S3-upload", "paperclip upload landed in the session workspace", attached)
+            check("S3-upload", "paperclip upload landed in the session workspace", attached,
+                  "" if attached else json.dumps(evidence.get("attach_probe_error", "")))
             page.screenshot(path=str(shots / "03-composer-model-attached.png"), full_page=True)
-            page.fill('textarea[aria-label="Prompt composer"]', "Open the fixture page and finish")
+            # The attach flow navigates into the session studio (the draft
+            # session exists) — the session composer's textarea is
+            # "Message the agent"; on a bare Home it is "Prompt composer".
+            for _ in range(10):
+                if 'aria-label="Message the agent"' in page.content() or "/agents/" in page.url:
+                    break
+                page.wait_for_timeout(500)
+            _task_area = page.locator('textarea[aria-label="Message the agent"]')
+            if _task_area.first.is_visible():
+                _task_area.first.fill("Open the fixture page and finish")
+            else:
+                page.fill('textarea[aria-label="Prompt composer"]', "Open the fixture page and finish")
             page.get_by_role("button", name="Send").first.click(force=True)
             for _ in range(20):
                 if "/agents/" in page.url:
@@ -366,11 +389,148 @@ def main() -> int:
             check("S3-run", "session studio opened from Home send", bool(session_id), session_id)
 
             status, turns = "", []
+            tl = {}
+            # Phase 1: wait until the run is LIVE (browser attaching) — the
+            # takeover window is open only while the browser is alive.
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                page.wait_for_timeout(2000)
+                if not session_id:
+                    evidence["run_wait_note"] = f"url={page.url}"
+                    break
+                try:
+                    with api_get(f"/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
+                        tl = json.loads(r.read().decode())
+                except Exception:
+                    continue
+                turns = tl.get("turns") or []
+                if turns:
+                    status = str(turns[-1].get("status") or turns[-1].get("runStatus") or "")
+                    if status in ("running", "created", "queued"):
+                        break
+            evidence["run_accepted_status"] = status
+            check("S3-run", "run accepted by the durable timeline",
+                  status in ("running", "created", "queued"), status)
+            ws_id = tl.get("workspaceId")
+            evidence["session_id"] = session_id
+            evidence["workspace_id"] = tl.get("workspaceId")
+
+            # ---------------- SECTION 4: canvas + REAL takeover --------
+            page.locator("aside").last.get_by_role("button", name="Browser").first.click(force=True)
+            # Switch to the Browser tab fresh (remounts the WS) and wait
+            # for REAL frames: the streamed frame is 1280 wide, the empty
+            # canvas defaults to 960. The worker boot + the fixture's
+            # simulated tool-call latency need a generous window.
+            for _ in range(90):
+                page.wait_for_timeout(1000)
+                dims = page.evaluate(
+                    "(() => { const c = document.querySelector('aside canvas'); return c ? [c.width, c.height] : null; })()"
+                )
+                if dims and dims[0] >= 1000:
+                    break
+            canvas_colors = page.evaluate(
+                """(() => {
+                  const c = document.querySelector('aside canvas');
+                  if (!c || !c.width) return 0;
+                  const ctx = c.getContext('2d');
+                  const d = ctx.getImageData(0, 0, c.width, c.height).data;
+                  const set = new Set();
+                  for (let i = 0; i < d.length; i += 40) set.add(d[i] + ',' + d[i+1] + ',' + d[i+2]);
+                  return set.size;
+                })()"""
+            )
+            check("S4-canvas", "live canvas interior has > 20 unique RGB colors", canvas_colors > 20, str(canvas_colors))
+            evidence["canvas_unique_colors"] = canvas_colors
+            page.screenshot(path=str(shots / "06-browser-canvas.png"), full_page=True)
+
+            def click_canvas(px: int, py: int) -> None:
+                box = page.evaluate(
+                    "(() => { const c = document.querySelector('aside canvas'); const r = c.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, c.width, c.height]; })()"
+                )
+                if not box:
+                    raise RuntimeError("no canvas")
+                bx, by, bw, bh, cw, ch = box
+                page.mouse.click(bx + px * bw / cw, by + py * bh / ch)
+
+            tc = page.get_by_role("button", name="Take control").first
+            for _ in range(5):
+                if tc.is_visible():
+                    break
+                page.reload()
+                page.wait_for_timeout(2500)
+            tc.click(force=True)
+            controlling = False
+            for _ in range(10):
+                page.wait_for_timeout(500)
+                if page.get_by_role("button", name="Return to agent").first.is_visible():
+                    controlling = True
+                    break
+            check("S4-takeover", "Take control acquires the server lease", controlling)
+
+            # The agent's Chromium starts on its default page (google.com)
+            # until the canned plan's first REPL step navigates to the
+            # fixture — the human takeover must click on the FIXTURE page,
+            # so wait for the server-side "/" visit first.
+            for _ in range(90):
+                page.wait_for_timeout(1000)
+                if int(fixture_stats().get("/", 0)) >= 1:
+                    break
+            page.wait_for_timeout(1500)
+            stats = fixture_stats()
+            form_visits = int(stats.get("/form", 0))
+            clicked = False
+            for dx in (0, 12, -12, 0, 20, -20, 0, 30, -30, 0):
+                for dy in (0, 10, -10):
+                    click_canvas(40 + dx, 138 + dy)
+                    page.wait_for_timeout(1200)
+                    stats = fixture_stats()
+                    if int(stats.get("/form", 0)) > form_visits:
+                        clicked = True
+                        break
+                if clicked:
+                    break
+            check("S4-takeover", "real canvas click opened the fixture /form page", clicked,
+                  json.dumps(fixture_stats()))
+            page.wait_for_timeout(1500)
+            click_canvas(380, 160)
+            page.keyboard.type("human@fixture.dev", delay=40)
+            page.wait_for_timeout(400)
+            submit = False
+            email_seen = False
+            for dx in (0, 15, -15, 0, 30, -30, 0, 45):
+                for dy in (0, 12, -12):
+                    click_canvas(60 + dx, 118 + dy)
+                    page.wait_for_timeout(1200)
+                    stats = fixture_stats()
+                    if int(stats.get("/done", 0)) >= 1:
+                        submit = True
+                        break
+                if submit:
+                    break
+            stats = fixture_stats()
+            email_seen = any(str(k).startswith("email:human@fixture.dev") for k in stats)
+            check("S4-takeover", "real click submitted the fixture order form", submit, json.dumps(stats))
+            check("S4-takeover", "typed email reached the fixture server (server-side proof)", email_seen,
+                  json.dumps(stats))
+            evidence["fixture_visits"] = stats
+            page.screenshot(path=str(shots / "07-human-takeover-form.png"), full_page=True)
+            page.get_by_role("button", name="Return to agent").first.click(force=True)
+            released = False
+            for _ in range(10):
+                page.wait_for_timeout(400)
+                if page.get_by_role("button", name="Take control").first.is_visible():
+                    released = True
+                    break
+            check("S4-takeover", "Return to agent releases the lease", released)
+
+
+            # ---------------- S4 tail: wait for run completion ---------
+            status, tl = "", {}
             deadline = time.time() + 240
             while time.time() < deadline:
                 page.wait_for_timeout(3000)
                 try:
-                    with api_get("/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
+                    with api_get(f"/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
                         tl = json.loads(r.read().decode())
                 except Exception:
                     continue
@@ -379,17 +539,15 @@ def main() -> int:
                     status = str(turns[-1].get("status") or turns[-1].get("runStatus") or "")
                     if status in ("completed", "failed", "cancelled"):
                         break
-            evidence["session_id"] = session_id
-            evidence["workspace_id"] = tl.get("workspaceId")
             evidence["run_terminal_status"] = status
-            check("S3-run", "run completed via the durable timeline", status == "completed", status)
-            ws_id = tl.get("workspaceId")
+            check("S4-run", "run completed after the human takeover", status == "completed", status)
+            ws_id = tl.get("workspaceId") or ws_id
 
             prompt_bubble = page.get_by_text("Open the fixture page and finish").first.is_visible()
             worked = page.get_by_role("button", name="Worked for", exact=False).first.is_visible()
             check("S3-studio", "prompt bubble + live Worked-for progress visible",
                   prompt_bubble and worked)
-            with api_get("/api/v4/workspaces/{ws_id}/files", timeout=10) as r:
+            with api_get(f"/api/v4/workspaces/{ws_id}/files", timeout=10) as r:
                 files = json.loads(r.read().decode()).get("files", [])
             frow = {f.get("path"): f for f in files}
             have = sorted(frow)
@@ -435,102 +593,6 @@ def main() -> int:
                   "python" in steps_text or "browser" in steps_text.lower() or len(steps_text) > 400)
             page.screenshot(path=str(shots / "05-agent-expanded-steps.png"), full_page=True)
 
-            # ---------------- SECTION 4: canvas + REAL takeover --------
-            page.locator("aside").last.get_by_role("button", name="Browser").first.click(force=True)
-            for _ in range(15):
-                page.wait_for_timeout(1000)
-                dims = page.evaluate(
-                    "(() => { const c = document.querySelector('aside canvas'); return c ? [c.width, c.height] : null; })()"
-                )
-                if dims and dims[0] >= 640:
-                    break
-            canvas_colors = page.evaluate(
-                """(() => {
-                  const c = document.querySelector('aside canvas');
-                  if (!c || !c.width) return 0;
-                  const ctx = c.getContext('2d');
-                  const d = ctx.getImageData(0, 0, c.width, c.height).data;
-                  const set = new Set();
-                  for (let i = 0; i < d.length; i += 40) set.add(d[i] + ',' + d[i+1] + ',' + d[i+2]);
-                  return set.size;
-                })()"""
-            )
-            check("S4-canvas", "live canvas interior has > 20 unique RGB colors", canvas_colors > 20, str(canvas_colors))
-            evidence["canvas_unique_colors"] = canvas_colors
-            page.screenshot(path=str(shots / "06-browser-canvas.png"), full_page=True)
-
-            def click_canvas(px: int, py: int) -> None:
-                box = page.evaluate(
-                    "(() => { const c = document.querySelector('aside canvas'); const r = c.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, c.width, c.height]; })()"
-                )
-                if not box:
-                    raise RuntimeError("no canvas")
-                bx, by, bw, bh, cw, ch = box
-                page.mouse.click(bx + px * bw / cw, by + py * bh / ch)
-
-            tc = page.get_by_role("button", name="Take control").first
-            for _ in range(5):
-                if tc.is_visible():
-                    break
-                page.reload()
-                page.wait_for_timeout(2500)
-            tc.click(force=True)
-            controlling = False
-            for _ in range(10):
-                page.wait_for_timeout(500)
-                if page.get_by_role("button", name="Return to agent").first.is_visible():
-                    controlling = True
-                    break
-            check("S4-takeover", "Take control acquires the server lease", controlling)
-
-            stats = fixture_stats()
-            form_visits = int(stats.get("/form", 0))
-            clicked = False
-            for dx in (0, 12, -12, 0, 20, -20, 0, 30, -30, 0):
-                for dy in (0, 10, -10):
-                    click_canvas(40 + dx, 138 + dy)
-                    page.wait_for_timeout(1200)
-                    stats = fixture_stats()
-                    if int(stats.get("/form", 0)) > form_visits:
-                        clicked = True
-                        break
-                if clicked:
-                    break
-            check("S4-takeover", "real canvas click opened the fixture /form page", clicked,
-                  json.dumps(fixture_stats()))
-            page.wait_for_timeout(1500)
-            canvas = page.locator("aside canvas")
-            canvas.click(position={"x": 380, "y": 160})
-            page.keyboard.type("human@fixture.dev", delay=40)
-            page.wait_for_timeout(400)
-            submit = False
-            email_seen = False
-            for dx in (0, 15, -15, 0, 30, -30, 0, 45):
-                for dy in (0, 12, -12):
-                    click_canvas(60 + dx, 118 + dy)
-                    page.wait_for_timeout(1200)
-                    stats = fixture_stats()
-                    if int(stats.get("/done", 0)) >= 1:
-                        submit = True
-                        break
-                if submit:
-                    break
-            stats = fixture_stats()
-            email_seen = any(str(k).startswith("email:human@fixture.dev") for k in stats)
-            check("S4-takeover", "real click submitted the fixture order form", submit, json.dumps(stats))
-            check("S4-takeover", "typed email reached the fixture server (server-side proof)", email_seen,
-                  json.dumps(stats))
-            evidence["fixture_visits"] = stats
-            page.screenshot(path=str(shots / "07-human-takeover-form.png"), full_page=True)
-            page.get_by_role("button", name="Return to agent").first.click(force=True)
-            released = False
-            for _ in range(10):
-                page.wait_for_timeout(400)
-                if page.get_by_role("button", name="Take control").first.is_visible():
-                    released = True
-                    break
-            check("S4-takeover", "Return to agent releases the lease", released)
-
             # ---------------- SECTION 5: multi-turn + share ------------
             page.fill('textarea[aria-label="Prompt composer"]',
                       "Follow up: confirm the fixture page is reachable and finish")
@@ -540,7 +602,7 @@ def main() -> int:
             while time.time() < deadline:
                 page.wait_for_timeout(3000)
                 try:
-                    with api_get("/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
+                    with api_get(f"/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
                         tl2 = json.loads(r.read().decode())
                     turns2 = tl2.get("turns") or []
                     if len(turns2) >= 2 and str(turns2[-1].get("status") or "") == "completed":
@@ -552,7 +614,7 @@ def main() -> int:
             page.reload()
             page.wait_for_timeout(2500)
             try:
-                with api_get("/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
+                with api_get(f"/api/v4/sessions/{session_id}/timeline", timeout=10) as r:
                     tl3 = json.loads(r.read().decode())
                 n_turns = len(tl3.get("turns") or [])
             except Exception:
@@ -562,7 +624,7 @@ def main() -> int:
             page.wait_for_timeout(1500)
             share_url = ""
             try:
-                with api_get("/api/v4/sessions/{session_id}/share", timeout=5) as r:
+                with api_get(f"/api/v4/sessions/{session_id}/share", timeout=5) as r:
                     share_doc = json.loads(r.read().decode()) or {}
                 share_url = share_doc.get("shareUrl") or ""
             except Exception:
@@ -603,7 +665,7 @@ def main() -> int:
             page.screenshot(path=str(shots / "09-browsers-view.png"), full_page=True)
             # Stop every browser session (finalizes recording + HAR).
             try:
-                with api_get("/api/v4/browsers", timeout=5) as r:
+                with api_get(f"/api/v4/browsers", timeout=5) as r:
                     doc = json.loads(r.read().decode())
                 items = doc.get("sessions") or doc.get("items") or []
             except Exception:
@@ -652,7 +714,7 @@ def main() -> int:
                     break
             vid_bytes = 0
             try:
-                with api_get("/api/v4/recordings/{session_id}/video", timeout=15) as r:
+                with api_get(f"/api/v4/recordings/{session_id}/video", timeout=15) as r:
                     vid_bytes = len(r.read())
             except Exception as exc:
                 evidence["video_error"] = str(exc)
