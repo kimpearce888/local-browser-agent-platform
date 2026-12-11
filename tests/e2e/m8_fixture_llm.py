@@ -127,7 +127,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         # M11 audit: record real form submissions (query string intact) so
         # a HUMAN takeover click+type proof can be verified server-side.
-        if path == "/form" and "?" in self.path:
+        # The form's action is /done — the email query arrives THERE, not
+        # on /form; gating on the path made the email key unsatisfiable
+        # (audit runs 36-43: /done fired, email key never appeared).
+        if "?" in self.path:
             from urllib.parse import parse_qs, urlparse
 
             qs = parse_qs(urlparse(self.path).query)
