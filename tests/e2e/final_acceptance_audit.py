@@ -159,6 +159,15 @@ def main() -> int:
     subprocess.run(["pkill", "-f", "lbap-api-server"], check=False)
     subprocess.run(["pkill", "-f", "m8_fixture_llm"], check=False)
     time.sleep(2)
+    # Fail fast on a STALE/BROKEN ui/dist: a wiped node_modules or a
+    # reverted tree once left a 2.3KB CSS (dark-era) bundle in place and
+    # every light-mode check failed against a build the source never had.
+    dist_js = sorted((REPO / "ui" / "dist" / "assets").glob("index-*.js"))
+    if not dist_js or dist_js[-1].stat().st_size < 100_000:
+        raise SystemExit(
+            "ui/dist is stale or broken — run `cd ui && npm install && npm run build` "
+            f"(found {[p.name for p in dist_js]})"
+        )
     server = subprocess.Popen(
         [str(REPO / "target" / "debug" / "lbap-api-server")],
         env=env, cwd=str(REPO),

@@ -271,51 +271,127 @@ impl ScreencastMultiplexer {
             // The newest page target the agent created (new_tab): the
             // tab the takeover must show. Cleared when it is destroyed.
             let mut latest_created: Option<String> = None;
+            // Every page target ever seen (tick diffing): browser-use's
+            // `new_tab` emits NO targetCreated on this connection and its
+            // pages show attached=false, so a newcomer is discovered by
+            // DIFFING Target.getTargets across ticks (run-34 evidence).
+            let mut known_targets: Vec<String> = Vec::new();
             let params = config.to_params();
             let mut follow = tokio::time::interval(std::time::Duration::from_secs(6));
             follow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     _ = follow.tick() => {
-                        eprintln!(
-                            "[multiplexer] tick cur={current_target:?} latest={latest_created:?}"
-                        );
-                        match Self::resolve_active_page(
-                            &system,
-                            current_target.as_deref(),
-                            latest_created.as_deref(),
-                        )
-                        .await
+                        let page_ids: Vec<String> = match system.send("Target.getTargets", None).await {
+                            Ok(reply) => reply
+                                .into_ok()
+                                .ok()
+                                .and_then(|v| v.get("targetInfos").cloned())
+                                .and_then(|v| v.as_array().cloned())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter(|t| {
+                                            t.get("type").and_then(|x| x.as_str()) == Some("page")
+                                        })
+                                        .filter_map(|t| {
+                                            t.get("targetId").and_then(|x| x.as_str()).map(str::to_string)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            Err(err) => {
+                                eprintln!("[multiplexer] follow tick: {err}");
+                                Vec::new()
+                            }
+                        };
+                        let pre_known = known_targets.clone();
+                        for id in &page_ids {
+                            if !known_targets.contains(id) {
+                                known_targets.push(id.clone());
+                            }
+                        }
+                        let newcomers: Vec<&String> = page_ids
+                            .iter()
+                            .filter(|id| !pre_known.contains(*id))
+                            .collect();
+                        let chosen: Option<String> = if pre_known.is_empty() {
+                            // First tick: the agent's CURRENT tab is the one
+                            // it attached to.
+                            match Self::resolve_active_page(
+                                &system,
+                                None,
+                                latest_created.as_deref(),
+                            )
+                            .await
+                            {
+                                Ok((target_id, _)) => Some(target_id),
+                                Err(_) => None,
+                            }
+                        } else if let Some(n) = newcomers.last() {
+                            // A new page appeared since the last tick — the
+                            // agent drives IT now (new_tab).
+                            Some((*n).clone())
+                        } else if current_target
+                            .as_deref()
+                            .map(|c| page_ids.iter().any(|p| p == c))
+                            .unwrap_or(false)
                         {
-                            Ok((target_id, None)) => {} // unchanged
-                            Ok((target_id, Some(session))) => {
+                            None // unchanged
+                        } else {
+                            // The watched target vanished without a
+                            // targetDestroyed reaching us — newest remaining.
+                            page_ids.last().cloned()
+                        };
+                        if let Some(target_id) = chosen {
+                            if current_target.as_deref() != Some(target_id.as_str()) {
                                 if let Some(old) = current_session.take() {
                                     let _ = system
                                         .send_session("Page.stopScreencast", None, &old)
                                         .await;
                                 }
                                 match system
-                                    .send_session(
-                                        "Page.startScreencast",
-                                        Some(params.clone()),
-                                        &session,
+                                    .send(
+                                        "Target.attachToTarget",
+                                        Some(serde_json::json!({
+                                            "targetId": target_id,
+                                            "flatten": true
+                                        })),
                                     )
                                     .await
                                 {
-                                    Ok(_) => {
-                                        eprintln!(
-                                            "[multiplexer] screencast follows active target {target_id}"
-                                        );
-                                        current_target = Some(target_id);
-                                        current_session = Some(session);
+                                    Ok(reply) => {
+                                        let session = reply
+                                            .into_ok()
+                                            .ok()
+                                            .and_then(|v| {
+                                                v.get("sessionId").and_then(|x| x.as_str()).map(str::to_string)
+                                            });
+                                        if let Some(session) = session {
+                                            match system
+                                                .send_session(
+                                                    "Page.startScreencast",
+                                                    Some(params.clone()),
+                                                    &session,
+                                                )
+                                                .await
+                                            {
+                                                Ok(_) => {
+                                                    eprintln!(
+                                                        "[multiplexer] screencast follows active target {target_id}"
+                                                    );
+                                                    current_target = Some(target_id);
+                                                    current_session = Some(session);
+                                                }
+                                                Err(err) => {
+                                                    eprintln!("[multiplexer] recast failed: {err}");
+                                                }
+                                            }
+                                        }
                                     }
                                     Err(err) => {
-                                        eprintln!("[multiplexer] recast failed: {err}");
+                                        eprintln!("[multiplexer] attach for recast failed: {err}");
                                     }
                                 }
-                            }
-                            Err(err) => {
-                                eprintln!("[multiplexer] follow tick: {err}");
                             }
                         }
                     }
