@@ -527,12 +527,13 @@ def main() -> int:
                 return any(str(k).startswith("email:human@fixture.dev") for k in s)
 
             def _ws_key(vws, k, code, text, down):
+                # "@" is Shift+2 on a real keyboard — without the Shift
+                # modifier Chromium drops it from the inserted text
+                # (run 44 recorded "human@fixturedev", no at-sign).
+                mods = 8 if k == "@" else 0
                 payload = {"type": "key", "event_type": "keyDown" if down else "keyUp",
-                           "key": k, "modifiers": 0}
+                           "key": k, "modifiers": mods}
                 if code:
-                    # An EMPTY code kills text insertion in Chromium —
-                    # Tab/Enter (real codes) work, chars with code:"" do
-                    # not (runs 37-41). Omit the field entirely.
                     payload["code"] = code
                 if text and down:
                     payload["text"] = text
