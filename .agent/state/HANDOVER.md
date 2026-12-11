@@ -9,7 +9,13 @@
 - Chrome at /home/z/my-project/.cache/lbap-browsers/chromium-158.0.8127.107/chrome-linux64/chrome; worker venv via `python/host_worker/.venv → ../.venv` symlink.
 - Walkthrough recipe: kill stale lbap-api-server (port 8917 guard), `M8_CHROMIUM=<chrome> python3 tests/e2e/human_walkthrough.py` → `python3 scripts/gen_e2e_report.py`.
 
-## M11-06 STATUS (this session)
+## M11-06 STATUS — FINAL (M11 COMPLETE)
+- E2E proof GREEN (run 19, clean box): run completed, 8 distinct PNGs, canvas 61 colors, provider qualified live, Files pane EXACTLY 2 (SKIP fix verified), MP4 34.7KB, HAR 2 fixture requests, 0 console errors, 0 unexpected 4xx/5xx.
+- FULL GATES BATTERY GREEN: cargo fmt --check + clippy -D warnings + cargo test --workspace (99 passed/0 failed) | pytest 112 passed/6 skipped + ruff (config gate: python/ clean) | npm typecheck+lint+test+build exit 0 | agent_status --strict PASS.
+- GOTCHAS learned: (1) run the walkthrough WITHOUT a concurrent cargo test — the compile-heavy suite once interfered with the fixture-port qualify gate; (2) str.replace in generator scripts must be assert-guarded (two silent no-ops cost hours); (3) stale-sweep deletes screenshots before each run — a FAILED rerun leaves the dir empty, restore via `git checkout HEAD -- docs/qa/e2e-proof/screenshots/` before regenerating the report.
+
+## (superseded session notes)
+
 - Walkthrough rewritten for the React Studio and PROVEN to the HAR gate (run 15): run completed, 8 PNGs (distinct sha256), canvas 61 colors, provider qualified, files synced, MP4+HAR real. Run 16 adds the benign viewer-WS-404 console filter (browser pane speculatively connects before the browser registers).
 - FIXES THIS SESSION (pushed b3291de): fixture REPL writes the two workspace files (HOME fallback), probe /v1 dedupe, HAR gateway connect retry, artifact-collection block restored (was silently dropped by a str.replace no-op), completion gate polls the timeline API (the accordion label false-positives on stalled runs), composer uses the on-the-fly session path, dist freshness verified before walkthroughs.
 - NEXT: check run 16 log (/tmp/m11-wt16.log) — if WT_EXIT=0: python3 scripts/gen_e2e_report.py && python3 scripts/git_sync.py --message "feat(m11-06): full E2E proof" --tag v2.0.0-studio. If it still fails, read the assert at the tail and fix.

@@ -219,10 +219,8 @@ impl BrowserRuntimeState {
                     }
                     Err(e) => {
                         last_err = e.to_string();
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            400 * (attempt + 1),
-                        ))
-                        .await;
+                        tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt + 1)))
+                            .await;
                     }
                 }
             }

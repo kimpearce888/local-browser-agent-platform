@@ -6,13 +6,13 @@
 
 - 8 screenshots captured, **8 distinct PNG SHA-256 hashes** (zero duplicates).
 - Live-browser canvas interior (>20 unique RGB colors): screenshot 04 = **61** — real webpage pixels rendered, not a blank canvas.
-- Workspace file sync (M11-02): session workspace contains **['.config/browser-harness/tmp/bu-bucedf27da.log', 'MEMORY.md', 'outputs/registration-check.html', 'tmp/browser-use-m37eiplq/.browser-use/cells/0001.txt']** — the fixture-written `outputs/registration-check.html` + `MEMORY.md` (Files (2) pane).
+- Workspace file sync (M11-02): session workspace contains **['MEMORY.md', 'outputs/registration-check.html']** — the fixture-written `outputs/registration-check.html` + `MEMORY.md` (Files (2) pane).
 - Provider registry qualification (M11-02): fixture provider qualified reachable with models **['fixture-agent']**; the run used the composer's exact providerId.
 - `network.har` contains **2** fixture-site requests (`http://127.0.0.1:8919/`).
 - Console errors: **0**; unexpected 4xx/5xx: **0**.
 - Orphan Chrome processes after shutdown: **1** candidates / 1 total lines.
 - Orphan verification (report time, AFTER the walkthrough's own processes exited): **0** live Chrome processes remain — any walkthrough-time candidate is a pid-namespace PID-1 (SIGKILL-immune by kernel semantics) that dies with its sandbox namespace at teardown; `1 laggard(s) were force-killed, `0` zombie entries (no resources, reaped at interpreter exit) reported separately.
-- MP4 recording: **34997** bytes (video/mp4); ffprobe (verbatim stdout below) confirms a valid MP4.
+- MP4 recording: **34716** bytes (video/mp4); ffprobe (verbatim stdout below) confirms a valid MP4.
 - Run terminal status: **completed**.
 
 ## ffprobe stdout (fresh, from this run)
@@ -21,7 +21,7 @@
 {
     "format": {
         "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
-        "duration": "15.400000"
+        "duration": "16.133333"
     }
 }
 ```
@@ -97,48 +97,46 @@
     "origin": "stock-chromium"
   },
   "mp4_artifacts": [
-    "storage/recordings/01a262f9-6288-768b-9795-49a54c091672.mp4",
-    "storage/storage/artifacts/session-01a262f9-6288-768b-9795-49a54c091672/recording.mp4"
+    "storage/recordings/01a2631c-145a-720d-b95c-6c72a278c896.mp4",
+    "storage/storage/artifacts/session-01a2631c-145a-720d-b95c-6c72a278c896/recording.mp4"
   ],
   "har_artifacts": [
-    "storage/storage/artifacts/session-01a262f9-6288-768b-9795-49a54c091672/network.har"
+    "storage/storage/artifacts/session-01a2631c-145a-720d-b95c-6c72a278c896/network.har"
   ],
   "workspace_files": [
-    ".config/browser-harness/tmp/bu-bucedf27da.log",
     "MEMORY.md",
-    "outputs/registration-check.html",
-    "tmp/browser-use-m37eiplq/.browser-use/cells/0001.txt"
+    "outputs/registration-check.html"
   ],
-  "recording_video_bytes": 34997
+  "recording_video_bytes": 34716
 }
 ```
 
 ## Server log tail (fresh run)
 
 ```
-[7538:7538:1211/024040.911836:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.911924:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7555:1211/024040.911949:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7555:1211/024040.911959:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7555:1211/024040.911964:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7555:1211/024040.911968:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7538:1211/024040.912068:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.912115:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7538:1211/024040.918121:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7538:1211/024040.955643:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.955923:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7555:1211/024040.965920:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
-[7538:7538:1211/024040.965943:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.965958:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
-[7538:7538:1211/024040.965975:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7538:1211/024040.966047:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7538:1211/024040.971697:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.971758:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7538:1211/024040.980220:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: unknown error type: 
-[7538:7538:1211/024040.984701:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.984755:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7538:1211/024040.992683:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024040.992729:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
-[7538:7538:1211/024041.009970:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
-[7538:7555:1211/024044.036648:ERROR:google_apis/gcm/engine/registration_request.cc:292] Registration response error message: DEPRECATED_ENDPOINT
+[11929:11946:1211/031834.651963:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11946:1211/031834.651982:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11946:1211/031834.652005:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11946:1211/031834.652025:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11946:1211/031834.652043:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11929:1211/031834.652165:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031834.652195:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11929:1211/031834.658335:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11929:1211/031834.669897:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031834.669946:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11946:1211/031834.679214:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[11929:11929:1211/031834.679292:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11929:1211/031834.679308:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031834.679314:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[11929:11929:1211/031834.679367:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11929:1211/031834.685901:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031834.685953:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11929:1211/031834.690612:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: unknown error type: 
+[11929:11929:1211/031834.695559:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031834.695616:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11929:11929:1211/031834.698141:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031834.698196:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[11998:7:1211/031834.714015:ERROR:gpu/ipc/client/command_buffer_proxy_impl.cc:122] ContextResult::kTransientFailure: Failed to send GpuControl.CreateCommandBuffer.
+[11929:11929:1211/031834.715060:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[11929:11946:1211/031837.774761:ERROR:google_apis/gcm/engine/registration_request.cc:292] Registration response error message: DEPRECATED_ENDPOINT
 ```

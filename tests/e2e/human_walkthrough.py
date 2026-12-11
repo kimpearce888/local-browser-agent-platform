@@ -74,7 +74,6 @@ def main() -> int:
     # hangs queued forever. The data root MUST live outside /tmp — and
     # short: the IPC socket path must stay under the OS 107-byte limit.
     data_root = Path("/home/z/my-project/lbap-wt") / "data"
-    import shutil
     shutil.rmtree(data_root.parent, ignore_errors=True)
     data_root.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
@@ -103,9 +102,12 @@ def main() -> int:
         env=env, cwd=str(REPO),
         stdout=open(server_log_file.name, "w"), stderr=subprocess.STDOUT, text=True,
     )
+    fixture_log = tempfile.NamedTemporaryFile(
+        prefix="m8-fixture-log-", suffix=".txt", delete=False,
+    )
     fixture = subprocess.Popen(
         [sys.executable, str(REPO / "tests" / "e2e" / "m8_fixture_llm.py"), FIXTURE_PORT],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        stdout=fixture_log, stderr=subprocess.STDOUT, text=True,
     )
     report: dict[str, object] = {"console_errors": console_errors, "unexpected_responses": bad_responses}
     try:
@@ -137,10 +139,17 @@ def main() -> int:
         )
         with _ur.urlopen(_preq, timeout=10) as _r:
             _prov = json.loads(_r.read().decode())
-        _qreq = _ur.Request(f"{BASE}/api/v1/providers/fixture-agent/qualify", method="POST")
-        with _ur.urlopen(_qreq, timeout=15) as _r:
-            _prov = json.loads(_r.read().decode())
-        assert _prov.get("qualification", {}).get("reachable") is True, (
+        _prov = None
+        for _attempt in range(4):
+            _qreq = _ur.Request(
+                f"{BASE}/api/v1/providers/fixture-agent/qualify", method="POST",
+            )
+            with _ur.urlopen(_qreq, timeout=15) as _r:
+                _prov = json.loads(_r.read().decode())
+            if _prov.get("qualification", {}).get("reachable") is True:
+                break
+            time.sleep(2)
+        assert _prov and _prov.get("qualification", {}).get("reachable") is True, (
             f"fixture provider qualification failed: {_prov}")
         print("PROVIDER_QUALIFIED:", _prov.get("models"), flush=True)
         report["provider_models"] = _prov.get("models")
