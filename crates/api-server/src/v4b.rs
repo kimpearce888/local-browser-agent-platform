@@ -228,7 +228,7 @@ impl BrowserRuntimeState {
             }
             match connected {
                 Some(g) => g,
-                Err(_) => {
+                None => {
                     eprintln!("lbap: har capture for {session_id}: browser gateway connect failed (non-fatal): {last_err}");
                     return;
                 }
@@ -3332,6 +3332,8 @@ pub fn sync_run_workspace_to_session(
         "worker.log",
         "worker_launch.py",
         "skills",
+        "tmp",
+        ".config",
     ];
     let mut stack = vec![run_workspace_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
