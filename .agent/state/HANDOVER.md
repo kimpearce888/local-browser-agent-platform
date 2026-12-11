@@ -1,3 +1,41 @@
+## HOSTILE AUDIT TURN 3 (pushed 2d16862 + this commit) — S4 TAKEOVER 32/33, ONE CHECK LEFT
+**Audit 32 result: 32 PASS / 1 FAIL** (log /tmp/audit-run32.log). The single remaining FAIL:
+`S4-takeover :: typed email reached the fixture server (server-side proof)` — the submit lands
+(/done>=1) but the email key is missing because a candidate click missed the input focus.
+FIX ALREADY IN TREE: audit email flow now retries fill+submit up to 3x keyed on the email key
+(tests/e2e/final_acceptance_audit.py). NEXT TURN: run audit 33 — expect 33/33, then GATE 4
+(FINAL_ACCEPTANCE_AUDIT.md with 10 distinct screenshots + README + push + tag v2.0.0-verified).
+NOTE: GATE 3 items (sdk harness, CLI/MCP, orphans, packaging, release_gate) were already PASS in
+the audit battery per run 32's PASS list — verify against the checklist ids before tagging.
+
+**Root causes found + fixed this turn (ALL committed in 2d16862):**
+1. viewer WS died on the client's first protocol PING (~20-45s in) -> run_viewer now answers
+   Ping with Pong and only breaks on Close/None/Err (viewer.rs).
+2. Screencast froze when the agent opened/navigated tabs: multiplexer pump rewritten
+   (multiplexer.rs) — follow-the-active-target: 6s tick + Target.targetCreated/Destroyed
+   tracking (latest-created page wins; attachToTarget+flatten per new target; stopScreencast
+   on the old session; frame acks routed to the producing session).
+3. Takeover input dispatched into the wrong/dead tab: source_session now threads
+   ScreencastFrame -> MultiplexedFrame -> ViewerState -> dispatch_input (message.rs,
+   viewer.rs CdpSink::send_session, attach.rs) so the human steers exactly the displayed tab.
+4. SILENT RUN STALL (the ~50% flake): worker startup verdicts went to a null stdout —
+   runner.rs routes worker stdout into the durable worker.log (ADR-057); the verdict caught was
+   `{"status":"error","reason":"browser-use: locked 1.0.12, installed 1.0.9"}` — the runner's
+   self-heal uv sync only fired when .venv/bin/python was MISSING, skipping STALE venvs;
+   now `uv sync --frozen` runs EVERY run (idempotent, ~1s no-op when in sync).
+5. Audit takeover coords fixed from the real screencast JPEG (fixture "Form" anchor at
+   ~(62,141), not (40,138)); form input/submit candidates at browser-default layout spots.
+6. Diagnostics: Inspector [takeover] console logs (lease transitions + pointer events), audit
+   captures them as check details; multiplexer tick/evt eprintlns (keep — low volume, honest).
+
+**Environment (sandbox reset this turn — recover):** rustup stable reinstalled; PATH needs
+`export PATH="$HOME/.cargo/bin:$PATH"`; ui node_modules reinstalled (npm install); worker venv
+fixed via `cd python/host_worker && uv sync --frozen` (browser-use 1.0.12). The reset restored
+an OLD commit and `git pull --rebase` fast-forwarded — UNCOMMITTED WORK FROM TURN 2 WAS LOST
+and was reapplied from scripts (scripts/reapply_takeover_fixes.py + 2.py). COMMIT EARLY, COMMIT OFTEN.
+
+**Run recipe:** kill stale processes; `M8_CHROMIUM=/home/z/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome python3 tests/e2e/final_acceptance_audit.py > /tmp/audit-runNN.log 2>&1` (~7 min). Worker verdicts: newest dir under lbap-wt/data/storage/worker-runs/*/worker.log.
+
 ## HOSTILE AUDIT TURN 2 (pushed)
 28/33 audit checks PASS. Six real product bugs fixed (auth ConnectInfo loopback, viewer WS reconnect, frame data_base64, takeover page-session routing, + prior turn's paperclip/share). Remaining: S4 click dispatch lands on the wrong/dead target — one raw-WS probe round to finish; then GATE 3 rest + GATE 4 scorecard/tag. Evidence: /tmp/audit-run*.log, download/audit-evidence/.
 ## HOSTILE AUDIT SESSION (v2.0.0-verified attempt)

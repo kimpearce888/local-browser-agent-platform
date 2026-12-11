@@ -512,16 +512,34 @@ def main() -> int:
                 page.wait_for_timeout(250)
             page.keyboard.type("human@fixture.dev", delay=40)
             page.wait_for_timeout(400)
+            # A /done hit WITHOUT the email key means the submit landed but
+            # the typing never reached the input (a candidate click missed
+            # focus) — retry the whole fill+submit flow up to 3 times.
+            def _email_seen() -> bool:
+                s = fixture_stats()
+                return any(str(k).startswith("email:human@fixture.dev") for k in s)
             submit = False
-            for x, y in ((250, 90), (280, 90), (250, 110), (280, 110), (220, 95), (310, 95), (220, 115), (310, 115)):
-                click_canvas(x, y)
-                page.wait_for_timeout(900)
+            email_seen = _email_seen()
+            for attempt in range(3):
+                if email_seen:
+                    submit = True
+                    break
+                for x, y in ((100, 90), (140, 90), (100, 110), (170, 90), (80, 95)):
+                    click_canvas(x, y)
+                    page.wait_for_timeout(250)
+                page.keyboard.type("human@fixture.dev", delay=40)
+                page.wait_for_timeout(400)
+                for x, y in ((250, 90), (280, 90), (250, 110), (280, 110), (220, 95), (310, 95)):
+                    click_canvas(x, y)
+                    page.wait_for_timeout(900)
+                    if _email_seen():
+                        email_seen = True
+                        submit = True
+                        break
                 stats = fixture_stats()
                 if int(stats.get("/done", 0)) >= 1:
                     submit = True
-                    break
             stats = fixture_stats()
-            email_seen = any(str(k).startswith("email:human@fixture.dev") for k in stats)
             check("S4-takeover", "real click submitted the fixture order form", submit, json.dumps(stats))
             check("S4-takeover", "typed email reached the fixture server (server-side proof)", email_seen,
                   json.dumps(stats))
