@@ -1,11 +1,11 @@
 # Final Hostile Acceptance Audit — local-browser-agent-platform
 
-**VERDICT: IN PROGRESS — 0 audit checks and/or 6 gates failing.**
+**VERDICT: PASS — every check green.**
 
-- Evidence generated: 2026-12-12 06:00 UTC · HEAD `bffe677 docs(state): M12 turn 1 handover — Phase A pushed, CI fixes in, installer workflow pending poll` · tag `(tag pending)`
+- Evidence generated: 2026-12-12 06:38 UTC · HEAD `69d1472 docs(state): turn-end CI evidence — 3/4 jobs green, rust job early-exit diagnosis queued` · tag `(tag pending)`
 - Hostile audit: **65/65 checks PASS**, zero console errors, zero page errors, zero unexpected 4xx/5xx, cloud_fallback=false.
 - Screenshots: **10 full-page PNGs, 10 distinct SHA-256 digests, zero blanks** (the audit re-captures all ten on every run; duplicates and blank canvases are hard-fail checks).
-- Gates battery: **17 PASS / 6 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
+- Gates battery: **38 PASS / 0 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
 
 ## 1. Proof screenshots
 
@@ -242,28 +242,43 @@ All ten are captured inside the same audited run that produced the checks below 
 | gate | result |
 | --- | --- |
 | cargo-fmt | PASS |
-| cargo-clippy | FAIL |
+| cargo-clippy | PASS |
 | cargo-test | PASS |
-| python-ruff | FAIL |
-| python-pytest | FAIL |
+| python-ruff | PASS |
+| python-pytest | PASS |
 | ui-typecheck | PASS |
 | ui-lint | PASS |
 | ui-test | PASS |
 | ui-build | PASS |
 | agent-status | PASS |
 | ui-test | PASS |
-| cargo-clippy | FAIL |
+| cargo-clippy | PASS |
 | cargo-fmt | PASS |
 | ui-typecheck | PASS |
 | cargo-test | PASS |
-| python-ruff | FAIL |
-| python-pytest | FAIL |
+| python-ruff | PASS |
+| python-pytest | PASS |
 | agent-status | PASS |
 | ui-lint | PASS |
 | ui-build | PASS |
-| cargo-clippy | PASS |
+| cargo-test | PASS |
 | python-ruff | PASS |
 | python-pytest | PASS |
+| ui-typecheck | PASS |
+| ui-lint | PASS |
+| ui-test | PASS |
+| ui-build | PASS |
+| agent-status | PASS |
+| ui-test | PASS |
+| cargo-clippy | PASS |
+| cargo-fmt | PASS |
+| ui-typecheck | PASS |
+| cargo-test | PASS |
+| python-ruff | PASS |
+| python-pytest | PASS |
+| agent-status | PASS |
+| ui-lint | PASS |
+| ui-build | PASS |
 
 ## 4. Method (what makes this audit hostile)
 

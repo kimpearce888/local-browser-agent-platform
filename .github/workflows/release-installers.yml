@@ -80,7 +80,9 @@ jobs:
         with:
           projectPath: apps/desktop
           tauriScript: npx @tauri-apps/cli
-          tagName: ${{ github.ref_name }}
+          # Only create a Release when the run was triggered by a tag push;
+          # a manual workflow_dispatch builds artifacts WITHOUT publishing.
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: "LBAP ${{ github.ref_name }} — native installers"
           releaseBody: "Zero-terminal installers (M12): .dmg (macOS), .exe (Windows), .AppImage + .deb (Linux). The desktop shell runs the control plane in-process and auto-provisions Python + the browser worker on first launch."
           releaseDraft: false
