@@ -84,7 +84,7 @@ jobs:
         # release and verifies the official SHA-256 (D25 parity).
         working-directory: apps/desktop
         env:
-          UV_VERSION: "0.9.5"
+          UV_VERSION: "0.13.15"
         run: |
           mkdir -p binaries
           url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
@@ -111,6 +111,10 @@ jobs:
       - name: Setup uv
         if: steps.check.outputs.exists == 'true'
         uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # Match the bundled sidecar (0.13.15) so CI validates the lock
+          # with the same uv the shipped installers carry.
+          version: "0.13.15"
       - name: Sync, Lint & Test
         if: steps.check.outputs.exists == 'true'
         working-directory: python

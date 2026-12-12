@@ -78,9 +78,9 @@ def main() -> None:
     for b in ("lbap-api-server", "lbap", "mcp-cli"):
         shutil.copy2(target / "release" / b, stage / "usr/bin" / b)
         os.chmod(stage / "usr/bin" / b, 0o755)
-    deb = work / "lbap_2.0.1_amd64.deb"
+    deb = work / "lbap_2.0.2_amd64.deb"
     build_deb = _load("build_deb")
-    build_deb.build_deb(stage, deb, version="2.0.1")
+    build_deb.build_deb(stage, deb, version="2.0.2")
     build_deb.dpkg_deb_info(deb)  # real backend accepts it
     destdir = work / "destdir"
     destdir.mkdir()
@@ -93,10 +93,10 @@ def main() -> None:
     res = run([str(lbap_bin), "version"])
     assert '"version"' in res.stdout, res.stdout
     version_json = __import__("json").loads(res.stdout)
-    assert version_json["version"] == "2.0.1", version_json
+    assert version_json["version"] == "2.0.2", version_json
     api_bin = destdir / "usr/bin/lbap-api-server"
     assert api_bin.exists() and api_bin.stat().st_size > 1_000_000, "api-server binary suspiciously small"
-    step("2. install smoke (extracted lbap version=2.0.1, api-server present)", t0)
+    step("2. install smoke (extracted lbap version=2.0.2, api-server present)", t0)
 
     # ---- 3. bootstrap: REAL server boot + health + auth enforcement ----
     # The M11 lean-up deleted the SaaS IAM plane (`lbap iam` subcommands

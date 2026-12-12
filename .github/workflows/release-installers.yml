@@ -50,7 +50,7 @@ jobs:
       - name: Download pinned uv sidecar
         shell: bash
         env:
-          UV_VERSION: "0.9.5"
+          UV_VERSION: "0.13.15"
         run: |
           set -euo pipefail
           mkdir -p apps/desktop/binaries
