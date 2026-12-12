@@ -73,14 +73,14 @@ jobs:
             # windows runners have no unzip in git-bash; Expand-Archive
             # always exists but REQUIRES the .zip file extension. The zip
             # is FLAT (uv.exe at top level).
-            mv "uv-archive-${uv_suffix}" "uv-archive.zip"
+            mv "uv-${uv_target}.${uv_suffix}" "uv-archive.zip"
             powershell.exe -NoProfile -Command "Expand-Archive -Path 'uv-archive.zip' -DestinationPath 'uv-zip-extract' -Force"
             mv "uv-zip-extract/uv.exe" "apps/desktop/binaries/uv-${{ matrix.target }}.exe"
             rm -rf "uv-archive.zip" "uv-zip-extract"
           else
-            tar -xzf "uv-archive-${uv_suffix}"
+            tar -xzf "uv-${uv_target}.${uv_suffix}"
             mv "uv-${uv_target}/uv" "apps/desktop/binaries/uv-${{ matrix.target }}"
-            rm -rf "uv-archive-${uv_suffix}" "uv-${uv_target}"
+            rm -rf "uv-${uv_target}.${uv_suffix}" "uv-${uv_target}"
           fi
           ls -la apps/desktop/binaries/
 
