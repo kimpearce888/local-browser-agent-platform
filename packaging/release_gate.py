@@ -50,6 +50,10 @@ def http(url: str, key: str | None = None) -> tuple[int, str]:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")
+    except urllib.error.URLError:
+        # Connection refused (server not bound yet) — the boot loop
+        # retries; crashing on the first probe would defeat it.
+        return 0, "" 
 
 
 def main() -> None:
