@@ -51,8 +51,13 @@ mod transport {
     /// Windows: bind an EPHEMERAL loopback endpoint and publish it into
     /// `socket_path` (a file whose content is `tcp:127.0.0.1:<port>`) —
     /// the worker's client reads that file instead of a socket path.
+    /// NOTE: `tokio::net::TcpListener::bind` is ASYNC (unlike the sync
+    /// `UnixListener::bind`), so bind via std + `from_std` to keep this
+    /// fn sync like the unix twin.
     pub fn bind_unix_or_tcp(socket_path: &Path) -> std::io::Result<Listener> {
-        let listener = Listener::bind(("127.0.0.1", 0))?;
+        let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        std_listener.set_nonblocking(true)?;
+        let listener = Listener::from_std(std_listener)?;
         let port = listener.local_addr()?.port();
         let mut f = std::fs::File::create(socket_path)?;
         writeln!(f, "tcp:127.0.0.1:{port}")?;
