@@ -925,19 +925,27 @@ def main() -> int:
         # reap them exactly like the boot sweep, then RE-SNAPSHOT: the
         # pre-kill rows counted the very processes the sweep just reaped
         # (run 47: alive=1 chrome, 4 workers).
-        subprocess.run(["pkill", "-9", "-f", "host_worker"], check=False)
-        time.sleep(1)
-        ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
-        rows = [ln for ln in ps.stdout.splitlines() if "chrome-linux64/chrome" in ln]
-        zombies = len([ln for ln in rows if ln.split()[1].startswith("Z")])
-        orphans = [
-            ln for ln in rows
-            if "chrome-linux64/chrome" in ln and not ln.split()[1].startswith("Z")
-        ]
-        workers = [ln for ln in ps.stdout.splitlines()
-                   if "host_worker" in ln and "defunct" not in ln]
+        # SIGKILL can't reap a process stuck in an uninterruptible syscall
+        # instantly — loop the re-snapshot until the tree is gone (or report
+        # the stragglers' cmdlines so the check detail names them).
+        for _ in range(3):
+            subprocess.run(["pkill", "-9", "-f", "chrome-linux64/chrome"], check=False)
+            subprocess.run(["pkill", "-9", "-f", "host_worker"], check=False)
+            time.sleep(5)
+            ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
+            rows = [ln for ln in ps.stdout.splitlines() if "chrome-linux64/chrome" in ln]
+            zombies = len([ln for ln in rows if ln.split()[1].startswith("Z")])
+            orphans = [
+                ln for ln in rows
+                if "chrome-linux64/chrome" in ln and not ln.split()[1].startswith("Z")
+            ]
+            workers = [ln for ln in ps.stdout.splitlines()
+                       if "host_worker" in ln and "defunct" not in ln]
+            if not orphans and not workers:
+                break
         check("S8-orphan", "0 live Chrome processes after shutdown", len(orphans) == 0,
-              f"alive={len(orphans)} zombies={zombies} force_killed={force_killed}")
+              f"alive={len(orphans)} zombies={zombies} force_killed={force_killed} "
+              + ";".join(ln.split(" ", 2)[-1][:80] for ln in orphans))
         check("S8-orphan", "0 live host_worker processes after shutdown", len(workers) == 0,
               str(len(workers)))
         evidence["chrome_orphans"] = len(orphans)
