@@ -44,3 +44,18 @@ runtime.rs:272 (CI clippy is newer than local — rustc updated to 1.100.1 local
    apps/desktop + the uv-<triple> sidecar download step. Record installer filenames+sizes in
    docs/release/INSTALLERS_EVIDENCE.md + README install steps (already drafted).
 **Env:** rustup + `cd ui && npm install && npm run build` after every sandbox reset.
+
+
+## ADDENDUM (turn-end CI state, cf9eac0)
+- CI run 48939206781 (cf9eac0): 3/4 jobs GREEN (Python, Web-UI, Zero-Stub Gate PASS).
+  ONLY "Rust Build, Clippy & Tests" fails — and it dies EARLY (~seconds after start,
+  exit 1 around the rust-toolchain setup step, log /tmp/ci-rust2.log 28KB).
+  NEXT: fetch the FULL job log (actions/jobs/<id>/logs), find the exact failing command
+  (suspect: the rust-toolchain/fmt invocation or a stale CI step ordering — the local
+  clippy is 0-error on the SAME commit, so this is likely a CI-only setup issue, NOT
+  a code error).
+- After CI 4/4 GREEN: `python3 scripts/git_sync.py --tag v2.0.0-verified` (the tag push
+  auto-triggers release-installers.yml) -> poll the 3 OS jobs (M12-05/06) ->
+  docs/release/INSTALLERS_EVIDENCE.md.
+- Local evidence (all on cf9eac0): clippy 0 errors, pytest all green (notices regenerated,
+  406 pkgs), audit doc VERDICT PASS 65/65 with 10 PNGs, provisioner verified LIVE.
