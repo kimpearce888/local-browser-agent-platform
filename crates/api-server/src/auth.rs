@@ -81,6 +81,13 @@ pub async fn authorize(
     };
 
     let path = req.uri().path();
+    // Capability URLs (M2-07): the share token IS the credential — the
+    // holder must reach a shared page WITHOUT the operator key, and a
+    // revoked share must answer the route's own 404, not the gate's 401
+    // (the acceptance audit's separate-context fetch hit exactly that).
+    if path.starts_with("/api/v4/share/") {
+        return next.run(req).await;
+    }
     let is_v4 = path.starts_with("/api/v4");
     // Peer address rides the request extensions (set by
     // into_make_service_with_connect_info, which stores the WRAPPED

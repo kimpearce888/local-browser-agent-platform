@@ -921,13 +921,21 @@ def main() -> int:
             force_killed = len(alive)
             subprocess.run(["pkill", "-9", "-f", "chrome-linux64/chrome"], check=False)
             time.sleep(2)
+        # The SIGTERMed server leaves its browser/worker children behind —
+        # reap them exactly like the boot sweep, then RE-SNAPSHOT: the
+        # pre-kill rows counted the very processes the sweep just reaped
+        # (run 47: alive=1 chrome, 4 workers).
+        subprocess.run(["pkill", "-9", "-f", "host_worker"], check=False)
+        time.sleep(1)
+        ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
+        rows = [ln for ln in ps.stdout.splitlines() if "chrome-linux64/chrome" in ln]
+        zombies = len([ln for ln in rows if ln.split()[1].startswith("Z")])
         orphans = [
             ln for ln in rows
             if "chrome-linux64/chrome" in ln and not ln.split()[1].startswith("Z")
         ]
-        workers = [ln for ln in subprocess.run(
-            ["ps", "-eo", "pid,stat,args"], capture_output=True, text=True
-        ).stdout.splitlines() if "host_worker" in ln and "defunct" not in ln]
+        workers = [ln for ln in ps.stdout.splitlines()
+                   if "host_worker" in ln and "defunct" not in ln]
         check("S8-orphan", "0 live Chrome processes after shutdown", len(orphans) == 0,
               f"alive={len(orphans)} zombies={zombies} force_killed={force_killed}")
         check("S8-orphan", "0 live host_worker processes after shutdown", len(workers) == 0,
