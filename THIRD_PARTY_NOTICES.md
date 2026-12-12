@@ -17,17 +17,17 @@ machine-readable counterparts are `sbom.cdx.json` and
 
 Workspace crates of this repository; they carry the workspace license and are first-party, not third-party dependencies:
 
-- **acceptance** 2.0.1 — NOASSERTION
-- **agent-runtime** 2.0.1 — Apache-2.0
-- **api-server** 2.0.1 — Apache-2.0
-- **browser-runtime** 2.0.1 — Apache-2.0
-- **core-domain** 2.0.1 — Apache-2.0
-- **mcp-cli** 2.0.1 — Apache-2.0
-- **policy-security** 2.0.1 — Apache-2.0
-- **secrets-vault** 2.0.1 — Apache-2.0
-- **storage** 2.0.1 — Apache-2.0
-- **teams** 2.0.1 — Apache-2.0
-- **workflow-engine** 2.0.1 — Apache-2.0
+- **acceptance** 2.0.2 — NOASSERTION
+- **agent-runtime** 2.0.2 — Apache-2.0
+- **api-server** 2.0.2 — Apache-2.0
+- **browser-runtime** 2.0.2 — Apache-2.0
+- **core-domain** 2.0.2 — Apache-2.0
+- **mcp-cli** 2.0.2 — Apache-2.0
+- **policy-security** 2.0.2 — Apache-2.0
+- **secrets-vault** 2.0.2 — Apache-2.0
+- **storage** 2.0.2 — Apache-2.0
+- **teams** 2.0.2 — Apache-2.0
+- **workflow-engine** 2.0.2 — Apache-2.0
 
 ## Third-party dependencies (395)
 
