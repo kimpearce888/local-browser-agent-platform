@@ -160,8 +160,15 @@ export const api = {
   viewerLiveUrl: (sessionId: string) => `/api/v1/viewer/${sessionId}/live`,
 
   // ---- recordings & HAR
-  recordingVideoUrl: (sessionId: string) =>
-    `/api/v4/recordings/${sessionId}/video`,
+  recordingVideoUrl: (sessionId: string) => {
+    // <video src> loads bypass fetch() and cannot attach custom headers,
+    // so the playback URL carries the local key as a query param (the
+    // auth gate accepts it ONLY on this media path — M11 audit: a bare
+    // src 401'd the moment LBAP_API_KEY was set).
+    const key = localStorage.getItem("lbap.apiKey");
+    const q = key ? `?key=${encodeURIComponent(key)}` : "";
+    return `/api/v4/recordings/${sessionId}/video${q}`;
+  },
   recordingHar: (sessionId: string) =>
     req<{ log?: { entries?: Array<{ request?: { url?: string }; response?: { status?: number } }> } }>(
       `/api/v4/recordings/${sessionId}/har`,

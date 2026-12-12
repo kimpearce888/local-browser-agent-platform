@@ -106,18 +106,32 @@ pub async fn authorize(
         });
     let is_loopback = peer_ip.is_some_and(|ip| ip.is_loopback());
 
-    let presented = req
-        .headers()
-        .get(API_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().to_string())
-        .or_else(|| {
-            req.headers()
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .map(|v| v.trim().to_string())
-        });
+    // Media elements (<video src>) bypass fetch() and cannot attach
+    // custom headers — accept the key as a query param, but ONLY on the
+    // recordings playback path (a bare src 401'd under an enabled gate).
+    let query_key = if path.contains("/recordings/") && path.ends_with("/video") {
+        req.uri().query().and_then(|q| {
+            q.split('&').find_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                (k == "key").then(|| v.to_string())
+            })
+        })
+    } else {
+        None
+    };
+    let presented = query_key.or_else(|| {
+        req.headers()
+            .get(API_KEY_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_string())
+            .or_else(|| {
+                req.headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .map(|v| v.trim().to_string())
+            })
+    });
 
     let ok = presented.as_deref() == Some(expected.as_str());
     if ok || (!is_v4 && is_loopback) {
