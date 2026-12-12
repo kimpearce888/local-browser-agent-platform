@@ -1,28 +1,46 @@
-## HOSTILE AUDIT TURN 6 — AUDIT FULLY GREEN (65/65, EXIT 0); gates 9/10 with ONE known-flaky test
-**Audit 51 (/tmp/audit-run51.log): AUDIT_EXIT=0 — 65/65 checks, zero console errors, zero page
-errors, zero unexpected 4xx/5xx.** Evidence committed: audit_data.json + the 10 distinct PNGs.
+## M12 TURN 1 — Phase A fixes pushed (bd0c35d); CI rerun pending; M12-01..04 scaffolded
+**Pushed:** 289039d (Phase A + M12-01..04), bd0c35d (3 CI-log fixes).
 
-**Fixed this turn (all pushed):**
-1. Share capability URLs bypass the API-key gate (the token IS the credential; revoked -> route's 404).
-2. Recordings video playback under auth: <video src> can't send headers — the UI appends ?key= and
-   the gate accepts it ONLY on the recordings video path.
-3. Orphan sweep: re-snapshot AFTER the kill + self-match guard (the invoking bash wrapper's cmdline
-   embeds the M8_CHROMIUM path — run 49's lone "survivor" was our own wrapper).
-4. viewer.rs lints (unreachable arm, unused params), recording.rs test initializer (source_session),
-   THIRD_PARTY_NOTICES regenerated (393 pkgs), SBOM floor >=350 (guards truncation, not a count).
-5. README hero -> FINAL_ACCEPTANCE_AUDIT.md + 04-agent-session-files.png.
+**Phase A (done):** multiplexer interval_at root-caused + 10/10 runs green; ci.yml setup-uv
+pinned v10.4.2 (the v10 MAJOR tag does not exist upstream — exact version required) +
+python3 -m pip; stray target/.venv SYMLINKS untracked (the CI Rust-job killer: a dangling
+symlink named `target` in the checkout made cargo's create_dir fail "Not a directory");
+audit doc image paths now docs/qa-relative; release_gate.py rewritten (iam CLI gone ->
+real server bootstrap: /api/v1/meta health + local-api-key + 401/200 auth enforcement);
+TODO scratch bullets closed.
 
-**The ONE remaining gate: `cargo test --workspace` is FLAKY** —
-`cdp::multiplexer::tests::slow_subscriber_lags_honestly_while_acks_continue` (multiplexer.rs:715)
-panicked in battery round 3 but PASSED in round 2: the Lagged(2) assert races the broadcast pump
-under load (suite finished 27.8s). Standalone reruns pass. NEXT TURN:
-1. Make that test load-tolerant: replace the fixed 2-3s recv deadlines with a barrier() sync BEFORE
-   the lag assert (the comment already says "sync with the mock" — extend it to cover the recv step),
-   or retry the Lagged(2) match a few times with backoff.
-2. Fix scripts/run_gates_battery.sh roll-up: it counts EVERY historical line (tee -a appends across
-   runs — round 3 showed cargo-clippy twice). Dedupe by gate keeping the LAST result per gate.
-3. Battery round 4 -> 10/10 -> python3 scripts/gen_final_acceptance_doc.py -> verify 10 inline PNGs
-   -> commit + push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check -> banner.
-**Env:** rustup minimal + `cd ui && npm install && npm run build` after every sandbox reset;
-audit: M8_CHROMIUM=/home/z/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome
-python3 tests/e2e/final_acceptance_audit.py (~8 min, exit 0 expected).
+**M12 (scaffolded, compiling, tests green locally):**
+- M12-01: Dockerfile/compose deleted (+compose test, README zero-docker); keyring per-OS
+  target tables (secrets-vault); supervisor Windows twins (taskkill /F /T,
+  CREATE_NEW_PROCESS_GROUP) — launch/stop now portable; runner.rs process_group gated;
+  IPC dual transport (UDS unix / ephemeral loopback TCP endpoint file windows) both in
+  crates/agent-runtime/src/ipc_server.rs AND python/host_worker/ipc_client.py; netd.rs
+  transport alias; chromium.rs CfT layouts for linux64/linux-arm64/mac-arm64/mac-x64/win64.
+- M12-02: apps/desktop Tauri v2 shell (own workspace, EXCLUDED from root workspace);
+  in-process api_server::spawn_serve_with on 8674 with ephemeral fallback; tray Open/Quit;
+  1440x900; tauri.conf frontendDist ../../ui/dist; resources = python/pyproject+uv.lock+
+  host_worker; generated icon set (icns/ico/png).
+- M12-03: /api/v1/runtime/bootstrap + /status — REAL provisioner VERIFIED LIVE on this
+  machine (uv python install 3.12 + uv sync --frozen of the bundled worker -> provisioned);
+  first-run light-mode overlay in ui (RuntimeProvisionOverlay, polls + auto-starts).
+- M12-04: .github/workflows/release-installers.yml — 3-OS native matrix (macos dmg /
+  windows nsis / ubuntu-22.04 appimage+deb), pinned uv sidecar download per triple,
+  tauri-action uploads to the tag's Release.
+
+**CI run 48937109251 (commit 289039d) failed on 3 — ALL FIXED in bd0c35d:**
+setup-uv@v10 missing (pinned v10.4.2); agent-runtime test UnixStream import (cfg(unix)
+tests reference the type directly — import added inside mod tests); redundant closure
+runtime.rs:272 (CI clippy is newer than local — rustc updated to 1.100.1 locally, clippy
+0 errors after the fixes).
+
+**NEXT TURN:**
+1. Poll CI run for bd0c35d until 4/4 GREEN (GitHub API actions/runs).
+2. Gates battery round 5 (running at turn end; check /tmp/gates-battery.log — the rollup
+   dedupes to latest-per-gate) -> python3 scripts/gen_final_acceptance_doc.py -> VERDICT PASS.
+3. Commit evidence + push + `python3 scripts/git_sync.py --tag v2.0.0-verified` (Phase A close).
+4. M12-05/06: the tag push triggers release-installers.yml automatically (v* filter) — poll
+   the 3 OS jobs, read logs on failure, fix (mac: no system deps needed; windows: NSIS;
+   linux: webkit2gtk-4.1 libs installed by the workflow). Watch tauri-action projectPath:
+   apps/desktop + the uv-<triple> sidecar download step. Record installer filenames+sizes in
+   docs/release/INSTALLERS_EVIDENCE.md + README install steps (already drafted).
+**Env:** rustup + `cd ui && npm install && npm run build` after every sandbox reset.

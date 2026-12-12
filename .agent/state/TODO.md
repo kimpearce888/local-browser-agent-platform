@@ -179,3 +179,9 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 - [x] Share capability-URL 401 regression FIXED (product); recordings ?key= playback FIXED (product); orphan self-match guard FIXED.
 - [x] Flaky multiplexer test ROOT-CAUSED: tokio::time::interval fires at t=0 and raced the mock CDP server — replaced with interval_at(+6s, 6s) at multiplexer.rs (slow_subscriber verified over repeated runs); battery rollup deduped to latest-per-gate.
 - [x] GATE 4 final: gates battery 10/10 -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md VERDICT PASS (10 inline PNGs) -> tag v2.0.0-verified -> CI 4/4 jobs green.
+
+## M12 TURN 1 state (289039d + bd0c35d)
+- [x] PHASE A: interval_at race fix (10/10), setup-uv v10.4.2, pip fix, stray symlink root cause, doc paths, release_gate rewrite, TODO cleanup.
+- [x] M12-01..M12-04 scaffolded + workspace clippy/test green + provisioner verified LIVE.
+- [ ] **NEXT: poll CI (bd0c35d) 4/4 GREEN** -> battery round 5 10/10 -> audit doc VERDICT PASS -> `git_sync.py --tag v2.0.0-verified`.
+- [ ] M12-05/06: poll release-installers 3 OS jobs GREEN, fix logs iteratively, INSTALLERS_EVIDENCE.md + README final.
