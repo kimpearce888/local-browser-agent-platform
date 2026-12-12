@@ -183,5 +183,5 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 ## M12 TURN 1 state (289039d + bd0c35d)
 - [x] PHASE A: interval_at race fix (10/10), setup-uv v10.4.2, pip fix, stray symlink root cause, doc paths, release_gate rewrite, TODO cleanup.
 - [x] M12-01..M12-04 scaffolded + workspace clippy/test green + provisioner verified LIVE.
-- [ ] **NEXT: poll CI (bd0c35d) 4/4 GREEN** -> battery round 5 10/10 -> audit doc VERDICT PASS -> `git_sync.py --tag v2.0.0-verified`.
-- [ ] M12-05/06: poll release-installers 3 OS jobs GREEN, fix logs iteratively, INSTALLERS_EVIDENCE.md + README final.
+- [x] **DONE: CI 4/4 GREEN** (run 48952276707 on 2bfaf5c) -> battery round 5 **10 PASS / 0 FAIL** -> audit doc **VERDICT: PASS** (65/65) -> **v2.0.0 released** (run 48955685153 GREEN, 4 assets verified, see docs/release/INSTALLERS_EVIDENCE.md).
+- [x] **M12-05/06 DONE**: release-installers **3/3 OS GREEN** (mac dmg / win nsis / lin appimage+deb — runs 48954078908 + 48955685153 on 6926823), 8-log-trail fixes (uv URL, getpeereid, Tauri v2 API, Expand-Archive .zip, netd transport bind, unused import, stale unix gates, async TcpListener::bind), docs/release/INSTALLERS_EVIDENCE.md written, release https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.0 live with dmg+exe+AppImage+deb all >5MB.

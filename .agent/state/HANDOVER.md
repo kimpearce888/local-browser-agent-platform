@@ -1,4 +1,31 @@
-## M12 TURN 1 — Phase A fixes pushed (bd0c35d); CI rerun pending; M12-01..04 scaffolded
+## M12 RELEASED — v2.0.0 LIVE: CI 4/4 + installers 3/3 GREEN, release verified (2026-12-12)
+**Release:** https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.0
+**Assets (all >5MB, verified via GET /releases/tags/v2.0.0):** LBAP_1.0.0_aarch64.dmg (26.4 MB),
+LBAP_1.0.0_x64-setup.exe (19.2 MB), LBAP_1.0.0_amd64.AppImage (102.4 MB), LBAP_1.0.0_amd64.deb
+(30.7 MB). Full evidence + 8-step fix trail: docs/release/INSTALLERS_EVIDENCE.md.
+
+**Gates at release:** ci.yml run 48952276707 (2bfaf5c) 4/4 GREEN; release-installers runs
+48954078908 (6926823, dispatch dry-run) and 48955685153 (tag v2.0.0) 3/3 OS GREEN. Battery
+round 5: 10 PASS / 0 FAIL. FINAL_ACCEPTANCE_AUDIT.md VERDICT: PASS (65/65, 10 PNGs).
+
+**Key portability fixes landed (see INSTALLERS_EVIDENCE for the verbatim-log trail):**
+cargo fmt import order; uv sidecar URL + nested tar + Expand-Archive .zip; macOS getpeereid
+twin (ucred is linux-only); Tauri v2 API (Manager import, prevent_close, &handle) +
+apps/desktop/Cargo.lock committed; netd transport::bind; supervisor + agent-runtime
+ipc_server/session_handler mods UN-GATED (dual transport lives inside); windows IPC bind
+via std TcpListener + from_std (tokio TcpListener::bind is async). tagName guarded on
+github.ref_type==tag — workflow_dispatch builds artifacts WITHOUT publishing.
+
+**NEXT TURN:**
+1. Optional: `git_sync.py --tag v2.0.0-verified` only if a second verification tag is wanted
+   (v2.0.0 already publishes the installers; do NOT re-tag casually — it re-triggers a release).
+2. M12 follow-ups if any: README hero/installer links, download page polish.
+3. Otherwise the platform is DONE through M12: zero-docker, desktop shell, bootstrap
+   provisioner, native installers on all 3 OSes.
+
+---
+
+## M12 TURN 1 (HISTORICAL) — Phase A fixes pushed (bd0c35d); M12-01..04 scaffolded
 **Pushed:** 289039d (Phase A + M12-01..04), bd0c35d (3 CI-log fixes).
 
 **Phase A (done):** multiplexer interval_at root-caused + 10/10 runs green; ci.yml setup-uv

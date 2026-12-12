@@ -1,0 +1,36 @@
+# INSTALLERS_EVIDENCE — LBAP v2.0.0 (M12-05/06)
+
+**Release:** https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.0
+**Release id:** 479327792 · draft=false · prerelease=false · published by `release-installers.yml` on tag `v2.0.0` (commit `6926823`).
+
+## Verified assets (GET /releases/tags/v2.0.0, 2026-12-12)
+
+| Asset | OS | Bytes | MB |
+| --- | --- | ---: | ---: |
+| `LBAP_1.0.0_aarch64.dmg` | macOS (Apple Silicon) | 27,724,023 | 26.4 |
+| `LBAP_1.0.0_x64-setup.exe` | Windows (NSIS) | 20,177,274 | 19.2 |
+| `LBAP_1.0.0_amd64.AppImage` | Linux | 107,387,384 | 102.4 |
+| `LBAP_1.0.0_amd64.deb` | Linux (bonus bundle) | 32,202,816 | 30.7 |
+
+All four assets are real attached binaries, each well above the 5 MB floor.
+
+## CI gates at release time
+
+- `ci.yml` (LBAP CI & Zero-Stub Gate) run **48952276707** on `2bfaf5c`: **4/4 jobs GREEN** (Python Host Worker, Web Control Plane, Rust Build/Clippy/Tests, Agent State & Zero-Stub Gate).
+- `release-installers.yml` workflow_dispatch run **48954078908** on `6926823`: **3/3 OS jobs GREEN** (macos dmg / windows nsis / ubuntu-22.04 appimage+deb) — artifacts-only dry run, no release published (tagName guarded on `github.ref_type == 'tag'`).
+- `release-installers.yml` tag push run **48955685153** on tag `v2.0.0`: **GREEN**, published the release above.
+
+## Fix trail that reached 3/3 (each fixed from the verbatim runner log)
+
+1. uv sidecar URL used `-tar.gz` instead of `.tar.gz` (404) — `17fd0d0`; nested tar layout fixed in the same commit.
+2. macOS build: linux-only `libc::ucred`/`SO_PEERCRED` in `agent-runtime` — replaced with `getpeereid` twin, `b1d42d5`.
+3. Tauri v2 API drift in `apps/desktop` (missing `Manager` import, `prevent_exit` → `prevent_close`, `build(handle)` → `build(&handle)`) — `b1d42d5`; committed `apps/desktop/Cargo.lock`.
+4. Windows runner: no `unzip` in git-bash, and `Expand-Archive` requires the `.zip` extension — `ab9e8d7`.
+5. Windows compile: `netd.rs` bound via `TcpListener::bind(PathBuf)` (E0277) — now binds through `transport::bind` (ephemeral loopback + endpoint file), `f56f78d`.
+6. CI Rust job: unused `Listener` import in `netd.rs` (clippy `-D warnings`) — `702ba8c` (this commit also un-gated the portable `supervisor` module, fixing the Windows E0432 there).
+7. Windows compile: stale `#[cfg(unix)]` gates on `ipc_server`/`session_handler` mods in `agent-runtime` although M12-01 made both dual-transport portable — un-gated, `2bfaf5c`.
+8. Windows compile: `tokio::net::TcpListener::bind` is ASYNC (unlike sync `UnixListener::bind`) used with `?` in a sync fn — bind via `std::net::TcpListener` + `from_std`, `6926823`.
+
+## Downstream consumers
+
+The desktop shell bundles the control plane in-process (`127.0.0.1:8674`, ephemeral fallback), auto-provisions Python 3.12 + the bundled worker on first launch via the pinned uv sidecar (`apps/desktop/binaries/uv-<target>`), and serves the React Studio from `ui/dist`.
