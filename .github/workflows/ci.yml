@@ -77,6 +77,23 @@ jobs:
           npm run build
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+      - name: Provision the bundled uv sidecar (verified SHA-256)
+        # tauri-build validates `externalBin` at compile time: the sidecar
+        # file `binaries/uv-<target-triple>` must exist. The release
+        # workflow ships it; this check job downloads the SAME pinned
+        # release and verifies the official SHA-256 (D25 parity).
+        working-directory: apps/desktop
+        env:
+          UV_VERSION: "0.9.5"
+        run: |
+          mkdir -p binaries
+          url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSL --fail -o uv-archive.tar.gz "$url"
+          curl -sSL --fail -o uv-archive.tar.gz.sha256 "${url}.sha256"
+          echo "$(cat uv-archive.tar.gz.sha256)  uv-archive.tar.gz" | sha256sum --check --strict
+          tar -xzf uv-archive.tar.gz
+          find . -maxdepth 2 -name uv -type f -exec mv {} binaries/uv-x86_64-unknown-linux-gnu \;
+          test -f binaries/uv-x86_64-unknown-linux-gnu
       - name: cargo check the desktop shell
         # M13-05 (D26): apps/desktop was excluded from the workspace CI,
         # so desktop compile errors surfaced only during release runs.
