@@ -88,10 +88,11 @@ jobs:
         run: |
           mkdir -p binaries
           url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
-          curl -sSL --fail -o uv-archive.tar.gz "$url"
-          curl -sSL --fail -o uv-archive.tar.gz.sha256 "${url}.sha256"
-          echo "$(cat uv-archive.tar.gz.sha256)  uv-archive.tar.gz" | sha256sum --check --strict
-          tar -xzf uv-archive.tar.gz
+          # Keep the ORIGINAL archive filename: the .sha256 asset embeds it.
+          curl -sSL --fail -o uv-x86_64-unknown-linux-gnu.tar.gz "$url"
+          curl -sSL --fail -o uv-x86_64-unknown-linux-gnu.tar.gz.sha256 "${url}.sha256"
+          sha256sum --check --strict uv-x86_64-unknown-linux-gnu.tar.gz.sha256
+          tar -xzf uv-x86_64-unknown-linux-gnu.tar.gz
           find . -maxdepth 2 -name uv -type f -exec mv {} binaries/uv-x86_64-unknown-linux-gnu \;
           test -f binaries/uv-x86_64-unknown-linux-gnu
       - name: cargo check the desktop shell
