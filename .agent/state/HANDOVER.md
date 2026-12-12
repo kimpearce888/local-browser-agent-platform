@@ -86,3 +86,17 @@ runtime.rs:272 (CI clippy is newer than local — rustc updated to 1.100.1 local
   docs/release/INSTALLERS_EVIDENCE.md.
 - Local evidence (all on cf9eac0): clippy 0 errors, pytest all green (notices regenerated,
   406 pkgs), audit doc VERDICT PASS 65/65 with 10 PNGs, provisioner verified LIVE.
+
+## v2.0.2 handover (2026-12-12 — security patch release, CLOSED)
+
+- Scope: ONLY the bundled `uv` sidecar bump 0.9.5 -> 0.13.15 + version 2.0.2. Zero new features.
+- Pins: `UV_VERSION: "0.13.15"` in release-installers.yml + ci.yml (sidecar steps, SHA-256
+  verified against official .sha256 files), and `astral-sh/setup-uv@v10.4.2` with
+  `version: "0.13.15"` in the python-worker job.
+- Commits: 3346ec8 (uv pin + 2.0.2 versions) -> 1fdb9a2 (THIRD_PARTY_NOTICES.md regenerated
+  from cargo metadata — CI caught the drift; run `python3 packaging/gen_notices.py` after any
+  version bump) -> tag v2.0.2.
+- CI 5/5 GREEN at 1fdb9a2 (incl. desktop-shell). Release run 49040289653: 3/3 OS GREEN.
+- Release verified via API: LBAP_2.0.2_aarch64.dmg 24.46 MB / x64-setup.exe 17.88 MB /
+  amd64.AppImage 104.32 MB / amd64.deb 28.62 MB — all > 5 MB.
+  https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2

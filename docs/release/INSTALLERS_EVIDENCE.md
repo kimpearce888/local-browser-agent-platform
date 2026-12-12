@@ -53,3 +53,27 @@ Pre-release proofs at tag point (commit a44ea7c): CI 5/5 GREEN (incl. the new
 `desktop-shell` compile check), `release_gate.py` exit 0 (6/6 steps, `lbap version`
 = 2.0.1 in the extracted-deb smoke), hostile audit 65/65 + M13 keyed-server
 battery 19/19 (`docs/qa/FINAL_ACCEPTANCE_AUDIT.md` VERDICT: PASS).
+
+## v2.0.2 (security patch — released 2026-12-12)
+
+Release: https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2
+Change: bundled `uv` sidecar **0.9.5 -> 0.13.15** in `release-installers.yml`, `ci.yml`
+(sidecar step) and `astral-sh/setup-uv@v10.4.2` (`version: "0.13.15"`), still with strict
+SHA-256 verification against the official `.sha256` release files on every OS build
+(mismatch fails the build). `python/uv.lock` verified compatible with uv 0.13.15
+(`uv sync --frozen` + ruff + pytest green with the real 0.13.15 binary).
+
+Verified via GitHub API (release `LBAP v2.0.2 — native installers`, draft=false):
+
+| asset | size |
+| --- | --- |
+| LBAP_2.0.2_aarch64.dmg | 24.46 MB |
+| LBAP_2.0.2_x64-setup.exe | 17.88 MB |
+| LBAP_2.0.2_amd64.AppImage | 104.32 MB |
+| LBAP_2.0.2_amd64.deb | 28.62 MB |
+
+Build: tag push `v2.0.2` -> `release-installers.yml` run 49040289653 — **3/3 OS jobs GREEN**
+(macOS aarch64 dmg, Windows nsis, Ubuntu appimage+deb). Pre-release proofs at `1fdb9a2`:
+CI **5/5 GREEN** (incl. `desktop-shell`), local battery fmt/clippy/test + ui suite +
+`agent_status.py --strict` green, versions bumped to 2.0.2 across workspace, desktop crate,
+tauri.conf, ui package(+lock), release_gate and the packaging test.
