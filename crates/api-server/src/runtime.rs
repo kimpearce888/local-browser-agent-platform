@@ -269,7 +269,7 @@ pub async fn runtime_bootstrap() -> Result<(StatusCode, Json<Value>), (StatusCod
 fn provision_dir() -> PathBuf {
     let root = std::env::var_os("LBAP_DATA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| dirs_fallback());
+        .unwrap_or_else(dirs_fallback);
     root.join("runtime")
 }
 

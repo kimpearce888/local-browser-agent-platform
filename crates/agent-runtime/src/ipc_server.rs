@@ -527,6 +527,7 @@ fn run_id_and_prompt(msg: &Value) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::UnixStream;
     use crate::session_handler::StorageSessionHandler;
     use core_domain::{EventKind, LbapId, RunState};
     use std::sync::Arc;
