@@ -277,7 +277,15 @@ impl ScreencastMultiplexer {
             // DIFFING Target.getTargets across ticks (run-34 evidence).
             let mut known_targets: Vec<String> = Vec::new();
             let params = config.to_params();
-            let mut follow = tokio::time::interval(std::time::Duration::from_secs(6));
+            // interval_at, NOT interval: tokio's `interval` fires at
+            // t = 0, so the FIRST getTargets diff raced the mock CDP
+            // server's scripted session (and the flaky
+            // slow_subscriber test) before the screencast attach —
+            // the first tick belongs at +6s like every other one.
+            let mut follow = tokio::time::interval_at(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(6),
+                std::time::Duration::from_secs(6),
+            );
             follow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {

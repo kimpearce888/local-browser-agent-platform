@@ -229,7 +229,6 @@ impl ChromiumSupervisor {
     /// Launch a Chromium process tree for `session_id`, which MUST already
     /// hold the exclusive profile write lease. Fails honestly (never spawns)
     /// when the lease is free or held by another session.
-    #[cfg(unix)]
     pub fn launch(
         &self,
         lease: &ProfileLease,
@@ -277,8 +276,6 @@ impl ChromiumSupervisor {
             }
             cmd.envs(stealth.env_vars());
         }
-        cmd.process_group(0); // child leads its own process group
-
         let (child, pgid) = spawn_process_group(&mut cmd)?;
         let mut handle = BrowserHandle {
             pid: child.id(),
@@ -312,10 +309,9 @@ impl ChromiumSupervisor {
         }
     }
 
-    /// Stop the tree: SIGTERM grace → SIGKILL → verified reap, THEN release
-    /// the profile write lease. A failed reap keeps the lease held (PSD §3.3:
-    /// release only after verified exit).
-    #[cfg(unix)]
+    /// Stop the tree: graceful-term → force-kill → verified reap, THEN
+    /// release the profile write lease. A failed reap keeps the lease held
+    /// (PSD §3.3: release only after verified exit).
     pub fn stop(
         &self,
         handle: &mut BrowserHandle,
@@ -418,6 +414,13 @@ pub fn kill_process_group(pgid: u32) -> bool {
     matches!(signal_group(pgid, libc::SIGKILL), Ok(()))
 }
 
+/// Windows twin: `taskkill /F /T /PID` covers the whole tree.
+#[cfg(windows)]
+#[must_use]
+pub fn kill_process_group(pgid: u32) -> bool {
+    windows_tree_kill(pgid).is_ok()
+}
+
 /// Send a signal to a process group. Returns `Err(errno)` on failure; ESRCH
 /// (group already gone) maps to `Ok(GroupGone)` semantics at the call sites.
 #[cfg(unix)]
@@ -493,6 +496,75 @@ pub(crate) fn spawn_process_group(cmd: &mut Command) -> Result<(Child, u32), Sup
     })?;
     let pgid = child.id();
     Ok((child, pgid))
+}
+
+/// Windows twin: no POSIX process groups — `CREATE_NEW_PROCESS_GROUP`
+/// detaches the child from the parent's Ctrl-C group, and tree teardown
+/// goes through `taskkill /F /T` (it walks the parent-child tree, which
+/// is exactly what `killpg` does on Unix).
+#[cfg(windows)]
+pub(crate) fn spawn_process_group(cmd: &mut Command) -> Result<(Child, u32), SupervisorError> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    let child = cmd.spawn().map_err(|source| SupervisorError::Spawn {
+        exe: cmd.get_program().to_string_lossy().to_string(),
+        source,
+    })?;
+    let pgid = child.id();
+    Ok((child, pgid))
+}
+
+/// Windows twin: force-kill the tree, then reap as the parent.
+#[cfg(windows)]
+pub fn reap_process_tree(
+    child: &mut Child,
+    pgid: u32,
+    _term_grace: Duration,
+    kill_grace: Duration,
+) -> Result<ExitStatus, SupervisorError> {
+    if let Some(status) = child.try_wait().map_err(|source| SupervisorError::Io {
+        path: format!("pid {pgid}"),
+        source,
+    })? {
+        return Ok(status);
+    }
+    windows_tree_kill(pgid)?;
+    let deadline = Instant::now() + kill_grace;
+    loop {
+        match child.try_wait().map_err(|source| SupervisorError::Io {
+            path: format!("pid {pgid}"),
+            source,
+        })? {
+            Some(status) => return Ok(status),
+            None => {
+                if Instant::now() >= deadline {
+                    return Err(SupervisorError::Unreaped { pgid });
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// `taskkill /F /T /PID` — ESRCH-tolerant (exit 128 = tree already gone).
+#[cfg(windows)]
+fn windows_tree_kill(pid: u32) -> Result<(), SupervisorError> {
+    let status = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .status()
+        .map_err(|source| SupervisorError::Io {
+            path: "taskkill".to_string(),
+            source,
+        })?;
+    if status.success() || status.code() == Some(128) {
+        return Ok(());
+    }
+    Err(SupervisorError::Signal {
+        pgid: pid,
+        sig: 9,
+        errno: status.code().unwrap_or(-1),
+    })
 }
 
 #[cfg(all(test, unix))]

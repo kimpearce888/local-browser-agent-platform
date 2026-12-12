@@ -125,9 +125,25 @@ class IpcClient:
 
     @classmethod
     async def connect(cls, socket_path: str | Path, token: str) -> IpcClient:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_unix_connection(str(socket_path)), HELLO_TIMEOUT_S
-        )
+        # Transport (M12-01): a Unix socket by path; on Windows the
+        # supervisor writes an endpoint file whose content is
+        # `tcp:127.0.0.1:<port>` — detect it and open loopback TCP.
+        path = Path(socket_path)
+        content = ""
+        if path.is_file():
+            try:
+                content = path.read_text().strip()
+            except OSError:
+                content = ""
+        if content.startswith("tcp:"):
+            host, port_s = content[4:].rsplit(":", 1)
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, int(port_s)), HELLO_TIMEOUT_S
+            )
+        else:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(str(path)), HELLO_TIMEOUT_S
+            )
         client = cls(reader, writer)
         try:
             await client._send({"v": 1, "type": "hello", "protocol": PROTOCOL_NAME, "token": token})

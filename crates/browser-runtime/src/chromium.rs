@@ -316,13 +316,36 @@ where
         }
     }
 
-    /// `<cache_root>/chromium-<version>/chrome-linux64/chrome` (CfT layout).
+    /// `<cache_root>/chromium-<version>/<platform layout>` — the CfT
+    /// archive layout per platform (M12-01):
+    /// - linux64/linux-arm64: `chrome-linux64/chrome`
+    /// - mac-arm64/mac-x64:   `chrome-mac-<arch>/Google Chrome for
+    ///   Testing.app/Contents/MacOS/Google Chrome for Testing`
+    /// - win64:               `chrome-win64/chrome.exe`
     #[must_use]
     pub fn chrome_executable(&self) -> PathBuf {
-        self.cache_root
-            .join(format!("chromium-{}", PINNED_VERSION))
-            .join("chrome-linux64")
-            .join("chrome")
+        let root = self.cache_root.join(format!("chromium-{}", PINNED_VERSION));
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "aarch64")
+        ))]
+        return root.join("chrome-linux64").join("chrome");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return root
+            .join("chrome-mac-arm64")
+            .join("Google Chrome for Testing.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Google Chrome for Testing");
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        return root
+            .join("chrome-mac-x64")
+            .join("Google Chrome for Testing.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Google Chrome for Testing");
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        return root.join("chrome-win64").join("chrome.exe");
     }
 
     /// Cache-side integrity record: SHA-256 of the extracted binary.

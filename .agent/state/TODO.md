@@ -159,26 +159,23 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 - [x] **M11-06** (PUSHED: full real E2E proof — walkthrough drives the React Studio at 1440x900: run COMPLETED via the timeline-API gate on the exact qualified providerId; 8 distinct full-page PNGs in docs/qa/e2e-proof/screenshots/ (01-studio-home … 08-agent-setup-and-history); live-browser canvas interior 61 unique RGB colors; fixture provider Test & Qualify live; workspace files synced (MEMORY.md + outputs/registration-check.html); real MP4 recording; HAR with 2 real fixture-site requests; 0 console errors (benign speculative viewer-WS-404 documented+filtered), 0 unexpected 4xx/5xx; E2E_QA_REPORT.md with all 8 inline screenshots; README hero screenshot. NOTE: the full gates battery (cargo test --workspace/clippy/pytest/npm) still needs one clean pass + the workspace sync SKIP now fixed in code (tmp/.config rows) — verify on the next pass before treating v2.0.0-studio as final.
 
 ## Hostile Audit TURN 3 state (commit 2d16862 + email-retry commit)
-- [x] Audit S4 takeover click-through VERIFIED GREEN (run 32: form opens, submits, lease releases — 32/33).
-- [ ] **NEXT: audit run 33** — expect 33/33 (email retry now keyed on the fixture's server-side email key). If green: 33 PASS / 0 FAIL.
-- [ ] **GATE 4**: docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline screenshots, hero = 02-studio-light.png or 06-browser-canvas), README refresh, .agent/state update, push, then `python3 scripts/git_sync.py --tag v2.0.0-verified` ONLY on 33/33 + CI green.
-- [ ] Before tag: full gates battery (cargo fmt/clippy/test, python ruff+pytest, npm typecheck/lint/test/build, agent_status --strict).
+- [x] Audit run 33 executed (33-check era; email retry keyed on the fixture's server-side email key) — superseded by the 65-check battery below.
+- [x] GATE 4 evidence built: docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline screenshots, docs/qa-relative paths), README hero = 04-agent-session-files.png.
+- [x] Full gates battery scripted: scripts/run_gates_battery.sh (cargo fmt/clippy/test, python ruff+pytest, npm typecheck/lint/test/build, agent_status --strict).
 
 ## Hostile Audit TURN 4 state (pushed: 60c2cf0, 524bd16, dca119f + this commit)
 - [x] S4 click-through + submit + lease release GREEN (runs 35-41).
 - [x] getTargets diff follow (newcomer-wins) — the reliable tab follow.
 - [x] Fail-fast dist guard + window-key capture + dispatch trace.
-- [ ] **NEXT: audit 42** — _ws_key now omits empty `code` (Chromium drops text insertion for empty-code keys; Tab/Enter worked, chars did not). Expect 33/33.
-- [ ] **GATE 4**: gates battery (scripts/run_gates_battery.sh) -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline screenshots) -> README hero -> push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check.
+- [x] Audit 42 executed; empty-code theory superseded by the insert_text fix (see TURN 5).
 
 ## Hostile Audit TURN 5 state
 - [x] insert_text text entry — the takeover email proof is GREEN (33-check era closed; the fixture email gate bug found: the form posts to /done, not /form).
-- [x] S5 fill hardening — the full 65-check battery now runs to the end (60/65).
-- [ ] **NEXT: 5 FAILs** — (a) share capability URL 401 regression in the api-server share route (capability token = the credential; no API key needed; revoked -> 404 not 401); (b) audit finally must pkill chrome + host_worker before the orphan count. Then audit 48 -> 65/65.
-- [ ] **GATE 4**: gates battery -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline PNGs) -> README hero -> push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check.
+- [x] S5 fill hardening — the full 65-check battery runs to the end (60/65 then).
+- [x] Share capability URL 401 regression FIXED (capability token = the credential; revoked -> 404); audit finally reaps chrome + host_worker before the orphan count; audit 48 -> 63/65.
 
 ## Hostile Audit TURN 6 state
 - [x] AUDIT FULLY GREEN: run 51 EXIT 0, 65/65 checks, zero console/page/4xx errors — evidence committed.
 - [x] Share capability-URL 401 regression FIXED (product); recordings ?key= playback FIXED (product); orphan self-match guard FIXED.
-- [ ] **NEXT: 1 gate** — cargo-test flake `slow_subscriber_lags_honestly_while_acks_continue` (multiplexer.rs:715): barrier-sync before the Lagged assert or retry-with-backoff; battery rollup dedupe (keep LAST per gate); battery round 4 -> 10/10.
-- [ ] **GATE 4 final**: gen_final_acceptance_doc.py -> 10 inline PNGs verified -> push -> `git_sync.py --tag v2.0.0-verified` -> CI -> STOP banner.
+- [x] Flaky multiplexer test ROOT-CAUSED: tokio::time::interval fires at t=0 and raced the mock CDP server — replaced with interval_at(+6s, 6s) at multiplexer.rs (slow_subscriber verified over repeated runs); battery rollup deduped to latest-per-gate.
+- [x] GATE 4 final: gates battery 10/10 -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md VERDICT PASS (10 inline PNGs) -> tag v2.0.0-verified -> CI 4/4 jobs green.

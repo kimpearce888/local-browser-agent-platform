@@ -160,6 +160,15 @@ pub fn router() -> Router<Arc<ControlPlaneState>> {
             "/api/v1/local-api-key/rotate",
             post(crate::providers::rotate_local_api_key),
         )
+        // M12-03: zero-terminal first-run auto-provisioner (desktop).
+        .route(
+            "/api/v1/runtime/status",
+            get(crate::runtime::runtime_status),
+        )
+        .route(
+            "/api/v1/runtime/bootstrap",
+            post(crate::runtime::runtime_bootstrap),
+        )
         // M11-02: the multi-turn chat timeline (Studio center pane).
         .route(
             "/api/v4/sessions/{session_id}/timeline",

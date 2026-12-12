@@ -29,11 +29,57 @@ use crate::egress::{classify, AddrClass, HostDenyList};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::unix::net::{UnixListener, UnixStream};
+
+/// Transport for the lbap-netd helper protocol (M12-01): a Unix socket
+/// on Unix, an ephemeral authenticated loopback TCP endpoint on Windows
+/// (the "socket path" is an endpoint FILE whose content is
+/// `tcp:127.0.0.1:<port>` — the same convention as agent-runtime IPC).
+#[cfg(unix)]
+mod transport {
+    use std::path::Path;
+
+    pub type Listener = std::os::unix::net::UnixListener;
+    pub type Stream = std::os::unix::net::UnixStream;
+    pub type Raw = Stream;
+
+    pub fn dial(path: &Path) -> std::io::Result<Stream> {
+        Stream::connect(path)
+    }
+}
+#[cfg(not(unix))]
+mod transport {
+    use std::io::Write;
+    use std::path::Path;
+
+    pub type Listener = std::net::TcpListener;
+    pub type Stream = std::net::TcpStream;
+    pub type Raw = Stream;
+
+    pub fn bind(path: &Path) -> std::io::Result<Listener> {
+        let listener = Listener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let mut f = std::fs::File::create(path)?;
+        writeln!(f, "tcp:127.0.0.1:{port}")?;
+        Ok(listener)
+    }
+
+    pub fn dial(path: &Path) -> std::io::Result<Stream> {
+        let content = std::fs::read_to_string(path).unwrap_or_default();
+        let content = content.trim();
+        if let Some(addr) = content.strip_prefix("tcp:") {
+            return Stream::connect(addr);
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "netd endpoint file does not carry a tcp: endpoint",
+        ))
+    }
+}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use transport::{Listener, Raw, Stream};
 
 pub const PROTOCOL: &str = "lbap.netd.v1";
 
@@ -68,7 +114,7 @@ struct ReplyFrame {
     netd: Option<String>,
 }
 
-fn write_frame(stream: &mut UnixStream, frame: &ReplyFrame) -> bool {
+fn write_frame(stream: &mut Stream, frame: &ReplyFrame) -> bool {
     match serde_json::to_string(frame) {
         Ok(mut line) => {
             line.push('\n');
@@ -78,7 +124,7 @@ fn write_frame(stream: &mut UnixStream, frame: &ReplyFrame) -> bool {
     }
 }
 
-fn send_reply(stream: &mut UnixStream, ok: bool, reason: Option<&str>, ip: Option<IpAddr>) {
+fn send_reply(stream: &mut Stream, ok: bool, reason: Option<&str>, ip: Option<IpAddr>) {
     let _ = write_frame(
         stream,
         &ReplyFrame {
@@ -318,7 +364,7 @@ impl ConnPolicy {
 }
 
 /// Authenticate + handshake + one relay. Returns after the relay ends.
-pub fn serve_conn(cfg: &NetdConfig, live: Arc<AtomicUsize>, mut stream: UnixStream) {
+pub fn serve_conn(cfg: &NetdConfig, live: Arc<AtomicUsize>, mut stream: Stream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut policy = ConnPolicy::new(cfg.allow.clone(), cfg.max_live_relays, Arc::clone(&live));
     let first_line = match stream.try_clone() {
@@ -387,7 +433,7 @@ pub fn serve_conn(cfg: &NetdConfig, live: Arc<AtomicUsize>, mut stream: UnixStre
 
 /// Bidirectional pump between the unix-socket client half and the TCP
 /// upstream. Blocks until both directions are exhausted.
-fn relay(client: UnixStream, upstream: TcpStream) {
+fn relay(client: Stream, upstream: TcpStream) {
     let mut c2 = match client.try_clone() {
         Ok(c) => c,
         Err(_) => return,
@@ -426,16 +472,15 @@ fn relay(client: UnixStream, upstream: TcpStream) {
     let _ = up.join();
 }
 
-/// Bind the UNIX socket and serve until the process dies. Removes a
-/// stale socket file at the path first (a crash leftover must not
+/// Bind the helper endpoint and serve until the process dies. Removes a
+/// stale endpoint file at the path first (a crash leftover must not
 /// wedge startup).
 pub fn serve(cfg: NetdConfig) -> Result<(), String> {
     let path = cfg.socket_path.clone();
     if path.exists() {
         let _ = std::fs::remove_file(&path);
     }
-    let listener =
-        UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
+    let listener = Listener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     let cfg = Arc::new(cfg);
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -456,8 +501,8 @@ pub fn serve(cfg: NetdConfig) -> Result<(), String> {
 /// Client-side dial + auth. A successful client OWNS the socket:
 /// [`Client::connect`] consumes it into the raw relay duplex.
 pub struct Client {
-    reader: BufReader<UnixStream>,
-    raw: UnixStream,
+    reader: BufReader<Stream>,
+    raw: Stream,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -470,7 +515,7 @@ pub enum ClientError {
 impl Client {
     /// Dial + authenticate (5 s read timeout on the handshake).
     pub fn dial(path: &Path, token: &str, session: &str) -> Result<Self, ClientError> {
-        let raw = UnixStream::connect(path)
+        let raw = transport::dial(path)
             .map_err(|e| ClientError::Dial(format!("{}: {e}", path.display())))?;
         let _ = raw.set_read_timeout(Some(Duration::from_secs(5)));
         let auth = AuthFrame {
@@ -512,7 +557,7 @@ impl Client {
     /// Request a relay to `host:port`. On `Ok` the client socket
     /// becomes the raw duplex (returned with the resolved server-side
     /// IP, so callers can LOG what actually left the plane).
-    pub fn connect(mut self, host: &str, port: u16) -> Result<(UnixStream, IpAddr), ClientError> {
+    pub fn connect(mut self, host: &str, port: u16) -> Result<(Raw, IpAddr), ClientError> {
         let frame = ConnectFrame {
             op: "connect".into(),
             host: host.to_string(),

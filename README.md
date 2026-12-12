@@ -14,18 +14,24 @@ One binary serves everything: the V4-compatible REST API, the web control plane 
 
 ## Install
 
-### Docker (recommended)
+### Desktop installers (zero-terminal, recommended — M12)
 
-```bash
-git clone https://github.com/kimpearce888/local-browser-agent-platform.git
-cd local-browser-agent-platform
-docker compose -f packaging/compose.yaml up --build
-# UI + API on http://127.0.0.1:8080 (LBAP_BIND=0.0.0.0:8080 inside the container)
-```
+Download the native installer for your OS from
+[GitHub Releases](https://github.com/kimpearce888/local-browser-agent-platform/releases)
+and double-click it:
 
-The image bundles Chromium, FFmpeg, the `uv`-managed host worker, and the built UI. PostgreSQL (durable sessions/queues/IAM) and MinIO (S3 artifacts) ride the same compose stack with healthchecks and local-only ports.
+| OS | Installer |
+| --- | --- |
+| macOS (Apple silicon + Intel) | `.dmg` — drag LBAP into Applications |
+| Windows | `.exe` — NSIS setup wizard |
+| Linux | `.AppImage` (any distro) or `.deb` (Debian/Ubuntu) |
 
-### Native Linux build
+The desktop shell (Tauri v2) starts the control plane in-process on
+`127.0.0.1:8674`, auto-provisions standalone Python 3.12 + the locked
+host worker + verified Chrome for Testing into the app data dir on
+first run, and opens the Studio UI — no Docker, no terminal.
+
+### Native Linux build (developers)
 
 ```bash
 # prerequisites: rustup (stable), node22 (npm ships with node), uv, python3.12

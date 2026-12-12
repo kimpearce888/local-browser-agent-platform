@@ -1,0 +1,31 @@
+[package]
+name = "lbap-desktop"
+version = "1.0.0"
+description = "Local Browser Agent Platform — desktop shell (Tauri v2)"
+edition = "2021"
+rust-version = "1.77"
+license = "Apache-2.0"
+
+# Own workspace root: the desktop app is EXCLUDED from the repo root
+# workspace (root Cargo.toml `exclude`) so `cargo check --workspace` on
+# a plain CI runner needs no WebKit/GTK system libraries. The release
+# installers workflow installs those per-OS and builds this crate.
+
+[lib]
+name = "lbap_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The control plane, IN-PROCESS (M12-02): no sidecar server process —
+# the shell owns the api-server task and dies with it (clean teardown).
+api-server = { path = "../../crates/api-server" }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

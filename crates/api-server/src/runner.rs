@@ -652,10 +652,21 @@ impl HostWorkerRuntime {
             .stdin(Stdio::null())
             .stdout(Stdio::from(worker_log_out))
             .stderr(worker_log_err)
-            .kill_on_drop(true)
-            .process_group(0);
+            .kill_on_drop(true);
+        // Group leadership is per-OS: POSIX process_group(0), Windows
+        // CREATE_NEW_PROCESS_GROUP (teardown goes through taskkill /F /T
+        // via supervisor::kill_process_group on both).
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
         let mut child = cmd.spawn().map_err(|e| format!("worker spawn: {e}"))?;
-        // With process_group(0) the child LEADS its group: pid == pgid.
+        // The child LEADS its group (POSIX process_group(0) /
+        // Windows CREATE_NEW_PROCESS_GROUP): pid == pgid.
         let pgid = child.id().ok_or("worker child vanished before pid")?;
         self.children
             .lock()

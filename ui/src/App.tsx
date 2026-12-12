@@ -21,6 +21,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { api, type SessionRow } from "./api";
+import RuntimeProvisionOverlay from "./studio/RuntimeProvisionOverlay";
 import AgentsView from "./studio/AgentsView";
 import BrowsersView from "./views/BrowsersView";
 import HistoryView from "./views/HistoryView";
@@ -119,6 +120,7 @@ export default function App() {
 
   return (
     <div className="flex h-full">
+      <RuntimeProvisionOverlay />
       {/* ---- Left sidebar (240px, collapsible) ---- */}
       <aside
         className={`flex shrink-0 flex-col border-r border-hairline bg-surface transition-all ${

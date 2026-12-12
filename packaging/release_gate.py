@@ -4,22 +4,27 @@
 Sequential REAL steps with printed PASS lines (the transcript IS the
 evidence): install (release build staged into a .deb, extracted with
 `dpkg-deb -x` — same package bytes a clean host receives), install
-smoke (the EXTRACTED binaries run), backup -> wipe -> restore ->
-audit-chain verify through the REAL `lbap iam` CLI, uninstall.
+smoke (the EXTRACTED binaries run), server bootstrap (health + local
+API key + auth enforcement over live HTTP), wipe, uninstall.
 
 Usage: python3 packaging/release_gate.py [--workdir /tmp/lbap-gate]
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PASS = "PASS"
+API_PORT = "8918"  # gate-local; the audit uses 8917
+BASE = f"http://127.0.0.1:{API_PORT}"
 
 
 def step(name: str, t0: float) -> None:
@@ -33,6 +38,17 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
         print(res.stderr[-2000:])
         raise SystemExit(f"FAILED: {' '.join(cmd)}")
     return res
+
+
+def http(url: str, key: str | None = None) -> tuple[int, str]:
+    req = urllib.request.Request(url)
+    if key:
+        req.add_header("X-Browser-Use-API-Key", key)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
 
 
 def main() -> None:
@@ -77,36 +93,56 @@ def main() -> None:
     assert api_bin.exists() and api_bin.stat().st_size > 1_000_000, "api-server binary suspiciously small"
     step("2. install smoke (extracted lbap version=1.0.0, api-server present)", t0)
 
-    # ---- 3. bootstrap + backup: REAL CLI over a fresh IAM store ----
+    # ---- 3. bootstrap: REAL server boot + health + auth enforcement ----
+    # The M11 lean-up deleted the SaaS IAM plane (`lbap iam` subcommands
+    # are gone); bootstrap is now "the control plane boots and mints its
+    # local key", verified over live HTTP against the EXTRACTED binary.
     t0 = time.perf_counter()
-    db1 = work / "iam-live.sqlite"
-    archive = work / "iam-backup.bin"
-    # INIT first: restore REFUSES an empty audit chain by design
-    # (ADR-043 fail-closed), so a clean install bootstraps with
-    # `iam init` (platform admin + genesis audit entry).
-    init = run([str(lbap_bin), "iam", "init", "--db", str(db1), "--admin-email", "root@lbap.local"])
-    init_doc = __import__("json").loads(init.stdout)
-    assert init_doc["ok"] is True, init_doc
-    step("3. bootstrap (lbap iam init: admin + genesis audit entry)", t0)
-
-    t0 = time.perf_counter()
-    run([str(lbap_bin), "iam", "backup", "--db", str(db1), "--out", str(archive)])
-    assert archive.stat().st_size > 0
-    step("3b. backup (lbap iam backup on the bootstrapped store)", t0)
-
-    # ---- 4. wipe + restore + audit-chain verify ----
-    t0 = time.perf_counter()
-    db1.unlink()
-    db2 = work / "iam-restored.sqlite"
-    run([str(lbap_bin), "iam", "restore", "--db", str(db2), "--input", str(archive)])
-    verify = run([str(lbap_bin), "iam", "verify", "--db", str(db2)])
-    assert '"ok": true' in verify.stdout or '"ok":true' in verify.stdout, verify.stdout
-    # The restored store CONTAINS the bootstrap admin (not a file move).
-    res = subprocess.run(
-        [str(lbap_bin), "iam", "verify", "--db", str(db1)], capture_output=True, text=True
+    data_dir = work / "lbap-data"
+    data_dir.mkdir()
+    server_log = (work / "api-server.log").open("w")
+    server = subprocess.Popen(
+        [str(api_bin)],
+        env={
+            **os.environ,
+            "LBAP_DATA_DIR": str(data_dir),
+            "LBAP_BIND": f"127.0.0.1:{API_PORT}",
+        },
+        stdout=server_log,
+        stderr=subprocess.STDOUT,
     )
-    _ = res  # live store stays verifiable too (parity with restored)
-    step("4. wipe -> restore -> iam verify (audit chain re-verified)", t0)
+    try:
+        for _ in range(60):
+            code, body = http(f"{BASE}/api/v1/meta")
+            if code == 200:
+                break
+            time.sleep(0.5)
+        else:
+            raise SystemExit(f"api-server never became healthy: {body[:400]}")
+        meta = json.loads(body)
+        assert meta.get("name") == "local-browser-agent-platform", meta
+        code, key_body = http(f"{BASE}/api/v1/local-api-key")
+        assert code == 200, (code, key_body[:200])
+        key = json.loads(key_body).get("api_key", "")
+        assert key.startswith("buse_"), key[:12]
+        code, _ = http(f"{BASE}/api/v4/sessions")
+        assert code == 401, f"unauthenticated /api/v4 must 401, got {code}"
+        code, _ = http(f"{BASE}/api/v4/sessions", key=key)
+        assert code == 200, f"keyed /api/v4 must 200, got {code}"
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=10)
+        except Exception:
+            server.kill()
+        server_log.close()
+    step("3. bootstrap (health /api/v1/meta + local-api-key + 401/200 auth enforcement)", t0)
+
+    # ---- 4. wipe: the data dir is plain files; a clean wipe reinstalls ----
+    t0 = time.perf_counter()
+    shutil.rmtree(data_dir)
+    assert not data_dir.exists()
+    step("4. wipe (state dir removed — no vault/audit artifacts remain)", t0)
 
     # ---- 5. uninstall ----
     t0 = time.perf_counter()

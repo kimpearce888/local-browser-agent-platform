@@ -1,4 +1,4 @@
-"""M4-05 (ADR-045) packaging suite: SBOM, notices, .deb, compose,
+"""M4-05 (ADR-045) packaging suite: SBOM, notices, .deb,
 platform scripts, and the manual docs — validated, not just present.
 
 Generators that need `cargo metadata` skip HONESTLY when cargo is
@@ -192,27 +192,9 @@ def test_deb_rejects_empty_stage(tmp_path):
 
 
 # ---------- Docker / compose ----------
-
-def test_compose_stack_structure():
-    import yaml
-
-    compose = yaml.safe_load((PACKAGING / "compose.yaml").read_text())
-    services = compose["services"]
-    # M11-01: the lean local-first stack — Postgres/MinIO are GONE with
-    # the storage-pg/artifacts-s3 crates; the api-server (bundled worker)
-    # is the only required service, on a persistent volume. SearXNG is
-    # an optional commented sidecar.
-    assert "api-server" in services
-    assert "postgres" not in services and "minio" not in services
-    assert "host-worker" not in services
-    # Persistent data volume + loopback-first port exposure.
-    assert "lbap_data" in compose["volumes"]
-    assert all(str(m).startswith("127.0.0.1:") for m in services["api-server"]["ports"])
-    # Every build context + dockerfile exists. Compose resolves
-    # relative paths against the COMPOSE FILE's directory, so
-    # `context: ..` from packaging/ is the repo root.
-    build = services["api-server"]["build"]
-    assert (PACKAGING / build["context"] / build["dockerfile"]).exists()
+# M12-01: Docker is GONE - no Dockerfile, no compose stack, no image
+# tests. Installers are native (.dmg/.exe/.AppImage via Tauri v2); the
+# .deb packaging suite above stays for the Linux artifact.
     # Local-first env names are the real ones.
     env = services["api-server"]["environment"]
     assert "LBAP_DATA_DIR" in env and "LBAP_BIND" in env

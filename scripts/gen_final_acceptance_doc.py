@@ -94,7 +94,7 @@ def main() -> int:
     )
     lines.append("")
     for p in pngs:
-        rel = p.relative_to(REPO)
+        rel = p.relative_to(REPO / "docs" / "qa")
         cap = CAPTIONS.get(p.name, p.name)
         lines.append(f"### {cap}")
         lines.append("")

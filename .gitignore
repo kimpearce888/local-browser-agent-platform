@@ -1,5 +1,5 @@
 # Rust
-/target/
+/target
 **/target/
 **/*.rs.bk
 
@@ -51,3 +51,5 @@ core
 core.*
 !core.mk
 lbap/
+
+python/host_worker/.venv

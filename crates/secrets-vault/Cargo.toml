@@ -18,8 +18,17 @@ getrandom = { workspace = true }
 zeroize = { workspace = true }
 argon2 = { workspace = true }
 chacha20poly1305 = { workspace = true }
-keyring = { workspace = true }
 reqwest = { workspace = true }
+
+# M12-01: OS-native keyring backend per target (no SaaS IAM, no DB —
+# the OS credential store is the secret store). Target tables live at
+# the END of the file so general deps stay in [dependencies].
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["linux-native"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

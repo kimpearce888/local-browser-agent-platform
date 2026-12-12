@@ -13,6 +13,10 @@ members = [
     "crates/workflow-engine",
     "crates/teams",
 ]
+# The desktop shell is its own workspace: tauri pulls WebKit/GTK system
+# libs on Linux that a plain CI runner lacks — the release-installers
+# workflow builds it on OS-native runners instead.
+exclude = ["apps/desktop"]
 
 [workspace.package]
 version = "1.0.0"
@@ -41,7 +45,6 @@ hmac = "0.13.0"
 argon2 = "0.6"
 chacha20poly1305 = "0.11"
 zeroize = "1.8"
-keyring = { version = "3", default-features = false, features = ["linux-native"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }

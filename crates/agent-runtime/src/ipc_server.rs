@@ -1,21 +1,65 @@
-//! Authenticated session Unix-socket server (`lbap.ipc.v1`, PSD §3.1) — the
+//! Authenticated session IPC server (`lbap.ipc.v1`, PSD §3.1) — the
 //! supervisor side of the Rust<->Python channel.
 //!
-//! Auth model (never argv): the server binds `ipc.sock` inside the session
-//! directory (dir 0700, socket created by the OS), generates a one-time
-//! 128-bit token and writes it to `ipc.token` with mode 0600. The worker
-//! reads the token from that file (or an inherited FD) and presents it in
-//! the `hello` frame. Defense-in-depth: `SO_PEERCRED` verifies the peer's
-//! UID equals this process's UID before any protocol byte is interpreted.
+//! Transport (M12-01): a Unix socket on `#[cfg(unix)]`; an EPHEMERAL
+//! AUTHENTICATED LOOPBACK TCP endpoint on `#[cfg(windows)]`
+//! (`127.0.0.1:0`, endpoint published as a one-time file next to the
+//! token). The token file handshake is identical on both.
+//!
+//! Auth model (never argv): the server binds inside the session
+//! directory (dir 0700 on Unix), generates a one-time 128-bit token and
+//! writes it to `ipc.token` with mode 0600 (Unix perms; Windows relies
+//! on the profile-local ACL). The worker reads the token from that file
+//! and presents it in the `hello` frame. Defense-in-depth on Unix:
+//! `SO_PEERCRED` verifies the peer's UID equals this process's UID
+//! before any protocol byte is interpreted; on Windows the endpoint is
+//! loopback-only and the one-time token IS the credential.
 //! Exactly one worker connection is served per session at a time.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
+
+/// The listener/stream pair the session server speaks through.
+#[cfg(unix)]
+mod transport {
+    use std::path::Path;
+
+    pub type Listener = tokio::net::UnixListener;
+    pub type Stream = tokio::net::UnixStream;
+
+    /// Unix: bind the socket FILE (a stale one from a crashed session
+    /// would fail bind — remove it first, mirroring the old inline code).
+    pub fn bind_unix_or_tcp(socket_path: &Path) -> std::io::Result<Listener> {
+        let _ = std::fs::remove_file(socket_path);
+        Listener::bind(socket_path)
+    }
+}
+#[cfg(not(unix))]
+mod transport {
+    use std::io::Write;
+    use std::path::Path;
+
+    pub type Listener = tokio::net::TcpListener;
+    pub type Stream = tokio::net::TcpStream;
+
+    /// Windows: bind an EPHEMERAL loopback endpoint and publish it into
+    /// `socket_path` (a file whose content is `tcp:127.0.0.1:<port>`) —
+    /// the worker's client reads that file instead of a socket path.
+    pub fn bind_unix_or_tcp(socket_path: &Path) -> std::io::Result<Listener> {
+        let listener = Listener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let mut f = std::fs::File::create(socket_path)?;
+        writeln!(f, "tcp:127.0.0.1:{port}")?;
+        Ok(listener)
+    }
+}
+use transport::{Listener, Stream};
 
 use crate::ipc::{encode_frame, FrameDecoder, IpcError, PROTOCOL_NAME};
 
@@ -136,6 +180,9 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, msg: &Value) -> std:
 }
 
 /// Extract-and-verify the connecting process's UID via `SO_PEERCRED`.
+/// Unix-only defense-in-depth; on Windows the ephemeral loopback
+/// endpoint + one-time token are the whole credential story.
+#[cfg(unix)]
 fn peer_uid_is_self(stream: &StdUnixStream) -> bool {
     use std::os::fd::AsRawFd;
     unsafe {
@@ -178,8 +225,10 @@ pub trait SessionHandler: Send {
 
 /// The supervisor's session directory: socket + one-time token.
 pub struct SessionIpcServer {
-    listener: UnixListener,
+    listener: Listener,
     token: String,
+    /// Unix: the socket file path. Windows: the endpoint file whose
+    /// CONTENT is `tcp:127.0.0.1:<port>` (the worker reads it).
     socket_path: PathBuf,
     token_file_path: PathBuf,
 }
@@ -205,6 +254,7 @@ impl SessionIpcServer {
         std::fs::create_dir_all(session_dir).map_err(|e| {
             IpcServerError::SocketSetup(format!("create {}: {e}", session_dir.display()))
         })?;
+        #[cfg(unix)]
         std::fs::set_permissions(session_dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| IpcServerError::SocketSetup(format!("chmod 0700: {e}")))?;
 
@@ -220,16 +270,22 @@ impl SessionIpcServer {
             })
             .unwrap_or_else(|| std::ffi::OsString::from("session.sock"));
         let socket_path = socket_dir.join(socket_name);
-        // A stale socket file from a crashed session would fail bind.
-        let _ = std::fs::remove_file(&socket_path);
-        let listener = UnixListener::bind(&socket_path).map_err(|e| {
-            IpcServerError::SocketSetup(format!("bind {}: {e}", socket_path.display()))
-        })?;
+
+        let listener = match transport::bind_unix_or_tcp(&socket_path) {
+            Ok(l) => l,
+            Err(e) => {
+                return Err(IpcServerError::SocketSetup(format!(
+                    "bind {}: {e}",
+                    socket_path.display()
+                )))
+            }
+        };
 
         let token = generate_token();
         let token_file_path = session_dir.join("ipc.token");
         std::fs::write(&token_file_path, &token)
             .map_err(|e| IpcServerError::SocketSetup(format!("write token: {e}")))?;
+        #[cfg(unix)]
         std::fs::set_permissions(&token_file_path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| IpcServerError::SocketSetup(format!("chmod 0600 token: {e}")))?;
 
@@ -275,11 +331,13 @@ impl SessionIpcServer {
         let (stream, _addr) = self.listener.accept().await?;
         let std_stream = stream.into_std()?;
 
-        // Defense-in-depth before any protocol byte: same-UID peers only.
+        // Defense-in-depth before any protocol byte: same-UID peers only
+        // (Unix; on Windows the loopback endpoint + one-time token carry it).
+        #[cfg(unix)]
         if !peer_uid_is_self(&std_stream) {
             return Err(IpcServerError::PeerCredRejected);
         }
-        let stream = UnixStream::from_std(std_stream)?;
+        let stream = Stream::from_std(std_stream)?;
 
         let (read_half, mut write_half) = stream.into_split();
         let mut frames = FrameReader::new(read_half);

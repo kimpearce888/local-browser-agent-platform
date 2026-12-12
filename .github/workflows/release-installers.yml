@@ -1,0 +1,88 @@
+name: Release Installers (dmg / exe / AppImage)
+
+# M12-04: native per-OS installers via Tauri v2. Zero Docker — the
+# matrix below builds on OS-NATIVE runners and uploads the artifacts
+# to the GitHub Release for the triggering tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundle-args: "--bundles dmg"
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle-args: "--bundles nsis"
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle-args: "--bundles appimage,deb"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux webkit/gtk build deps
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 file
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- -y --profile minimal
+          rustup target add ${{ matrix.target }}
+
+      - name: Build UI (React control plane)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Download pinned uv sidecar
+        shell: bash
+        env:
+          UV_VERSION: "0.9.5"
+        run: |
+          set -euo pipefail
+          mkdir -p apps/desktop/binaries
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin)    uv_target="aarch64-apple-darwin"; uv_suffix="tar.gz" ;;
+            x86_64-pc-windows-msvc)  uv_target="x86_64-pc-windows-msvc"; uv_suffix="zip" ;;
+            x86_64-unknown-linux-gnu) uv_target="x86_64-unknown-linux-gnu"; uv_suffix="tar.gz" ;;
+          esac
+          url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_target}-${uv_suffix}"
+          echo "downloading $url"
+          curl -sSL --fail -o "uv-archive-${uv_suffix}" "$url"
+          if [ "$uv_suffix" = "zip" ]; then
+            unzip -o -j "uv-archive-${uv_suffix}" "*/uv.exe" -d apps/desktop/binaries
+            mv apps/desktop/binaries/uv.exe "apps/desktop/binaries/uv-${{ matrix.target }}.exe"
+            rm -f "uv-archive-${uv_suffix}"
+          else
+            tar -xzf "uv-archive-${uv_suffix}"
+            mv uv "apps/desktop/binaries/uv-${{ matrix.target }}"
+            rm -f "uv-archive-${uv_suffix}"
+          fi
+          ls -la apps/desktop/binaries/
+
+      - name: Build and release installers (tauri-action)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: npx @tauri-apps/cli
+          tagName: ${{ github.ref_name }}
+          releaseName: "LBAP ${{ github.ref_name }} — native installers"
+          releaseBody: "Zero-terminal installers (M12): .dmg (macOS), .exe (Windows), .AppImage + .deb (Linux). The desktop shell runs the control plane in-process and auto-provisions Python + the browser worker on first launch."
+          releaseDraft: false
+          prerelease: false
+          args: --target ${{ matrix.target }} ${{ matrix.bundle-args }}
