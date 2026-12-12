@@ -123,8 +123,15 @@ class IpcClient:
         self._decoder = FrameDecoder()
         self._pending: deque[dict[str, Any]] = deque()
 
+    # M13-05 (D30): bounded transport retry with exponential backoff —
+    # the endpoint file/socket may appear a beat after the worker starts.
+    CONNECT_ATTEMPTS = 3
+    CONNECT_BACKOFF_S = (0.5, 1.0, 2.0)
+
     @classmethod
-    async def connect(cls, socket_path: str | Path, token: str) -> IpcClient:
+    async def _open_transport(
+        cls, socket_path: str | Path
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         # Transport (M12-01): a Unix socket by path; on Windows the
         # supervisor writes an endpoint file whose content is
         # `tcp:127.0.0.1:<port>` — detect it and open loopback TCP.
@@ -137,12 +144,31 @@ class IpcClient:
                 content = ""
         if content.startswith("tcp:"):
             host, port_s = content[4:].rsplit(":", 1)
-            reader, writer = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 asyncio.open_connection(host, int(port_s)), HELLO_TIMEOUT_S
             )
+        return await asyncio.wait_for(
+            asyncio.open_unix_connection(str(path)), HELLO_TIMEOUT_S
+        )
+
+    @classmethod
+    async def connect(cls, socket_path: str | Path, token: str) -> IpcClient:
+        last_error: Exception | None = None
+        for attempt in range(cls.CONNECT_ATTEMPTS):
+            try:
+                reader, writer = await cls._open_transport(socket_path)
+                break
+            except (OSError, FileNotFoundError, TimeoutError) as exc:
+                # Transport-level failures retry (bounded, exponential);
+                # protocol/auth errors below do NOT — they are honest.
+                last_error = exc
+                if attempt < cls.CONNECT_ATTEMPTS - 1:
+                    delay = cls.CONNECT_BACKOFF_S[min(attempt, len(cls.CONNECT_BACKOFF_S) - 1)]
+                    await asyncio.sleep(delay)
         else:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_unix_connection(str(path)), HELLO_TIMEOUT_S
+            raise IpcProtocolError(
+                f"ipc transport unreachable after {cls.CONNECT_ATTEMPTS} "
+                f"attempts: {last_error}"
             )
         client = cls(reader, writer)
         try:

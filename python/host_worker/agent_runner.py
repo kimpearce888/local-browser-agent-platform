@@ -5,7 +5,7 @@ Guarantees enforced here (ADR-015):
 - exactly ONE `Browser` per session, constructed with the supervisor's
   `cdp_url` and `keep_alive` (one-Agent-one-Browser);
 - exactly ONE `Agent` per session: later turns go through the sync
-  `add_new_task()` (browser-use 1.0.9 continues the conversation on the
+  `add_new_task()` (browser-use 1.0.12 continues the conversation on the
   next `run()`), serialized by a lock — never concurrent turns;
 - `web_search=False` and LBAP's local search tool registered in `Tools`;
 - `max_context_chars` is the Rust-agreed clamp (`int(ctx_tokens * 3.0 *
@@ -33,8 +33,9 @@ from .clamp import max_context_chars as clamp_max_context_chars
 from .local_search import local_search_action
 
 EVENT_TURN_STARTED = "turn_started"
-EVENT_TURN_STEP = "turn_step"
 EVENT_TURN_FINISHED = "turn_finished"
+# M13-03 (D11): the caller-attached files for this run (workspace-relative).
+EVENT_ATTACHMENTS = "attachments"
 
 # M7-02: the independent judge's verdict event (persisted via run_event,
 # mirroring the browser-use turn events' envelope).
@@ -107,6 +108,11 @@ class RunnerConfig:
     # object subset) — becomes the Agent's output_model_schema; the
     # schema-validated JSON lands in the run's final_result.
     output_schema: dict[str, Any] | None = None
+    # M13-03 (D11): workspace-relative paths of the files the caller
+    # attached to this run (validated by the control plane). Surfaced to
+    # the agent on the first turn and emitted as an `attachments` event
+    # so the UI/CLI see exactly what the run received.
+    attached_files: list[str] = field(default_factory=list)
 
 
 class LlmFactory(Protocol):
@@ -327,12 +333,26 @@ class AgentRunner:
             self._emit_loop = asyncio.get_running_loop()
             self._handoff_in_turn = False
             try:
+                # M13-03 (D11): the run's attached files are announced as
+                # a durable event and (first turn only) appended to the
+                # prompt so the agent actually knows what it received.
+                if self._config.attached_files and not self.agent_created:
+                    await emit(
+                        {
+                            "type": EVENT_ATTACHMENTS,
+                            "run_id": run_id,
+                            "files": list(self._config.attached_files),
+                        }
+                    )
+                    prompt = annotate_task_with_attachments(
+                        prompt, self._config.attached_files
+                    )
                 await emit(
                     {"type": EVENT_TURN_STARTED, "run_id": run_id, "prompt_chars": len(prompt)}
                 )
                 if self.agent_created:
                     # Sequential continuation: sync add_new_task, next run()
-                    # continues the same conversation (browser-use 1.0.9).
+                    # continues the same conversation (browser-use 1.0.12).
                     self._agent.add_new_task(prompt)
                 else:
                     self.ensure_agent(prompt)
@@ -420,8 +440,24 @@ class AgentRunner:
             self._browser = None
 
 
+def annotate_task_with_attachments(task: str, files: list[str]) -> str:
+    """M13-03 (D11): append the attached-file manifest to the task text.
+
+    The worker's cwd IS the session workspace (HOME is pinned there by
+    the sandbox plan), so workspace-relative paths are directly readable
+    by the agent's file tools. Pure function so tests can assert the
+    exact annotation shape without a browser or an LLM.
+    """
+    if not files:
+        return task
+    listing = "\n".join(f"- {path}" for path in files)
+    return (
+        f"{task}\n\nAttached files available in the workspace:\n{listing}"
+    )
+
+
 def _history_usage(history: Any) -> dict[str, Any]:
-    """Real token/cost extraction from a browser-use 1.0.9 AgentRunResult.
+    """Real token/cost extraction from a browser-use 1.0.12 AgentRunResult.
 
     M2-04 contract (ADR-025): the canonical usage JSON is
     ``{inputTokens, outputTokens, steps, hasErrors, costUsd?}`` — the keys

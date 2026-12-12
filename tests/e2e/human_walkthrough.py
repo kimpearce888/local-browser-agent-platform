@@ -66,7 +66,12 @@ def main() -> int:
     if chrome is None or not chrome.is_file():
         candidates = list((REPO.parent / ".cache" / "lbap-browsers").glob("chromium-*/chrome-linux64/chrome"))
         if not candidates:
-            candidates = list(Path("/home/z/my-project/.cache/lbap-browsers").glob("chromium-*/chrome-linux64/chrome"))
+            # M13-05 (D33): env/home discovery — no machine-specific path
+            # baked into the repo.
+            cache_root = os.environ.get("LBAP_BROWSERS_CACHE") or str(
+                Path.home() / ".cache" / "lbap-browsers"
+            )
+            candidates = list(Path(cache_root).glob("chromium-*/chrome-linux64/chrome"))
         chrome = candidates[0].resolve()
     # M10-07: the worker's unshare sandbox tier mounts a private tmpfs
     # over /tmp INSIDE the namespace, so a data root under /tmp shadows

@@ -51,7 +51,7 @@ RUN_KEY_ENV = "LBAP_RUN_IDEMPOTENCY_KEY"
 def _env_wants_vision(spec_json: str) -> bool:
     """Text-Only DOM Mode decision (PRD FR-06, M1-07): screenshots only go
     to models the discovery engine flagged as vision-capable. Everything
-    else runs text-only (`use_vision=False` in browser-use 1.0.9 terms —
+    else runs text-only (`use_vision=False` in browser-use 1.0.12 terms —
     no screenshot ever reaches the model; the loop annotates "read the
     page as text" instead). Unknown/absent `vision` → False (safe default)."""
     try:
@@ -59,6 +59,37 @@ def _env_wants_vision(spec_json: str) -> bool:
     except json.JSONDecodeError:
         return False
     return isinstance(spec, dict) and spec.get("vision") is True
+
+
+def _resolve_use_vision(spec_json: str) -> bool:
+    """M13-03 (D10): the per-run `useVision` override wins.
+
+    The control plane forwards the composer's per-run choice as
+    `LBAP_USE_VISION` (1/0). Absent → the model-spec `vision` flag keeps
+    its existing authority (discovery-engine default, unchanged behavior
+    for SDK/CLI runs that never set the override).
+    """
+    override = os.environ.get("LBAP_USE_VISION", "").strip().lower()
+    if override in ("0", "false"):
+        return False
+    if override in ("1", "true"):
+        return True
+    return _env_wants_vision(spec_json)
+
+
+def _attached_files_from_env() -> list[str]:
+    """M13-03 (D11): the run's `attachedFileIds`, resolved by the control
+    plane into workspace-relative paths and forwarded as JSON."""
+    raw = os.environ.get("LBAP_ATTACHED_FILES_JSON", "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(entry) for entry in parsed if str(entry).strip()]
 
 
 def resolve_ctx_tokens(spec_json: str, ctx_env: str | None) -> tuple[int | None, str | None]:
@@ -157,7 +188,11 @@ def serve_once() -> int:
             else effective_context_chars(None)
         ),
         independent_judge=os.environ.get("LBAP_INDEPENDENT_JUDGE", "0") == "1",
-        use_vision=_env_wants_vision(os.environ.get(MODEL_SPEC_ENV, "")),
+        # M13-03 (D10): the per-run useVision override wins; absent → the
+        # model-spec `vision` flag keeps its existing authority.
+        use_vision=_resolve_use_vision(os.environ.get(MODEL_SPEC_ENV, "")),
+        # M13-03 (D11): the caller-attached files (workspace-relative).
+        attached_files=_attached_files_from_env(),
         browser_options=browser_options,
         # M2-09 (ADR-030): skills the supervisor selected for this run.
         skills_dir=os.environ.get("LBAP_SKILLS_DIR") or None,

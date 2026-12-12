@@ -33,16 +33,19 @@ pub const API_KEY_HEADER: &str = "x-browser-use-api-key";
 /// A locally-scoped API key: `buse_` prefix + 32 bytes of CSPRNG
 /// base62 — the same entropy class the removed IAM token generator
 /// used, without any server-side token row (the operator holds it).
+///
+/// M13-02 (D21): the seed comes from the OS CSPRNG via `getrandom` on
+/// EVERY platform. The old `/dev/urandom` + time/pid fallback silently
+/// produced 24 zero bytes on Windows (no `/dev/urandom` there), so a
+/// Windows key carried only 8 bytes of entropy in a 32-byte coat.
 pub fn generate_local_api_key() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut seed = [0u8; 32];
-    if read_urandom(&mut seed).is_err() {
-        // Last-resort: time + pid mix (never expected on Linux).
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        seed[..8].copy_from_slice(&now.as_nanos().to_le_bytes()[..8]);
-    }
+    // getrandom routes to getrandom(2)/arc4random_buf on Unix,
+    // BCryptGenRandom on Windows, SecRandomCopyBytes on macOS — a failure
+    // means the OS entropy source is broken and minting a weak key would
+    // be a lie, so it panics loudly instead.
+    getrandom::fill(&mut seed).expect("OS CSPRNG unavailable; refusing to mint a key");
     let buf: Vec<u8> = seed
         .iter()
         .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()])
@@ -50,10 +53,25 @@ pub fn generate_local_api_key() -> String {
     format!("buse_{}", String::from_utf8_lossy(&buf))
 }
 
-fn read_urandom(buf: &mut [u8]) -> std::io::Result<()> {
-    use std::io::Read;
-    let mut f = std::fs::File::open("/dev/urandom")?;
-    f.read_exact(buf)
+/// M13-02 (D21): 1,000 minted keys are all full-length and unique —
+/// full 32-byte CSPRNG entropy (the Windows zero-padded fallback left
+/// only the first 8 bytes varying).
+#[cfg(test)]
+mod key_entropy_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn minted_keys_are_unique_and_full_length() {
+        let mut seen = HashSet::with_capacity(1_000);
+        for _ in 0..1_000 {
+            let key = generate_local_api_key();
+            assert!(key.starts_with("buse_"));
+            // "buse_" + one base62 char per seed byte = 5 + 32.
+            assert_eq!(key.len(), 5 + 32, "full-length key: {key}");
+            assert!(seen.insert(key), "key collision — entropy is broken");
+        }
+    }
 }
 
 /// Whether the middleware enforces anything at all.
@@ -106,10 +124,17 @@ pub async fn authorize(
         });
     let is_loopback = peer_ip.is_some_and(|ip| ip.is_loopback());
 
-    // Media elements (<video src>) bypass fetch() and cannot attach
-    // custom headers — accept the key as a query param, but ONLY on the
-    // recordings playback path (a bare src 401'd under an enabled gate).
-    let query_key = if path.contains("/recordings/") && path.ends_with("/video") {
+    // Media elements (<video src>, <img>, browser navigation, <a download>)
+    // bypass fetch() and cannot attach custom headers — accept the key as
+    // a query param, but ONLY on the byte-streaming media paths (M11 audit:
+    // a bare src 401'd under an enabled gate; M13-01 D6/D7 extend the same
+    // exception to the workspace downloads, the archive stream and the
+    // .har download, which previously 401'd from the operator's own UI).
+    let is_media = (path.contains("/recordings/")
+        && (path.ends_with("/video") || path.ends_with("/har")))
+        || (path.contains("/workspaces/")
+            && (path.ends_with("/download") || path.ends_with("/archive.zip")));
+    let query_key = if is_media {
         req.uri().query().and_then(|q| {
             q.split('&').find_map(|kv| {
                 let (k, v) = kv.split_once('=')?;
@@ -176,5 +201,105 @@ impl AuthConfig {
             Ok(k) if !k.trim().is_empty() => Self::with_key(k.trim()),
             _ => Self::off(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::control_plane_router_in;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// Boot a keyed control plane WITHOUT env races: the key is written
+    /// into the kv store first; `control_plane_router_in` reads it at
+    /// boot (`boot_key`) and turns the gate ON.
+    async fn keyed_app(key: &str) -> axum::Router {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let db = storage::Db::open(&dir.path().join("control_plane.sqlite")).expect("db");
+        storage::migrations::apply(&db).expect("migrations");
+        storage::LocalConfig::set(&db, crate::providers::LOCAL_API_KEY_CONFIG, key)
+            .expect("kv set");
+        drop(db);
+        // NOTE: tempdir lives until the end of the fn; the router opened
+        // its own handle on the same path — keep the dir alive by leaking
+        // it (test-scoped only).
+        let path = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        control_plane_router_in(path).expect("router")
+    }
+
+    #[tokio::test]
+    async fn v4_requires_the_key_even_on_loopback() {
+        let app = keyed_app("buse_test_key_0001").await;
+        let res = app
+            .oneshot(
+                Request::get("/api/v4/sessions")
+                    .header("x-browser-use-api-key", "wrong")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn v4_accepts_the_header_key_on_loopback() {
+        let app = keyed_app("buse_test_key_0002").await;
+        let res = app
+            .oneshot(
+                Request::get("/api/v4/sessions")
+                    .header("x-browser-use-api-key", "buse_test_key_0002")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// M13-01 (D6/D7): media byte paths accept `?key=` — archive.zip,
+    /// workspace file downloads (path AND by-id forms) and the .har
+    /// download; other /api/v4 paths still reject the query key.
+    #[tokio::test]
+    async fn media_paths_accept_the_query_key() {
+        let key = "buse_test_key_0003";
+        let media_paths = [
+            "/api/v4/workspaces/00000000-0000-7000-8000-000000000001/archive.zip",
+            "/api/v4/workspaces/00000000-0000-7000-8000-000000000001/files/download?path=outputs/x.html",
+            "/api/v4/workspaces/00000000-0000-7000-8000-000000000001/files/00000000-0000-7000-8000-000000000009/download",
+            "/api/v4/recordings/00000000-0000-7000-8000-000000000001/har",
+            "/api/v4/recordings/00000000-0000-7000-8000-000000000001/video",
+        ];
+        for path in media_paths {
+            let app = keyed_app(key).await;
+            let url = format!("{path}&key={key}");
+            let res = app
+                .oneshot(Request::get(&url).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            // The gate passed (NOT 401); the route itself may 404 for the
+            // nonexistent ids — the auth contract is what this asserts.
+            assert_ne!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "gate leaked on {path}"
+            );
+        }
+        let app = keyed_app(key).await;
+        let res = app
+            .oneshot(
+                Request::get(format!("/api/v4/sessions?key={key}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "query key must NOT work on non-media v4 paths"
+        );
     }
 }

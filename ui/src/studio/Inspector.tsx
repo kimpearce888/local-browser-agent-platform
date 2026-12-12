@@ -42,7 +42,7 @@ export default function Inspector({
       </div>
       {tab === "browser" && <BrowserPane sessionId={sessionId} toast={toast} />}
       {tab === "files" && <FilesPane workspaceId={workspaceId} toast={toast} />}
-      {tab === "recording" && <RecordingPane sessionId={sessionId} />}
+      {tab === "recording" && <RecordingPane sessionId={sessionId} toast={toast} />}
     </aside>
   );
 }
@@ -82,7 +82,15 @@ function FilesPane({
 }) {
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [preview, setPreview] = useState<WorkspaceFile | null>(null);
-  const [previewHtml, setPreviewHtml] = useState<string>("");
+  // M13-01 (D2): the preview previously sent the file PATH as the
+  // fileId route segment — parse_id rejected it and the drawer always
+  // showed a 400 toast. It now fetches the REAL path-based endpoint and
+  // renders by content type (D32): images as <img> blobs, HTML in a
+  // sandboxed iframe, text/code as <pre>, other binaries as an honest
+  // metadata + download card.
+  const [previewState, setPreviewState] = useState<
+    { kind: "image"; url: string } | { kind: "html"; html: string } | { kind: "text"; text: string } | { kind: "binary" } | { kind: "error"; message: string } | null
+  >(null);
 
   const load = useCallback(async () => {
     if (!workspaceId) return;
@@ -102,19 +110,35 @@ function FilesPane({
 
   useEffect(() => {
     if (!preview || !workspaceId) return;
-    const url = api.fileByIdDownloadUrl(workspaceId, preview.path.split("/").join("/"));
+    const url = api.fileDownloadUrl(workspaceId, preview.path);
+    const key = localStorage.getItem("lbap.apiKey");
+    let revoked: string | null = null;
     void (async () => {
       try {
-        const key = localStorage.getItem("lbap.apiKey");
         const res = await fetch(url, {
           headers: key ? { "X-Browser-Use-API-Key": key } : undefined,
         });
-        setPreviewHtml(await res.text());
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const ctype = res.headers.get("content-type") ?? "";
+        if (/^image\//.test(ctype)) {
+          const blob = await res.blob();
+          revoked = URL.createObjectURL(blob);
+          setPreviewState({ kind: "image", url: revoked });
+        } else if (/text\/html|application\/xhtml/.test(ctype)) {
+          setPreviewState({ kind: "html", html: await res.text() });
+        } else if (/^text\/|json|xml|javascript|yaml|csv/.test(ctype) || isTextLikePath(preview.path)) {
+          setPreviewState({ kind: "text", text: await res.text() });
+        } else {
+          setPreviewState({ kind: "binary" });
+        }
       } catch (e) {
-        toast(String(e));
+        setPreviewState({ kind: "error", message: String(e) });
       }
     })();
-  }, [preview, workspaceId, toast]);
+    return () => {
+      if (revoked) URL.revokeObjectURL(revoked);
+    };
+  }, [preview, workspaceId]);
 
   if (!workspaceId) {
     return (
@@ -128,13 +152,18 @@ function FilesPane({
     <div className="thin-scroll relative flex-1 overflow-y-auto px-3 py-3">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-[12px] text-muted">{files.length} files</span>
-        <a
-          href={api.archiveUrl(workspaceId)}
+        {/* M13-01 (D6): <a download> cannot carry the auth header — under
+            an enabled gate archive.zip 401'd. fetch -> Blob -> anchor. */}
+        <button
           className="flex items-center gap-1.5 rounded-lg border border-hairline px-2.5 py-1.5 text-[12px] font-medium hover:bg-pill"
-          download
+          onClick={() => {
+            void api
+              .downloadBlob(api.archiveUrl(workspaceId), "workspace-archive.zip")
+              .catch((e) => toast(String(e)));
+          }}
         >
           <Download size={13} /> Download all
-        </a>
+        </button>
       </div>
       {Object.entries(groups).map(([dir, items]) => (
         <div key={dir} className="mb-3">
@@ -143,22 +172,29 @@ function FilesPane({
             <button
               key={f.path}
               className="group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] hover:bg-pill"
-              onClick={() => setPreview(f)}
+              onClick={() => {
+                setPreviewState(null);
+                setPreview(f);
+              }}
             >
               <FileIcon name={f.path} />
               <span className="min-w-0 flex-1 truncate">{f.path}</span>
               <span className="shrink-0 text-[11px] tabular-nums text-muted">
                 {humanBytes(f.size)}
               </span>
-              <a
-                href={api.fileDownloadUrl(workspaceId, f.path)}
+              <span
+                role="button"
                 aria-label={`Download ${f.path}`}
-                download
                 className="rounded p-1 text-muted opacity-0 hover:text-ink group-hover:opacity-100"
-                onClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void api
+                    .downloadBlob(api.fileDownloadUrl(workspaceId, f.path), f.path.split("/").pop() || "file")
+                    .catch((err) => toast(String(err)));
+                }}
               >
                 <Download size={13} />
-              </a>
+              </span>
             </button>
           ))}
         </div>
@@ -178,17 +214,46 @@ function FilesPane({
             </button>
           </div>
           <div className="flex-1 overflow-hidden">
-            {preview.path.endsWith(".html") || preview.path.endsWith(".htm") ? (
+            {previewState?.kind === "image" && (
+              <div className="grid h-full place-items-center overflow-auto bg-[repeating-conic-gradient(#f3f4f6_0%_25%,#fff_0%_50%)] bg-[length:16px_16px] p-4">
+                <img
+                  src={previewState.url}
+                  alt={`Preview of ${preview.path}`}
+                  className="max-h-full max-w-full rounded-lg border border-hairline bg-white shadow-sm"
+                />
+              </div>
+            )}
+            {previewState?.kind === "html" && (
               <iframe
                 title="Preview"
                 sandbox=""
                 className="h-full w-full border-0"
-                srcDoc={previewHtml}
+                srcDoc={previewState.html}
               />
-            ) : (
+            )}
+            {previewState?.kind === "text" && (
               <pre className="thin-scroll h-full overflow-auto whitespace-pre-wrap px-3 py-2 text-[12px]">
-                {previewHtml || "…"}
+                {previewState.text || "…"}
               </pre>
+            )}
+            {previewState?.kind === "binary" && (
+              <div className="grid h-full place-items-center px-6">
+                <div className="rounded-2xl border border-dashed border-hairline px-6 py-8 text-center">
+                  <FileIcon name={preview.path} />
+                  <div className="mt-2 text-[13px] font-medium">No inline preview</div>
+                  <div className="mt-1 text-[12px] text-muted">
+                    {preview.path} — {humanBytes(preview.size)} binary file. Download it to open with a local app.
+                  </div>
+                </div>
+              </div>
+            )}
+            {previewState?.kind === "error" && (
+              <div className="px-4 py-8 text-center text-[12.5px] text-red-600">
+                Preview failed — {previewState.message}
+              </div>
+            )}
+            {!previewState && (
+              <div className="px-4 py-8 text-center text-[12.5px] text-muted">Loading preview…</div>
             )}
           </div>
         </div>
@@ -204,6 +269,14 @@ function groupFiles(files: WorkspaceFile[]): Record<string, WorkspaceFile[]> {
     (groups[dir] ??= []).push(f);
   }
   return groups;
+}
+
+// M13-01 (D32): servers that do not send a precise content-type still get
+// an honest text preview for known text-like extensions.
+function isTextLikePath(path: string): boolean {
+  return /\.(md|txt|log|json|jsonl|ya?ml|toml|csv|tsv|xml|html?|htm|css|js|jsx|ts|tsx|py|rs|sh|mdx)$/i.test(
+    path,
+  );
 }
 
 function FileIcon({ name }: { name: string }) {
@@ -469,7 +542,13 @@ function BrowserPane({
 
 // ------------------------------------------------------ Recording pane
 
-function RecordingPane({ sessionId }: { sessionId: string }) {
+function RecordingPane({
+  sessionId,
+  toast,
+}: {
+  sessionId: string;
+  toast: (m: string) => void;
+}) {
   const [entries, setEntries] = useState<Array<{ url: string; status?: number }>>([]);
   useEffect(() => {
     void api
@@ -493,13 +572,20 @@ function RecordingPane({ sessionId }: { sessionId: string }) {
       />
       <div className="mb-1 flex items-center justify-between">
         <span className="text-[12px] font-medium">HAR ({entries.length} requests)</span>
-        <a
-          href={api.recordingVideoUrl(sessionId).replace("/video", "/har")}
+        {/* M13-01 (D7): the .har download now goes through the
+            authenticated fetch — the old string-replaced <a href> kept the
+            ?key= param, but the gate accepted it ONLY on /video, so the
+            .har link 401'd whenever LBAP_API_KEY was set. */}
+        <button
           className="text-[12px] text-muted underline"
-          download
+          onClick={() => {
+            void api
+              .downloadBlob(`/api/v4/recordings/${sessionId}/har`, `session-${sessionId}.har`)
+              .catch((e) => toast(String(e)));
+          }}
         >
           download .har
-        </a>
+        </button>
       </div>
       <div className="overflow-hidden rounded-xl border border-hairline">
         <table className="w-full text-left text-[11.5px]">

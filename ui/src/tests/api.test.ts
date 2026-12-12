@@ -26,3 +26,30 @@ describe("api client", () => {
     expect(api.recordingVideoUrl("s")).toBe("/api/v4/recordings/s/video");
   });
 });
+
+describe("M13 fixes", () => {
+  it("D1: cancelRun POSTs the registered /cancel route (the old PATCH 405'd)", async () => {
+    await api.cancelRun("run-1");
+    const last = testCalls().at(-1)!;
+    expect(last.path).toBe("/api/v4/runs/run-1/cancel");
+    expect(last.init?.method).toBe("POST");
+  });
+
+  it("D8: seedApiKey stores the local key when none is set", async () => {
+    localStorage.removeItem("lbap.apiKey");
+    await api.seedApiKey();
+    // The stub answers {} (no key field) — must NOT store garbage.
+    expect(localStorage.getItem("lbap.apiKey")).toBe(null);
+    localStorage.setItem("lbap.apiKey", "buse_existing");
+    await api.seedApiKey();
+    expect(localStorage.getItem("lbap.apiKey")).toBe("buse_existing");
+    localStorage.removeItem("lbap.apiKey");
+  });
+
+  it("D10: createRun carries the composer's per-run toggles", async () => {
+    await api.createRun({ task: "t", useVision: true, independentJudge: false });
+    const body = JSON.parse(String(testCalls().at(-1)!.init?.body));
+    expect(body.useVision).toBe(true);
+    expect(body.independentJudge).toBe(false);
+  });
+});

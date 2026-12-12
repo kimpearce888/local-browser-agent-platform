@@ -23,10 +23,23 @@ use serde_json::{json, Value};
 
 /// Where the bundled sidecar/resources live (desktop) — overridable for
 /// tests and the native Linux build.
+///
+/// M13-02 (D3): the packaged desktop's Tauri `externalBin` sidecar is
+/// installed NEXT TO THE EXECUTABLE (renamed to `uv-<target-triple>`),
+/// and the bundled worker resources land in the OS resource dir (which
+/// the desktop shell exports as `LBAP_SIDECAR_DIR`). The executable's
+/// own directory is therefore a first-class sidecar location — the
+/// provisioner previously scanned only the env vars and PATH, so the
+/// shipped installers could never find the uv they bundle.
 pub fn sidecar_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("LBAP_SIDECAR_DIR") {
         dirs.push(PathBuf::from(dir));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.to_path_buf());
+        }
     }
     if let Some(dir) = std::env::var_os("LBAP_DATA_DIR") {
         dirs.push(PathBuf::from(dir).join("sidecar"));
@@ -34,8 +47,61 @@ pub fn sidecar_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Locate the `uv` sidecar binary. Order: explicit env → sidecar dirs →
-/// PATH (the native build uses the operator's uv).
+/// Every filename the bundled `uv` may carry: the plain name, the
+/// Windows-suffixed plain name (harmless on Unix — the file simply
+/// never exists there) and the Tauri `externalBin` target-triple names
+/// for all three release targets, with and without the Windows suffix.
+fn uv_candidate_names() -> Vec<&'static str> {
+    let triples = [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ];
+    let mut names = vec!["uv"];
+    #[cfg(windows)]
+    names.push("uv.exe");
+    for triple in triples {
+        names.push(match triple {
+            "aarch64-apple-darwin" => "uv-aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc" => "uv-x86_64-pc-windows-msvc",
+            _ => "uv-x86_64-unknown-linux-gnu",
+        });
+        names.push(match triple {
+            "aarch64-apple-darwin" => "uv-aarch64-apple-darwin.exe",
+            "x86_64-pc-windows-msvc" => "uv-x86_64-pc-windows-msvc.exe",
+            _ => "uv-x86_64-unknown-linux-gnu.exe",
+        });
+    }
+    names
+}
+
+/// Core of [`locate_uv`] with injectable candidates so tests can prove
+/// sidecar discovery with an EMPTY `PATH` and every sidecar naming
+/// scheme (plain, triple-suffixed, Windows-suffixed) on any host.
+fn locate_uv_in(dirs: &[PathBuf], path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    for dir in dirs {
+        for name in uv_candidate_names() {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    // PATH fallback (works in dev + native Linux installs): the
+    // operator's uv is spelled plainly (PATH resolution adds .exe on
+    // Windows hosts).
+    for dir in std::env::split_paths(path_var?) {
+        let p = dir.join("uv");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Locate the `uv` sidecar binary. Order: explicit env → sidecar dirs
+/// (env, next-to-exe, data-dir) matching plain AND Tauri target-triple
+/// names → PATH (the native build uses the operator's uv).
 pub fn locate_uv() -> Option<PathBuf> {
     if let Some(bin) = std::env::var_os("LBAP_UV_BIN") {
         let p = PathBuf::from(bin);
@@ -43,20 +109,7 @@ pub fn locate_uv() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    for dir in sidecar_dirs() {
-        let p = dir.join("uv");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    // PATH fallback (works in dev + native Linux installs).
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
-        let p = dir.join("uv");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    locate_uv_in(&sidecar_dirs(), std::env::var_os("PATH").as_deref())
 }
 
 #[derive(Debug, Clone)]
@@ -273,10 +326,54 @@ fn provision_dir() -> PathBuf {
     root.join("runtime")
 }
 
+/// M13-02 (D20): per-OS default data root. Windows uses `%APPDATA%\lbap`
+/// (then `%LOCALAPPDATA%\lbap`), macOS uses
+/// `~/Library/Application Support/lbap`, Linux uses
+/// `$XDG_DATA_HOME/lbap` then `$HOME/.local/share/lbap`. When NOTHING is
+/// resolvable the honest last resort is the OS temp dir — NEVER a
+/// silent `.` (CWD), which scattered runtime state into whatever
+/// directory the process happened to start in.
 fn dirs_fallback() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".local/share/lbap"))
-        .unwrap_or_else(|| PathBuf::from("."))
+    dirs_fallback_in(
+        std::env::var_os("APPDATA").as_deref(),
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+    )
+}
+
+#[allow(unused_variables)]
+fn dirs_fallback_in(
+    appdata: Option<&std::ffi::OsStr>,
+    localappdata: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    xdg_data_home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = appdata {
+            return PathBuf::from(p).join("lbap");
+        }
+        if let Some(p) = localappdata {
+            return PathBuf::from(p).join("lbap");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(h) = home {
+            return PathBuf::from(h).join("Library/Application Support/lbap");
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(x) = xdg_data_home {
+            return PathBuf::from(x).join("lbap");
+        }
+        if let Some(h) = home {
+            return PathBuf::from(h).join(".local/share/lbap");
+        }
+    }
+    std::env::temp_dir().join("lbap")
 }
 
 fn bundled_project() -> (Option<PathBuf>, Option<PathBuf>) {
@@ -312,4 +409,96 @@ fn run_capture(uv: &PathBuf, args: Vec<&str>) -> Result<(i32, String), String> {
         String::from_utf8_lossy(&out.stderr)
     );
     Ok((out.status.code().unwrap_or(-1), text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M13-02 (D3): with an EMPTY PATH the sidecar is still found —
+    /// plain name, Tauri target-triple names (macOS/Windows/Linux) and
+    /// the Windows `.exe` variants are all probed in the sidecar dir.
+    #[test]
+    fn sidecar_uv_discovered_with_empty_path() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let candidates = [
+            "uv",
+            "uv-aarch64-apple-darwin",
+            "uv-x86_64-pc-windows-msvc.exe",
+            "uv-x86_64-unknown-linux-gnu",
+            "uv-x86_64-pc-windows-msvc",
+            "uv-aarch64-apple-darwin.exe",
+            "uv-x86_64-unknown-linux-gnu.exe",
+        ];
+        for name in candidates {
+            std::fs::write(dir.path().join(name), b"#!/bin/sh\n").expect("stub uv");
+            let found = locate_uv_in(&[dir.path().to_path_buf()], None)
+                .unwrap_or_else(|| panic!("sidecar '{name}' must be discovered with empty PATH"));
+            assert_eq!(found, dir.path().join(name));
+            std::fs::remove_file(dir.path().join(name)).expect("cleanup");
+        }
+    }
+
+    /// M13-02 (D3): the executable's own directory is a sidecar location
+    /// (Tauri `externalBin` installs `uv-<target-triple>` there).
+    #[test]
+    fn sidecar_dirs_include_the_executable_directory() {
+        let dirs = sidecar_dirs();
+        if let Ok(exe) = std::env::current_exe() {
+            let expected = exe.parent().expect("exe parent").to_path_buf();
+            assert!(
+                dirs.contains(&expected),
+                "exe dir {expected:?} must be scanned; scanned {dirs:?}"
+            );
+        }
+    }
+
+    /// M13-02 (D20): the OS-specific fallbacks resolve per-OS layouts
+    /// and NEVER silently fall back to `.` (CWD).
+    #[test]
+    fn dirs_fallback_never_cwd() {
+        // Windows-consumed fixtures: underscore-prefixed so non-Windows
+        // test builds (which never enter the cfg(windows) block) stay
+        // warning-clean.
+        let _appdata = std::ffi::OsStr::new(r"C:\Users\op\AppData\Roaming");
+        let _localappdata = std::ffi::OsStr::new(r"C:\Users\op\AppData\Local");
+        let home = std::ffi::OsStr::new("/home/operator");
+        let xdg = std::ffi::OsStr::new("/xdg/data");
+        // Windows: %APPDATA%\lbap, then %LOCALAPPDATA%\lbap.
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                dirs_fallback_in(Some(_appdata), Some(_localappdata), None, None),
+                PathBuf::from(r"C:\Users\op\AppData\Roaming\lbap")
+            );
+            assert_eq!(
+                dirs_fallback_in(None, Some(_localappdata), None, None),
+                PathBuf::from(r"C:\Users\op\AppData\Local\lbap")
+            );
+        }
+        // macOS: ~/Library/Application Support/lbap.
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                dirs_fallback_in(None, None, Some(home), None),
+                PathBuf::from("/home/operator/Library/Application Support/lbap")
+            );
+        }
+        // Linux: $XDG_DATA_HOME/lbap, then ~/.local/share/lbap.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            assert_eq!(
+                dirs_fallback_in(None, None, Some(home), Some(xdg)),
+                PathBuf::from("/xdg/data/lbap")
+            );
+            assert_eq!(
+                dirs_fallback_in(None, None, Some(home), None),
+                PathBuf::from("/home/operator/.local/share/lbap")
+            );
+        }
+        // Nothing resolvable → OS temp, NEVER ".".
+        let last_resort = dirs_fallback_in(None, None, None, None);
+        assert_ne!(last_resort, PathBuf::from("."));
+        assert_ne!(last_resort, PathBuf::from(""));
+    }
 }

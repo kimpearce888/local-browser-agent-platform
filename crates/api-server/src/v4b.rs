@@ -463,7 +463,7 @@ async fn drop_proxy_chain(state: &Arc<ControlPlaneState>, id: &LbapId) {
 /// detach the live viewer gracefully, reap the whole process group and
 /// release the profile lease. Returns the flat exit-status note for the
 /// durable metadata, or `None` when no live tree exists (idempotent).
-async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Value> {
+pub(crate) async fn stop_live_tree(state: &Arc<ControlPlaneState>, id: LbapId) -> Option<Value> {
     let live = state
         .browser_rt
         .live
@@ -897,6 +897,12 @@ pub async fn delete_workspace(
     }
     ok(json!({"deleted": true}))
 }
+
+// M13-03 (D27) NOTE: `GET /api/v4/workspaces` ALREADY exists (chained
+// `post(create_workspace).get(list_workspaces)` at v4.rs:95) — the
+// forensic audit's route extractor missed chained GET verbs. The REAL
+// D27 gap was the missing CLI collection lists (workflows/teams/
+// workspaces), now added in mcp-cli.
 
 pub async fn list_workspace_files(
     State(state): State<Arc<ControlPlaneState>>,

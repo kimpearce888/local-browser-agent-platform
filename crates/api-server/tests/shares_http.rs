@@ -31,9 +31,7 @@ async fn spawn() -> Server {
     let session = SessionStore::create(&db, LbapId::generate()).unwrap();
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let bound = api_server::spawn_serve_with(addr, data_root, false)
-        .await
-        .unwrap();
+    let bound = api_server::spawn_serve_with(addr, data_root).await.unwrap();
     Server {
         base: format!("http://{bound}"),
         client: Client::new(),

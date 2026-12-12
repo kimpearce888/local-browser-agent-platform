@@ -21,6 +21,7 @@ import ReactMarkdown from "react-markdown";
 import { api, type ProviderRow, type Timeline, type TimelineTurn } from "../api";
 import Inspector from "./Inspector";
 import HomeComposer from "./HomeComposer";
+import { DocsModal } from "../quick/QuickAccess";
 
 export default function AgentsView({
   homeMode,
@@ -46,6 +47,15 @@ export default function AgentsView({
   // M11 audit: a session created by the FIRST paperclip attach from Home
   // (uploads need a workspace; the run then binds to this session).
   const [draftSessionId, setDraftSessionId] = useState<string | null>(null);
+  // M13-04 (D13): the REAL session cost from the durable usage ledger.
+  const [costBadge, setCostBadge] = useState<string | null>(null);
+  // M13-04 (D16): pending approvals + human-handoff for inline chat cards.
+  const [pendingApprovals, setPendingApprovals] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [awaitingHuman, setAwaitingHuman] = useState(false);
+  // M13-04 (D15): the header Help button opens the REAL Docs modal.
+  const [docsOpen, setDocsOpen] = useState(false);
 
   useEffect(() => {
     void api
@@ -67,8 +77,34 @@ export default function AgentsView({
       setTimeline(tl);
       const live = tl.turns.some((t) => t.status === "running" || t.status === "queued");
       setRunning(live);
+      // M13-04 (D16): a human-handoff pauses the session — surface the
+      // takeover card inside the chat stream.
+      setAwaitingHuman(tl.turns.some((t) => t.status === "awaiting_human"));
+      // M13-04 (D16): poll pending approvals for the newest run so the
+      // Approve/Deny cards render inline.
+      const latestRun = tl.turns.at(-1)?.runId;
+      if (latestRun) {
+        try {
+          const doc = await api.approvalsForRun(latestRun);
+          const pending = (doc.approvals ?? []).filter(
+            (a) => String((a as Record<string, unknown>).status ?? "pending") === "pending",
+          );
+          setPendingApprovals(pending as Array<Record<string, unknown>>);
+        } catch {
+          setPendingApprovals([]);
+        }
+      }
     } catch {
       /* session may not exist yet */
+    }
+    // M13-04 (D13): the real cost badge (hardcoded "$0.000 local" is gone).
+    try {
+      const cost = await api.sessionCost(sessionId);
+      const usd = cost.totalCostUsd ?? "$0.0000";
+      const tok = (cost.inputTokens ?? 0) + (cost.outputTokens ?? 0);
+      setCostBadge(`${usd}${tok > 0 ? ` · ${tok.toLocaleString()} tok` : " · local"}`);
+    } catch {
+      setCostBadge(null);
     }
   }, [sessionId]);
 
@@ -79,8 +115,12 @@ export default function AgentsView({
     return () => clearInterval(timer);
   }, [sessionId, refresh]);
 
+  // M13-04 (D10): the composer's Vision / Judge toggles ride the run.
   const launch = useCallback(
-    async (task: string) => {
+    async (
+      task: string,
+      opts?: { useVision?: boolean; independentJudge?: boolean },
+    ) => {
       if (!task.trim()) return;
       try {
         // The on-the-fly session path (create_run binds the session) —
@@ -92,6 +132,8 @@ export default function AgentsView({
           sessionId: sessionId || draftSessionId || undefined,
           model: model || undefined,
           providerId: providerId || undefined,
+          useVision: opts?.useVision,
+          independentJudge: opts?.independentJudge,
         });
         const sid = created.sessionId || sessionId;
         if (!sid) throw new Error("run accepted without a sessionId");
@@ -150,27 +192,25 @@ export default function AgentsView({
     );
   }
 
-  const title = timeline?.title || timeline?.task || "Session";
+  const durableTitle = timeline?.title || timeline?.task || "Session";
 
   return (
     <div className="flex h-full flex-col">
       {/* ---- Header ---- */}
       <header className="flex items-center gap-2 border-b border-hairline px-4 py-2.5">
-        <input
-          className="min-w-0 flex-1 truncate rounded-md border border-transparent px-1.5 py-1 text-[14px] font-medium hover:border-hairline focus:border-hairline focus:outline-none"
-          value={title}
-          aria-label="Session title"
-          onChange={() => {
-            /* editable in a later pass — the timeline is durable */
-          }}
-          readOnly
+        <TitleEditor
+          sessionId={sessionId}
+          durableTitle={durableTitle}
+          onSaved={() => void refresh()}
+          toast={toast}
         />
         <button
           className="rounded-md px-2.5 py-1.5 text-[12.5px] text-muted hover:bg-pill hover:text-ink"
-          onClick={() => toast("Help opens the Documentation modal")}
+          onClick={() => setDocsOpen(true)}
         >
           Help
         </button>
+        {docsOpen && <DocsModal onClose={() => setDocsOpen(false)} />}
         <ShareButton sessionId={sessionId} toast={toast} />
         <button
           className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12.5px] ${
@@ -201,7 +241,27 @@ export default function AgentsView({
       <div className="flex min-h-0 flex-1">
         {/* ---- Center chat stream ---- */}
         <div className="thin-scroll flex min-w-0 flex-1 flex-col overflow-y-auto">
-          <ChatStream turns={timeline?.turns ?? []} running={running} />
+          <ChatStream
+            turns={timeline?.turns ?? []}
+            running={running}
+            approvals={pendingApprovals}
+            awaitingHuman={awaitingHuman}
+            sessionId={sessionId}
+            onDecide={async (id, grant) => {
+              try {
+                await api.decideApproval(id, grant);
+                toast(grant ? "approved" : "denied");
+                void refresh();
+              } catch (e) {
+                toast(String(e));
+              }
+            }}
+            onTakeover={() => {
+              setBrowserVisible(true);
+              setInspectorTab("browser");
+              setInspectorOpen(true);
+            }}
+          />
         </div>
 
         {/* ---- Right inspector ---- */}
@@ -227,12 +287,68 @@ export default function AgentsView({
           model={model}
           setModel={setModel}
           timeline={timeline}
+          costBadge={costBadge}
           onSend={launch}
           onAttach={attachFiles}
           toast={toast}
         />
       </div>
     </div>
+  );
+}
+
+/// M13-04 (D14): the editable session title — saves on blur/Enter via
+/// the real `PATCH /api/v4/sessions/{id}` (the old input was a readOnly
+/// no-op "editable in a later pass").
+function TitleEditor({
+  sessionId,
+  durableTitle,
+  onSaved,
+  toast,
+}: {
+  sessionId: string;
+  durableTitle: string;
+  onSaved: () => void;
+  toast: (m: string) => void;
+}) {
+  const [value, setValue] = useState(durableTitle);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setValue(durableTitle);
+  }, [durableTitle, editing]);
+  const save = async () => {
+    setEditing(false);
+    const next = value.trim();
+    if (!next || next === durableTitle) return;
+    try {
+      await api.renameSession(sessionId, next);
+      onSaved();
+      toast("title saved");
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+  return (
+    <input
+      className="min-w-0 flex-1 truncate rounded-md border border-transparent px-1.5 py-1 text-[14px] font-medium hover:border-hairline focus:border-hairline focus:outline-none"
+      value={value}
+      aria-label="Session title"
+      onChange={(e) => {
+        setValue(e.target.value);
+        setEditing(true);
+      }}
+      onBlur={() => void save()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          void save();
+        }
+        if (e.key === "Escape") {
+          setValue(durableTitle);
+          setEditing(false);
+        }
+      }}
+    />
   );
 }
 
@@ -339,9 +455,20 @@ function CopyMini({ value, onCopied }: { value: string; onCopied: () => void }) 
 function ChatStream({
   turns,
   running,
+  approvals,
+  awaitingHuman,
+  sessionId,
+  onDecide,
+  onTakeover,
 }: {
   turns: TimelineTurn[];
   running: boolean;
+  // M13-04 (D16): pending approval rows for the active run.
+  approvals?: Array<Record<string, unknown>>;
+  awaitingHuman?: boolean;
+  sessionId?: string;
+  onDecide?: (approvalId: string, grant: boolean) => void | Promise<void>;
+  onTakeover?: () => void;
 }) {
   if (turns.length === 0 && !running) {
     return (
@@ -355,6 +482,62 @@ function ChatStream({
   }
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6 px-6 py-6">
+      {/* M13-04 (D16): inline APPROVAL cards — digest-locked gates the
+          operator can grant/deny without leaving the chat. */}
+      {(approvals ?? []).length > 0 && (
+        <div className="space-y-2">
+          {(approvals ?? []).map((a) => (
+            <div
+              key={String(a.id)}
+              className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-[13px] font-semibold text-amber-900">
+                  Approval required
+                </span>
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] text-amber-800">
+                  {String(a.actionKind ?? a.action_kind ?? "action")}
+                </span>
+              </div>
+              <div className="mt-1 break-all font-mono text-[11px] text-amber-800">
+                digest {String(a.actionDigest ?? a.action_digest ?? "")}
+              </div>
+              <div className="mt-2 flex gap-2">
+                <button
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-emerald-700"
+                  onClick={() => void onDecide?.(String(a.id), true)}
+                >
+                  Approve
+                </button>
+                <button
+                  className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-[12px] font-medium text-red-700 hover:bg-red-50"
+                  onClick={() => void onDecide?.(String(a.id), false)}
+                >
+                  Deny
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {/* M13-04 (D16): human-handoff card — a paused run hands the
+          browser to the operator. */}
+      {awaitingHuman && sessionId && (
+        <div className="rounded-2xl border border-sky-300 bg-sky-50 px-4 py-3">
+          <div className="text-[13px] font-semibold text-sky-900">
+            Human decision requested
+          </div>
+          <div className="mt-1 text-[12px] text-sky-800">
+            The agent paused and handed the live browser to you.
+          </div>
+          <button
+            className="mt-2 rounded-lg bg-sky-600 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-sky-700"
+            onClick={() => onTakeover?.()}
+          >
+            Switch to Browser Takeover
+          </button>
+        </div>
+      )}
       {turns.map((turn, i) => (
         <TurnBlock key={turn.runId || i} turn={turn} />
       ))}
@@ -443,6 +626,7 @@ function Composer({
   model,
   setModel,
   timeline,
+  costBadge,
   onSend,
   onAttach,
   toast,
@@ -454,7 +638,9 @@ function Composer({
   model: string;
   setModel: (v: string) => void;
   timeline: Timeline | null;
-  onSend: (task: string) => void;
+  // M13-04 (D13): the REAL session cost from the usage ledger.
+  costBadge?: string | null;
+  onSend: (task: string, opts?: { useVision?: boolean; independentJudge?: boolean }) => void;
   onAttach: (file: File) => void | Promise<void>;
   toast: (m: string) => void;
 }) {
@@ -471,7 +657,9 @@ function Composer({
     const task = text.trim();
     if (!task || running) return;
     setText("");
-    onSend(task);
+    // M13-04 (D10): the toggles are REAL now — they ride POST /api/v4/runs
+    // into the worker (LBAP_USE_VISION / LBAP_INDEPENDENT_JUDGE).
+    onSend(task, { useVision: visionOnly, independentJudge: judge });
   };
 
   return (
@@ -587,8 +775,10 @@ function Composer({
             </div>
           )}
         </div>
+        {/* M13-04 (D13): the real session cost — polled from the durable
+            usage ledger, not a hardcoded string. */}
         <span className="ml-auto rounded-full bg-pill px-2 py-0.5 text-[11.5px] tabular-nums text-muted">
-          $0.000 local
+          {costBadge ?? "local"}
         </span>
         <button
           aria-label={running ? "Stop" : "Send"}

@@ -95,7 +95,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshSessions();
+    // M13-01 (D8): seed the shared local key BEFORE the first /api/v4
+    // poll — under an enabled gate every v4 call needs the key even on
+    // loopback, and the key previously only landed in localStorage after
+    // manually opening the API-key modal. /api/v1 is loopback-trusted,
+    // so this bootstrap works with zero modal round-trips.
+    void api.seedApiKey().then(refreshSessions);
     const timer = setInterval(() => void refreshSessions(), 5000);
     return () => clearInterval(timer);
   }, [refreshSessions]);

@@ -35,3 +35,20 @@ describe("studio components", () => {
     expect(screen.getByText(/Working/)).toBeTruthy();
   });
 });
+
+describe("M13 studio completion", () => {
+  it("D9: Configuration renders ONLY real tabs — no 'next pass' placeholder", () => {
+    const { container } = render(<HomeComposer providers={[]} providerId="" model="" onProviderChange={() => {}} onAttach={() => {}} onLaunch={() => {}} />);
+    expect(container.textContent).not.toContain("next pass");
+  });
+
+  it("D12: Usage cards never render placeholder dashes", async () => {
+    const mod = await import("../views/UsageView");
+    const UsageView = mod.default;
+    const { container } = render(<UsageView />);
+    expect(container.textContent).toContain("Total runs");
+    // The old hardcoded "—" cards are gone; honest values or "not reported".
+    expect(container.textContent).toContain("not reported by provider");
+    expect(container.textContent).not.toMatch(/^—$/m);
+  });
+});

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acceptance"
-version = "0.1.0"
+version = "2.0.1"
 dependencies = [
  "agent-runtime",
  "api-server",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "agent-runtime"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "axum",
  "chrono",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "api-server"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "agent-runtime",
  "axum",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "browser-runtime"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "age",
  "chrono",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "core-domain"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -1775,7 +1775,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcp-cli"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "api-server",
  "axum",
@@ -1783,7 +1783,6 @@ dependencies = [
  "reqwest",
  "rmcp",
  "serde_json",
- "storage",
  "tempfile",
  "tokio",
 ]
@@ -2014,7 +2013,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "policy-security"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "axum",
  "browser-runtime",
@@ -2693,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "secrets-vault"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "argon2",
  "chacha20poly1305 0.11.0",
@@ -2995,7 +2994,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "storage"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "argon2",
  "chrono",
@@ -3070,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "teams"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "agent-runtime",
  "serde",
@@ -3933,7 +3932,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workflow-engine"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "policy-security",

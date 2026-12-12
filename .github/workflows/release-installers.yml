@@ -62,6 +62,12 @@ jobs:
           url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_target}.${uv_suffix}"
           echo "downloading $url"
           curl -sSL --fail -o "uv-archive-${uv_suffix}" "$url"
+          # M13-05 (D25): hard-verify the official SHA-256 before the
+          # bytes are unpacked — a tampered/mismatched archive fails the
+          # build instead of shipping inside an installer.
+          curl -sSL --fail -o "uv-archive-${uv_suffix}.sha256" "${url}.sha256"
+          echo "$(cat "uv-archive-${uv_suffix}.sha256")  uv-archive-${uv_suffix}" | sha256sum --check --strict
+          echo "uv archive SHA-256 verified for ${uv_target}"
           if [ "$uv_suffix" = "zip" ]; then
             # windows runners have no unzip in git-bash; Expand-Archive
             # always exists but REQUIRES the .zip file extension. The zip

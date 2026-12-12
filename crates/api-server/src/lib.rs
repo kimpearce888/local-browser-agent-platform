@@ -135,31 +135,64 @@ pub async fn serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
 /// alive while exercising the real HTTP surface). Same control-plane
 /// router as `serve`, minus the tracing init.
 pub async fn spawn_serve(addr: SocketAddr) -> Result<SocketAddr, std::io::Error> {
-    let auth = queries::ControlPlaneConfig::from_env().data_root;
-    let _ = &auth;
-    let auth_required = crate::auth::AuthConfig::from_env().api_key.is_some();
-    spawn_serve_with(
-        addr,
-        queries::ControlPlaneConfig::from_env().data_root,
-        auth_required,
-    )
-    .await
+    spawn_serve_with(addr, queries::ControlPlaneConfig::from_env().data_root).await
 }
 
-/// `spawn_serve` with an explicit data root and auth mode — the
-/// integration-test seam that avoids env races.
+/// `spawn_serve` with an explicit data root — the integration-test seam
+/// that avoids env races. (M13-02 D23: the unused `_auth_required`
+/// parameter is gone; the gate follows `LBAP_API_KEY`/persisted kv
+/// exactly like every other entry point.)
 pub async fn spawn_serve_with(
     addr: SocketAddr,
     data_root: std::path::PathBuf,
-    _auth_required: bool,
 ) -> Result<SocketAddr, std::io::Error> {
-    let app = match control_plane_router_in(data_root) {
-        Ok(app) => app,
-        Err(e) => {
-            eprintln!("control plane unavailable: {e}");
-            build_router(ServerMeta::current())
+    spawn_serve_with_handle(addr, data_root)
+        .await
+        .map(|(bound, _handle)| bound)
+}
+
+/// A handle into the RUNNING control plane. The desktop shell keeps one
+/// so Quit can tear the child process trees down explicitly instead of
+/// hoping the OS reaps them (M13-02 D22).
+#[derive(Clone)]
+pub struct ControlPlaneHandle {
+    state: Arc<queries::ControlPlaneState>,
+}
+
+impl ControlPlaneHandle {
+    /// Reap EVERY live browser tree (SIGTERM→SIGKILL escalation,
+    /// `taskkill /F /T` on Windows) and kill every tracked Python
+    /// worker child. Returns the number of browser trees stopped.
+    pub async fn shutdown(&self) -> usize {
+        let ids: Vec<core_domain::LbapId> = self
+            .state
+            .browser_rt
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        let mut stopped = 0;
+        for id in ids {
+            if crate::v4b::stop_live_tree(&self.state, id).await.is_some() {
+                stopped += 1;
+            }
         }
-    };
+        if let Some(worker) = self.state.browser_rt.worker() {
+            let _killed = worker.kill_all_children();
+        }
+        stopped
+    }
+}
+
+/// `spawn_serve_with` also returning the control-plane handle — the
+/// embedder (desktop shell) owns explicit child-tree teardown on quit.
+pub async fn spawn_serve_with_handle(
+    addr: SocketAddr,
+    data_root: std::path::PathBuf,
+) -> Result<(SocketAddr, ControlPlaneHandle), std::io::Error> {
+    let (app, state) = control_plane_parts(data_root).map_err(std::io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tokio::spawn(async move {
@@ -169,7 +202,7 @@ pub async fn spawn_serve_with(
         )
         .await;
     });
-    Ok(bound)
+    Ok((bound, ControlPlaneHandle { state }))
 }
 
 /// Open the control-plane Db, apply migrations, resolve config from env,
@@ -182,6 +215,14 @@ fn control_plane_router() -> Result<Router, String> {
 /// Explicit-argument variant (ADR-047 §4): tests and embedders build
 /// the router WITHOUT env races, on a chosen data root.
 pub fn control_plane_router_in(data_root: std::path::PathBuf) -> Result<Router, String> {
+    control_plane_parts(data_root).map(|(router, _state)| router)
+}
+
+/// The full control-plane builder returning the shared state handle too
+/// (the shutdown seam the desktop shell needs — M13-02 D22).
+fn control_plane_parts(
+    data_root: std::path::PathBuf,
+) -> Result<(Router, Arc<queries::ControlPlaneState>), String> {
     std::fs::create_dir_all(&data_root)
         .map_err(|e| format!("data root {}: {e}", data_root.display()))?;
     let db =
@@ -349,7 +390,9 @@ pub fn control_plane_router_in(data_root: std::path::PathBuf) -> Result<Router, 
     // M7-08 (ADR-063): the built UI is served at / with SPA fallback —
     // unmatched paths fall through to the dist assets (honest 404 JSON
     // when no dist is built).
-    Ok(queries::build_router(state, viewer).fallback(crate::static_files::spa_fallback))
+    let router = queries::build_router(Arc::clone(&state), viewer)
+        .fallback(crate::static_files::spa_fallback);
+    Ok((router, state))
 }
 
 #[cfg(test)]

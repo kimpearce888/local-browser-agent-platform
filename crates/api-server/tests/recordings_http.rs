@@ -21,9 +21,7 @@ async fn spawn() -> Server {
     let db = Arc::new(Db::open(&data_root.join("control_plane.sqlite")).unwrap());
     storage::migrations::apply(&db).unwrap();
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let bound = api_server::spawn_serve_with(addr, data_root, false)
-        .await
-        .unwrap();
+    let bound = api_server::spawn_serve_with(addr, data_root).await.unwrap();
     Server {
         base: format!("http://{bound}"),
         client: Client::new(),

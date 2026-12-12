@@ -111,6 +111,46 @@ impl CliError {
 pub struct ApiClient {
     base: String,
     http: Client,
+    /// M13-01 (D4): the shared local API key — attached as
+    /// `X-Browser-Use-API-Key` on EVERY request so the CLI/MCP surface
+    /// works against a keyed server (`/api/v4/*` requires the key even
+    /// from loopback; the old headerless client 401'd everywhere).
+    api_key: Option<String>,
+}
+
+/// M13-01 (D4): resolve the API key the same way the Studio does.
+/// Order: explicit override → `LBAP_API_KEY` → loopback local-key
+/// resolution (`GET /api/v1/local-api-key` is exempt from the gate on
+/// loopback, so a same-machine CLI can always mint/fetch the shared key
+/// without the operator copying anything).
+pub fn resolve_api_key(base: &str, override_key: Option<&str>) -> Option<String> {
+    if let Some(k) = override_key {
+        let k = k.trim().to_string();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    if let Ok(k) = std::env::var("LBAP_API_KEY") {
+        let k = k.trim().to_string();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    // Loopback-only local-key resolution: never attempt it against a
+    // remote base URL (the law is loopback-only anyway).
+    let is_loopback_base =
+        base.contains("127.0.0.1") || base.contains("localhost") || base.contains("[::1]");
+    if !is_loopback_base {
+        return None;
+    }
+    let url = format!("{}/api/v1/local-api-key", base.trim_end_matches('/'));
+    let client = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let doc: Value = client.get(&url).send().ok()?.json().ok()?;
+    let key = doc.get("key")?.as_str()?.trim().to_string();
+    (!key.is_empty()).then_some(key)
 }
 
 impl ApiClient {
@@ -122,6 +162,20 @@ impl ApiClient {
                 .timeout(Duration::from_secs(30))
                 .build()
                 .expect("static client config"),
+            api_key: None,
+        }
+    }
+
+    /// Attach a resolved key to every subsequent request (D4).
+    #[must_use]
+    pub fn with_api_key(base: &str, api_key: Option<String>) -> Self {
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            http: Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .expect("static client config"),
+            api_key,
         }
     }
 
@@ -137,6 +191,9 @@ impl ApiClient {
             reqwest::Method::from_bytes(method.as_bytes()).expect("valid method"),
             &url,
         );
+        if let Some(key) = &self.api_key {
+            builder = builder.header("X-Browser-Use-API-Key", key);
+        }
         if let Some(v) = body {
             builder = builder.json(v);
         }
@@ -182,6 +239,11 @@ pub struct Cli {
         default_value = "http://127.0.0.1:8674"
     )]
     pub base_url: String,
+
+    /// M13-01 (D4): shared local API key. Defaults to `$LBAP_API_KEY`,
+    /// then to loopback local-key resolution (GET /api/v1/local-api-key).
+    #[arg(long, global = true, env = "LBAP_API_KEY")]
+    pub api_key: Option<String>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -232,6 +294,16 @@ pub enum Command {
     Integrations {
         #[command(subcommand)]
         cmd: IntegrationsCmd,
+    },
+    /// Workflows (v4, M9): immutable versions + execution ledger.
+    Workflows {
+        #[command(subcommand)]
+        cmd: WorkflowsCmd,
+    },
+    /// Teams (v4, M9): waves, tasks, handoff ledger.
+    Teams {
+        #[command(subcommand)]
+        cmd: TeamsCmd,
     },
     /// Skills (v1, ADR-030): list/get/put/delete the file-layout registry.
     Skills {
@@ -382,6 +454,8 @@ pub enum BrowsersCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum WorkspacesCmd {
+    /// List workspaces (`GET /api/v4/workspaces`) — M13-03 (D27).
+    List,
     /// Create a workspace (`POST /api/v4/workspaces`).
     Create {
         #[arg(long)]
@@ -434,6 +508,20 @@ pub enum PoliciesCmd {
     },
     /// Delete one (`DELETE /api/v4/network-policies/{id}`).
     Delete { id: String },
+}
+
+/// M13-03 (D27): the workflows collection surface.
+#[derive(Debug, Subcommand)]
+pub enum WorkflowsCmd {
+    /// List workflows (`GET /api/v4/workflows`).
+    List,
+}
+
+/// M13-03 (D27): the teams collection surface.
+#[derive(Debug, Subcommand)]
+pub enum TeamsCmd {
+    /// List teams (`GET /api/v4/teams`).
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -660,8 +748,11 @@ pub fn execute(client: &ApiClient, command: &Command) -> Result<Value, CliError>
             }
             SessionsCmd::CostCap { id, json } => {
                 let body = parse_json_arg(json)?;
+                // M13-01 (D17): the route is registered as
+                // `get(get_cost_cap).patch(put_cost_cap)` — the old POST
+                // answered 405 Method Not Allowed.
                 client.request(
-                    "POST",
+                    "PATCH",
                     &format!("/api/v4/sessions/{id}/cost-cap"),
                     Some(&body),
                 )
@@ -734,6 +825,7 @@ pub fn execute(client: &ApiClient, command: &Command) -> Result<Value, CliError>
             }
         },
         Command::Workspaces { cmd } => match cmd {
+            WorkspacesCmd::List => client.request("GET", "/api/v4/workspaces", None),
             WorkspacesCmd::Create { name } => {
                 client.request("POST", "/api/v4/workspaces", Some(&json!({"name": name})))
             }
@@ -786,13 +878,29 @@ pub fn execute(client: &ApiClient, command: &Command) -> Result<Value, CliError>
                 client.request("GET", "/api/v4/integrations/categories", None)
             }
             IntegrationsCmd::Get { provider } => {
-                client.request("GET", &format!("/api/v4/integrations/{provider}"), None)
+                // M13-01 (D18): `/api/v4/integrations/{provider}` is
+                // registered DELETE-only (disconnect) — the old GET
+                // answered 405. The honest read surface is the status
+                // endpoint.
+                client.request(
+                    "GET",
+                    &format!("/api/v4/integrations/{provider}/status"),
+                    None,
+                )
             }
             IntegrationsCmd::Status { provider } => client.request(
                 "GET",
                 &format!("/api/v4/integrations/{provider}/status"),
                 None,
             ),
+        },
+        Command::Workflows { cmd } => match cmd {
+            // M13-03 (D27): collection LIST surfaces for the durable
+            // workflow/team registries (previously create/get only).
+            WorkflowsCmd::List => client.request("GET", "/api/v4/workflows", None),
+        },
+        Command::Teams { cmd } => match cmd {
+            TeamsCmd::List => client.request("GET", "/api/v4/teams", None),
         },
         Command::Skills { cmd } => match cmd {
             SkillsCmd::List => client.request("GET", "/api/v1/skills", None),
@@ -884,7 +992,12 @@ pub fn run<I: IntoIterator<Item = String>>(args: I) -> i32 {
         }
     };
 
-    let client = ApiClient::new(&cli.base_url);
+    // M13-01 (D4): every request carries the shared local key — explicit
+    // flag → env → loopback local-key resolution.
+    let client = ApiClient::with_api_key(
+        &cli.base_url,
+        resolve_api_key(&cli.base_url, cli.api_key.as_deref()),
+    );
     match execute(&client, &cli.command) {
         Ok(doc) => {
             println!("{doc}");

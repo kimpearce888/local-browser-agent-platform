@@ -10,10 +10,19 @@ export default function HistoryView({
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [query, setQuery] = useState("");
   useEffect(() => {
+    // M13-04 (D34): poll like Browsers/Sidebar (4s) — History used to
+    // snapshot once on mount, so finished runs never appeared.
     void api
       .runs()
       .then((d) => setRows((d.runs ?? []) as Array<Record<string, unknown>>))
       .catch(() => setRows([]));
+    const timer = setInterval(() => {
+      void api
+        .runs()
+        .then((d) => setRows((d.runs ?? []) as Array<Record<string, unknown>>))
+        .catch(() => setRows([]));
+    }, 4000);
+    return () => clearInterval(timer);
   }, []);
   const filtered = useMemo(
     () =>

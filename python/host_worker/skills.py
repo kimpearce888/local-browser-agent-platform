@@ -6,7 +6,7 @@ same layout the browser-use project ships under its own `skills/` tree.
 Loading a skill for a run does two REAL things, never cosmetic ones:
 
 1. The SKILL.md body (everything after the frontmatter) is appended to
-   the Agent's `extend_system_message` — browser-use 1.0.9's extension
+   the Agent's `extend_system_message` — browser-use 1.0.12's extension
    point — so the agent actually reads the skill's instructions.
 2. Every public top-level callable in `agent_helpers.py` is registered
    as a browser-use tool through ``Tools.action`` with the helper's

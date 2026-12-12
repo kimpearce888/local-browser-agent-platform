@@ -98,6 +98,9 @@ export const api = {
     model?: string;
     providerId?: string;
     attachedFileIds?: string[];
+    // M13-03 (D10): per-run composer overrides carried into the worker.
+    useVision?: boolean;
+    independentJudge?: boolean;
   }) =>
     req<{ id: string; sessionId?: string; status?: string }>("/api/v4/runs", {
       method: "POST",
@@ -105,11 +108,11 @@ export const api = {
     }),
   runEvents: (runId: string) =>
     req<{ events?: unknown[] }>(`/api/v4/runs/${runId}/events`),
+  // M13-01 (D1): the server registers cancel ONLY as POST
+  // /api/v4/runs/{id}/cancel (v4.rs) — the old PATCH on /api/v4/runs/{id}
+  // answered 405 Method Not Allowed and the Stop button never worked.
   cancelRun: (runId: string) =>
-    req<unknown>(`/api/v4/runs/${runId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ action: "cancel" }),
-    }),
+    req<unknown>(`/api/v4/runs/${runId}/cancel`, { method: "POST" }),
 
   // ---- providers (M11-02)
   providers: () => req<{ providers: ProviderRow[] }>("/api/v1/providers"),
@@ -188,6 +191,39 @@ export const api = {
     req<{ key: string; header: string }>("/api/v1/local-api-key"),
   rotateApiKey: () =>
     req<{ key: string }>("/api/v1/local-api-key/rotate", { method: "POST" }),
+  // M13-01 (D8): seed the shared local key at UI boot — under an enabled
+  // LBAP_API_KEY gate every /api/v4 call needs the key EVEN on loopback
+  // (auth.rs), and <a download> links cannot carry headers. Idempotent:
+  // only fetches when no key is stored yet.
+  seedApiKey: async (): Promise<void> => {
+    if (localStorage.getItem("lbap.apiKey")) return;
+    try {
+      const doc = await api.localApiKey();
+      if (doc?.key) localStorage.setItem("lbap.apiKey", doc.key);
+    } catch {
+      // server unreachable or gate OFF — later calls retry honestly.
+    }
+  },
+  // M13-01 (D6/D7): authenticated byte download — <a href> cannot carry
+  // the X-Browser-Use-API-Key header, so archive.zip / per-file / .har
+  // downloads under an enabled gate 401'd. fetch() can; the bytes land
+  // as a Blob and a temporary anchor triggers the save dialog.
+  downloadBlob: async (url: string, filename: string): Promise<void> => {
+    const key = localStorage.getItem("lbap.apiKey");
+    const res = await fetch(url, {
+      headers: key ? { "X-Browser-Use-API-Key": key } : undefined,
+    });
+    if (!res.ok) throw new Error(`download failed: HTTP ${res.status} on ${url}`);
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  },
 
   // ---- misc product views
   models: () => req<{ providers?: unknown[] }>("/api/v1/models"),
@@ -195,4 +231,128 @@ export const api = {
   profiles: () => req<{ profiles?: unknown[] }>("/api/v1/profiles"),
   runs: () => req<{ runs?: unknown[] }>("/api/v1/runs"),
   meta: () => req<Record<string, unknown>>("/api/v1/meta"),
+
+  // ---- M13-04: every Configuration tab binds the durable surfaces
+  // that already exist server-side (no placeholder tabs anymore).
+
+  // Sessions: live cost + rename (D13/D14).
+  sessionCost: (id: string) =>
+    req<{
+      inputTokens?: number;
+      outputTokens?: number;
+      llmCostUsd?: string;
+      browserMinutes?: number;
+      proxyBytes?: number;
+      totalCostUsd?: string;
+    }>(`/api/v4/sessions/${id}/cost`),
+  renameSession: (id: string, title: string) =>
+    req<unknown>(`/api/v4/sessions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+
+  // Browser profiles (v4 CRUD).
+  v4Profiles: () => req<{ profiles?: unknown[] }>("/api/v4/profiles"),
+  createProfile: (name: string) =>
+    req<unknown>("/api/v4/profiles", { method: "POST", body: JSON.stringify({ name }) }),
+  renameProfile: (id: string, name: string) =>
+    req<unknown>(`/api/v4/profiles/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+  deleteProfile: (id: string) =>
+    req<unknown>(`/api/v4/profiles/${id}`, { method: "DELETE" }),
+
+  // Proxy providers + stealth descriptor.
+  proxies: () => req<{ proxies?: unknown[]; providers?: unknown[] }>("/api/v4/proxies"),
+  createProxy: (body: Record<string, unknown>) =>
+    req<unknown>("/api/v4/proxies", { method: "POST", body: JSON.stringify(body) }),
+  checkProxyHealth: (id: string) =>
+    req<unknown>(`/api/v4/proxies/${id}/health`, { method: "POST" }),
+  deleteProxy: (id: string) =>
+    req<unknown>(`/api/v4/proxies/${id}`, { method: "DELETE" }),
+  stealth: () => req<Record<string, unknown>>("/api/v4/stealth"),
+
+  // Extensions (MV3 ZIP upload).
+  extensions: () => req<{ extensions?: unknown[] }>("/api/v4/extensions"),
+  uploadExtension: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const key = localStorage.getItem("lbap.apiKey");
+    const res = await fetch("/api/v4/extensions", {
+      method: "POST",
+      body: form,
+      headers: key ? { "X-Browser-Use-API-Key": key } : undefined,
+    });
+    if (!res.ok) throw new Error(`extension upload failed: HTTP ${res.status}`);
+    return (await res.json()) as unknown;
+  },
+  setExtensionEnabled: (id: string, enabled: boolean) =>
+    req<unknown>(`/api/v4/extensions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteExtension: (id: string) =>
+    req<unknown>(`/api/v4/extensions/${id}`, { method: "DELETE" }),
+
+  // Workflows + executions + schedules.
+  workflows: () => req<{ workflows?: unknown[] }>("/api/v4/workflows"),
+  createWorkflow: (body: Record<string, unknown>) =>
+    req<unknown>("/api/v4/workflows", { method: "POST", body: JSON.stringify(body) }),
+  executeWorkflow: (id: string, body?: Record<string, unknown>) =>
+    req<unknown>(`/api/v4/workflows/${id}/execute`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+  executions: () => req<{ executions?: unknown[] }>("/api/v4/executions"),
+  resumeExecution: (id: string) =>
+    req<unknown>(`/api/v4/executions/${id}/resume`, { method: "POST", body: JSON.stringify({}) }),
+  schedules: () => req<{ schedules?: unknown[] }>("/api/v4/schedules"),
+  createSchedule: (body: Record<string, unknown>) =>
+    req<unknown>("/api/v4/schedules", { method: "POST", body: JSON.stringify(body) }),
+  enableSchedule: (id: string, enabled: boolean) =>
+    req<unknown>(`/api/v4/schedules/${id}/enable`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteSchedule: (id: string) =>
+    req<unknown>(`/api/v4/schedules/${id}`, { method: "DELETE" }),
+
+  // Teams + handoff ledger.
+  teams: () => req<{ teams?: unknown[] }>("/api/v4/teams"),
+  teamHandoffs: (id: string) =>
+    req<{ handoffs?: unknown[] }>(`/api/v4/teams/${id}/handoffs`),
+
+  // Integrations catalog/status + webhook CRUD.
+  integrations: () => req<{ integrations?: unknown[] }>("/api/v4/integrations"),
+  integrationStatus: (provider: string) =>
+    req<{ provider?: string; isConnected?: boolean; status?: string }>(
+      `/api/v4/integrations/${provider}/status`,
+    ),
+  disconnectIntegration: (provider: string) =>
+    req<unknown>(`/api/v4/integrations/${provider}`, { method: "DELETE" }),
+  webhooks: () => req<{ webhooks?: unknown[] }>("/api/v4/webhooks"),
+  createWebhook: (body: Record<string, unknown>) =>
+    req<unknown>("/api/v4/webhooks", { method: "POST", body: JSON.stringify(body) }),
+  updateWebhook: (id: string, body: Record<string, unknown>) =>
+    req<unknown>(`/api/v4/webhooks/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteWebhook: (id: string) =>
+    req<unknown>(`/api/v4/webhooks/${id}`, { method: "DELETE" }),
+
+  // Approvals (inline chat cards, D16) + secrets vault metadata (D9).
+  approvalsForRun: (runId: string) =>
+    req<{ approvals?: unknown[] }>(`/api/v4/approvals?runId=${encodeURIComponent(runId)}`),
+  decideApproval: (id: string, grant: boolean) =>
+    req<unknown>(`/api/v4/approvals/${id}/${grant ? "grant" : "deny"}`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  secrets: () => req<{ secrets?: unknown[] }>("/api/v1/secrets"),
+  importSecret: (name: string, value: string) =>
+    req<unknown>("/api/v1/secrets/import", {
+      method: "POST",
+      body: JSON.stringify({ name, value }),
+    }),
+  deleteSecret: (id: string) =>
+    req<unknown>(`/api/v1/secrets/${id}`, { method: "DELETE" }),
 };

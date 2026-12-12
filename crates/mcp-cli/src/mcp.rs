@@ -10,7 +10,7 @@
 //! surface and the `lbap` CLI are the SAME commands over different
 //! transports, so they cannot drift.
 
-use crate::{execute, ApiClient, CliError, Command};
+use crate::{execute, resolve_api_key, ApiClient, CliError, Command};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult,
@@ -352,7 +352,9 @@ impl LbapMcpServer {
         let command = command_for(name, args)?;
         let base = (*self.base_url).clone();
         tokio::task::spawn_blocking(move || {
-            let client = ApiClient::new(&base);
+            // M13-01 (D4): MCP tool calls carry the same resolved key as
+            // the CLI (flag-less path: env → loopback local-key resolution).
+            let client = ApiClient::with_api_key(&base, resolve_api_key(&base, None));
             execute(&client, &command)
         })
         .await

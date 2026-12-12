@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -73,9 +74,9 @@ def main() -> None:
     for b in ("lbap-api-server", "lbap", "mcp-cli"):
         shutil.copy2(target / "release" / b, stage / "usr/bin" / b)
         os.chmod(stage / "usr/bin" / b, 0o755)
-    deb = work / "lbap_1.0.0_amd64.deb"
+    deb = work / "lbap_2.0.1_amd64.deb"
     build_deb = _load("build_deb")
-    build_deb.build_deb(stage, deb, version="1.0.0")
+    build_deb.build_deb(stage, deb, version="2.0.1")
     build_deb.dpkg_deb_info(deb)  # real backend accepts it
     destdir = work / "destdir"
     destdir.mkdir()
@@ -88,10 +89,10 @@ def main() -> None:
     res = run([str(lbap_bin), "version"])
     assert '"version"' in res.stdout, res.stdout
     version_json = __import__("json").loads(res.stdout)
-    assert version_json["version"] == "1.0.0", version_json
+    assert version_json["version"] == "2.0.1", version_json
     api_bin = destdir / "usr/bin/lbap-api-server"
     assert api_bin.exists() and api_bin.stat().st_size > 1_000_000, "api-server binary suspiciously small"
-    step("2. install smoke (extracted lbap version=1.0.0, api-server present)", t0)
+    step("2. install smoke (extracted lbap version=2.0.1, api-server present)", t0)
 
     # ---- 3. bootstrap: REAL server boot + health + auth enforcement ----
     # The M11 lean-up deleted the SaaS IAM plane (`lbap iam` subcommands
@@ -123,7 +124,10 @@ def main() -> None:
         assert meta.get("name") == "local-browser-agent-platform", meta
         code, key_body = http(f"{BASE}/api/v1/local-api-key")
         assert code == 200, (code, key_body[:200])
-        key = json.loads(key_body).get("api_key", "")
+        # M13-01 (D5): the handler emits the key under "key"
+        # (providers.rs get_local_api_key) — the old "api_key" lookup
+        # always produced "" and failed the buse_ assert.
+        key = json.loads(key_body).get("key", "")
         assert key.startswith("buse_"), key[:12]
         code, _ = http(f"{BASE}/api/v4/sessions")
         assert code == 401, f"unauthenticated /api/v4 must 401, got {code}"
@@ -150,14 +154,14 @@ def main() -> None:
     assert not (work / "destdir" / "usr" / "bin" / "lbap").exists()
     step("5. uninstall (DESTDIR removed, binary absent)", t0)
 
-    # ---- 6. hot-path bench (ADR-053) ----
-    # The throughput floors need an IDLE machine: the bench is
-    # `#[ignore]`d for `cargo test --workspace` (PSD §5 gate 1 stays
-    # deterministic on shared CI runners), and the release gate runs
-    # it EXPLICITLY here on the operator's machine.
+    # ---- 6. zero-stub & workspace hygiene smoke (M13-01 D5) ----
+    # The old step referenced `policy-security --test m4_06_bench`, a
+    # test target that does not exist (the gate could never pass). The
+    # release gate now runs the REAL always-available hygiene gate the
+    # CI zero-stub job runs, on the operator's machine.
     t0 = time.perf_counter()
-    run([cargo, "test", "-p", "policy-security", "--test", "m4_06_bench", "--", "--ignored", "--nocapture"], cwd=ROOT)
-    step("6. hot-path bench (m4_06_bench --ignored, idle machine)", t0)
+    run([sys.executable, str(ROOT / "scripts" / "agent_status.py"), "--strict"], cwd=ROOT)
+    step("6. hygiene smoke (agent_status.py --strict, zero-stub gate)", t0)
 
     print("RELEASE GATE: ALL STEPS PASSED")
 

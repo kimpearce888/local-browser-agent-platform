@@ -43,6 +43,15 @@ pub struct DriveRequest {
     /// M10-03: the requested browser profile — honored instead of a
     /// throwaway id when the create carried one (None = generate).
     pub profile_id: Option<LbapId>,
+    /// M13-03 (D10): the composer's per-run Vision choice. `Some` beats
+    /// the model-spec `vision` flag; `None` keeps the existing behavior.
+    pub use_vision: Option<bool>,
+    /// M13-03 (D10): the composer's per-run Independent-Judge choice.
+    /// `Some` beats the supervisor's global `LBAP_INDEPENDENT_JUDGE`.
+    pub independent_judge: Option<bool>,
+    /// M13-03 (D11): workspace-relative paths of the run's attached
+    /// files (validated against the workspace store at create time).
+    pub attached_files: Vec<String>,
 }
 
 /// M10-02: dynamic provider resolution (PSD §3.2 local-first, PSD §3.2
@@ -403,6 +412,33 @@ impl HostWorkerRuntime {
         }
     }
 
+    /// M13-02 (D22): kill EVERY tracked worker process group — the
+    /// desktop shell calls this on quit so no Python worker outlives the
+    /// app (each child leads its own process group, so
+    /// `kill_process_group` covers the whole tree, `taskkill /F /T` on
+    /// Windows). Returns the number of trees signalled.
+    #[must_use]
+    pub fn kill_all_children(&self) -> usize {
+        let pgids: Vec<u32> = {
+            let map = self
+                .children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.values().copied().collect()
+        };
+        let killed = pgids
+            .iter()
+            .filter(|pgid| browser_runtime::supervisor::kill_process_group(**pgid))
+            .count();
+        if killed > 0 {
+            self.children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+        killed
+    }
+
     /// The worker module dir (the python checkout root is its parent —
     /// `host_worker.worker` resolves from there).
     fn python_root(&self) -> Result<PathBuf, String> {
@@ -604,13 +640,38 @@ impl HostWorkerRuntime {
         if let Some(key) = &req.idempotency_key {
             session_env.insert("LBAP_RUN_IDEMPOTENCY_KEY".to_string(), key.clone());
         }
-        // M7-02: the independent judge is supervisor-configured env the
-        // worker inherits (absent = worker's honest no-op).
-        if let Ok(v) = std::env::var("LBAP_INDEPENDENT_JUDGE") {
-            session_env.insert("LBAP_INDEPENDENT_JUDGE".to_string(), v);
+        // M13-03 (D10): the per-run `independentJudge` override wins;
+        // absent → the supervisor's global env passthrough keeps its
+        // existing meaning (M7-02).
+        match req.independent_judge {
+            Some(judge) => {
+                session_env.insert(
+                    "LBAP_INDEPENDENT_JUDGE".to_string(),
+                    if judge { "1" } else { "0" }.to_string(),
+                );
+            }
+            None => {
+                if let Ok(v) = std::env::var("LBAP_INDEPENDENT_JUDGE") {
+                    session_env.insert("LBAP_INDEPENDENT_JUDGE".to_string(), v);
+                }
+            }
         }
         if let Ok(v) = std::env::var("LBAP_JUDGE_SPEC_JSON") {
             session_env.insert("LBAP_JUDGE_SPEC_JSON".to_string(), v);
+        }
+        // M13-03 (D10): the per-run `useVision` choice — the worker's
+        // `_resolve_use_vision` honors it over the model-spec flag.
+        if let Some(vision) = req.use_vision {
+            session_env.insert(
+                "LBAP_USE_VISION".to_string(),
+                if vision { "1" } else { "0" }.to_string(),
+            );
+        }
+        // M13-03 (D11): the resolved workspace-relative attachment paths.
+        if !req.attached_files.is_empty() {
+            if let Ok(doc) = serde_json::to_string(&req.attached_files) {
+                session_env.insert("LBAP_ATTACHED_FILES_JSON".to_string(), doc);
+            }
         }
         // Split-plane egress: the WORKER's python traffic crosses the
         // same policy gateway class as the browser's (its own proxy on
@@ -992,6 +1053,9 @@ impl RealStepRunner {
                     provider_id: "test".to_string(),
                     output_schema: None,
                     profile_id: None,
+                    use_vision: None,
+                    independent_judge: None,
+                    attached_files: Vec::new(),
                 };
                 runtime
                     .drive_run(Arc::clone(&state), req, Vec::new())
@@ -1093,6 +1157,9 @@ impl RealTaskRunner {
                     provider_id: "test".to_string(),
                     output_schema: None,
                     profile_id: None,
+                    use_vision: None,
+                    independent_judge: None,
+                    attached_files: Vec::new(),
                 };
                 runtime
                     .drive_run(Arc::clone(&state), req, Vec::new())

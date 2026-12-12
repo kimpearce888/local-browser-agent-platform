@@ -474,8 +474,12 @@ async fn create_run(
     // same run instead of a duplicate.
     // Attachment resolution: every attachedFileIds entry must name a real
     // file row in the run's workspace; unknown ids surface in
-    // `missingFileIds` (v4 soft warning, never a silent lie).
+    // `missingFileIds` (v4 soft warning, never a silent lie). M13-03
+    // (D11): the RESOLVED workspace-relative paths ride into the worker
+    // (LBAP_ATTACHED_FILES_JSON) — previously they were validated and
+    // then dropped on the floor.
     let mut missing_file_ids: Vec<String> = Vec::new();
+    let mut attached_files: Vec<String> = Vec::new();
     if let Some(ids) = body.get("attachedFileIds").and_then(Value::as_array) {
         for raw in ids {
             if let Some(raw) = raw.as_str() {
@@ -485,11 +489,9 @@ async fn create_run(
                         Json(json!({"error": format!("attachedFileIds: {e}")})),
                     )
                 })?;
-                if WorkspaceStore::get_file_by_id(db, workspace_id, fid)
-                    .map_err(err)?
-                    .is_none()
-                {
-                    missing_file_ids.push(raw.to_string());
+                match WorkspaceStore::get_file_by_id(db, workspace_id, fid).map_err(err)? {
+                    Some(row) => attached_files.push(row.path.clone()),
+                    None => missing_file_ids.push(raw.to_string()),
                 }
             } else {
                 missing_file_ids.push(raw.to_string());
@@ -541,6 +543,12 @@ async fn create_run(
             .get("profileId")
             .and_then(Value::as_str)
             .and_then(|raw| crate::v4::parse_id(raw).ok());
+        // M13-03 (D10): per-run Vision / Independent-Judge overrides —
+        // the composer's toggles finally reach the worker.
+        let drive_use_vision = body.get("useVision").and_then(Value::as_bool);
+        let drive_independent_judge = body.get("independentJudge").and_then(Value::as_bool);
+        // M13-03 (D11): the resolved attachment paths move into the drive.
+        let drive_attached_files = attached_files;
         tokio::spawn(async move {
             // M10-02: resolve the provider BEFORE driving (a resolution
             // failure force-fails the run with the HONEST reason — the
@@ -610,6 +618,14 @@ async fn create_run(
                 provider_id,
                 output_schema: drive_output_schema,
                 profile_id: drive_profile_id,
+                // M13-03 (D10): the composer's per-run choices ride all
+                // the way into the worker env.
+                use_vision: drive_use_vision,
+                independent_judge: drive_independent_judge,
+                // M13-03 (D11): resolved workspace-relative attachment
+                // paths — the worker announces them as an event and
+                // surfaces them in the first turn's prompt.
+                attached_files: drive_attached_files,
             };
             if let Err(what) = drive_worker.drive_run(drive_state, drive, Vec::new()).await {
                 eprintln!("lbap: run drive failed: {what}");

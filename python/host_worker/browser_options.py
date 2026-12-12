@@ -3,7 +3,7 @@
 PSD §4 law: the Python worker NEVER sees profile directory paths (or the
 Chromium executable) — it attaches to the supervisor-owned Chromium over
 CDP. `LBAP_SESSION_BROWSER_JSON` therefore carries ONLY allowlisted,
-path-free options that browser-use 1.0.9's `Browser(...)` accepts as
+path-free options that browser-use 1.0.12's `Browser(...)` accepts as
 constructor kwargs:
 
     allowed_domains: list[str]

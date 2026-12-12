@@ -66,9 +66,23 @@ export default function RuntimeProvisionOverlay() {
           {status.steps.length === 0 && (
             <li className="text-sm text-gray-400">Starting…</li>
           )}
+          {/* M13-02 (D31): a green ✓ ONLY for done steps — the old
+              render stamped every step green regardless of status,
+              showing "done" for work that was still pending or failed. */}
           {status.steps.map((s) => (
             <li key={s.key} className="flex items-start gap-2 text-sm">
-              <span className="mt-0.5 text-green-600">✓</span>
+              <span className="mt-0.5" aria-label={`step ${s.key}: ${s.status}`}>
+                {s.status === "done" ? (
+                  <span className="text-green-600">✓</span>
+                ) : s.status === "failed" ? (
+                  <span className="text-red-600">✗</span>
+                ) : (
+                  <span
+                    className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-gray-300 border-t-blue-600 align-[-2px]"
+                    role="status"
+                  />
+                )}
+              </span>
               <span>
                 <span className="font-medium text-gray-800">{s.key}</span>
                 {s.detail && (

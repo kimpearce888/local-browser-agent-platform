@@ -168,6 +168,27 @@ pub async fn qualify_provider(
             Vec::new(),
         ),
     };
+    // M13-03 (D19): the REAL capability suite — when the host can run
+    // the worker env, `host_worker.qualification` probes chat, tool
+    // calling, Python REPL, vision, structured output and context for
+    // the provider's model; the full matrix is persisted WITH the
+    // qualification. Without a runnable worker env the fast probe above
+    // stays the honest answer (`capabilitySuite: false` + reason).
+    let mut qualification = qualification;
+    if outcome.is_ok() && row.dialect != "anthropic" {
+        if let Some(record) = run_capability_suite(&state, &row).await {
+            qualification["capabilitySuite"] = json!(true);
+            qualification["capabilities"] = record;
+        } else {
+            qualification["capabilitySuite"] = json!(false);
+            qualification["capabilitySuiteReason"] =
+                json!("worker runtime not available on this host (uv / worker checkout)");
+        }
+    } else if row.dialect == "anthropic" {
+        qualification["capabilitySuite"] = json!(false);
+        qualification["capabilitySuiteReason"] =
+            json!("capability suite probes OpenAI-dialect endpoints only");
+    }
     ProviderRegistry::record_qualification(
         &state.db,
         &id,
@@ -253,6 +274,67 @@ async fn probe_provider(
         })
         .unwrap_or_default();
     Ok(ids)
+}
+
+/// M13-03 (D19): run the REAL capability qualification suite
+/// (`python -m host_worker.qualification`) against the provider's
+/// endpoint via the worker env, returning the parsed capability record.
+/// `None` when the host cannot run the suite (no uv / no worker
+/// checkout / no model to probe) — the caller then reports the honest
+/// `capabilitySuite: false` fallback instead of pretending.
+async fn run_capability_suite(state: &ControlPlaneState, row: &ProviderRow) -> Option<Value> {
+    let worker_dir = state.config.worker_dir.clone()?;
+    if !worker_dir.join("qualification.py").is_file() {
+        return None;
+    }
+    let python_root = worker_dir.parent()?.to_path_buf();
+    // Suite probe target: the first registered model id (the suite
+    // probes ONE model endpoint).
+    let model = row.model_ids.first().cloned()?;
+    let spec = json!({
+        "model": model,
+        "base_url": row.base_url,
+        "dialect": row.dialect,
+    });
+    // uv resolves the interpreter + module path (cwd = the python
+    // checkout root, where `host_worker` is importable); `--no-sync`
+    // keeps the probe FAST — the suite is stdlib-only (urllib), it
+    // never needs the locked browser-use env. The injected config uv
+    // (worker setup path) wins; the provisioner's locator is fallback.
+    let uv = state.config.uv.clone().or_else(crate::runtime::locate_uv)?;
+    let out_path = state
+        .config
+        .data_root
+        .join("qualification")
+        .join(format!("{}.json", row.id));
+    let _ = std::fs::create_dir_all(out_path.parent()?);
+    let mut cmd = tokio::process::Command::new(&uv);
+    cmd.args([
+        "run",
+        "--no-sync",
+        "--directory",
+        &python_root.display().to_string(),
+        "python",
+        "-m",
+        "host_worker.qualification",
+        "--spec",
+        &spec.to_string(),
+        "--out",
+        &out_path.display().to_string(),
+        "--timeout",
+        "8",
+    ])
+    .env("UV_NO_PROGRESS", "1")
+    .stdin(std::process::Stdio::null());
+    let output = tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let bytes = std::fs::read(&out_path).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// GET /api/v1/providers/models — the aggregate model dropdown feed:
@@ -418,11 +500,8 @@ mod tests {
     use super::*;
     use crate::queries::ControlPlaneConfig;
 
-    fn state_in(root: &std::path::Path) -> Arc<ControlPlaneState> {
-        use std::sync::Arc as StdArc;
-        let db = storage::Db::open(&root.join("cp.sqlite")).expect("db");
-        storage::migrations::apply(&db).expect("migrations");
-        let config = ControlPlaneConfig {
+    fn config_in(root: &std::path::Path) -> ControlPlaneConfig {
+        ControlPlaneConfig {
             data_root: root.to_path_buf(),
             browsers_cache_root: root.join("browsers-cache"),
             chromium_path: Some(root.join("chromium-missing")),
@@ -435,7 +514,14 @@ mod tests {
             captcha_solver_url: None,
             sandbox_mode: policy_security::SandboxMode::TrustedHost,
             egress_proxy_enabled: false,
-        };
+        }
+    }
+
+    fn state_in(root: &std::path::Path) -> Arc<ControlPlaneState> {
+        use std::sync::Arc as StdArc;
+        let config = config_in(root);
+        let db = storage::Db::open(&root.join("cp.sqlite")).expect("db");
+        storage::migrations::apply(&db).expect("migrations");
         StdArc::new(ControlPlaneState {
             auth: crate::auth::AuthConfig::off(),
             api_key: Default::default(),
@@ -502,6 +588,107 @@ mod tests {
         assert_eq!(doc["qualification"]["reachable"], json!(false));
         assert!(doc["qualification"]["error"].as_str().is_some());
         assert_eq!(doc["models"], json!([]));
+    }
+
+    /// M13-03 (D19): `POST /api/v1/providers/{id}/qualify` runs the REAL
+    /// capability suite (host_worker.qualification) when a worker env is
+    /// reachable, persisting the capability matrix with the
+    /// qualification; without uv it honestly falls back to the fast
+    /// probe (`capabilitySuite: false`).
+    #[tokio::test]
+    async fn qualify_runs_the_capability_suite_when_worker_env_exists() {
+        use axum::routing::{get as axum_get, post as axum_post};
+        // Mock OpenAI-dialect server: models list + generic completions.
+        let app = axum::Router::new()
+            .route(
+                "/v1/models",
+                axum_get(|| async { axum::Json(json!({"data": [{"id": "mock-model"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum_post(|| async {
+                    axum::Json(json!({
+                        "id": "chatcmpl-mock",
+                        "object": "chat.completion",
+                        "model": "mock-model",
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "pong"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().expect("dir");
+        // Point the suite at the REAL worker checkout + let uv come from
+        // PATH (the config_in stubs point at nonexistent paths).
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("repo root")
+            .to_path_buf();
+        let mut config = config_in(dir.path());
+        config.worker_dir = Some(repo.join("python").join("host_worker"));
+        config.uv = None;
+        let db = storage::Db::open(&dir.path().join("cp.sqlite")).expect("db");
+        storage::migrations::apply(&db).expect("migrations");
+        let state: Arc<ControlPlaneState> = Arc::new(ControlPlaneState {
+            auth: crate::auth::AuthConfig::off(),
+            api_key: Default::default(),
+            db: Arc::new(db),
+            browser_rt: crate::v4b::BrowserRuntimeState::from_config(&config),
+            config,
+            meta: crate::ServerMeta::current(),
+            secrets: Default::default(),
+            step_runner: None,
+            task_runner: None,
+            slot_scheduler: Default::default(),
+        });
+
+        let provider = ProviderRegistry::upsert(
+            &state.db,
+            &storage::NewProvider {
+                id: "mock-provider",
+                name: "Mock Provider",
+                kind: "custom",
+                base_url: &format!("http://{addr}"),
+                dialect: "openai",
+                model_ids: &["mock-model".to_string()],
+                vault_secret: None,
+            },
+        )
+        .expect("upsert provider");
+        assert_eq!(provider.id, "mock-provider");
+
+        let doc = qualify_provider(State(Arc::clone(&state)), AxumPath("mock-provider".into()))
+            .await
+            .expect("qualify");
+        let qual = &doc["qualification"];
+        assert_eq!(qual["reachable"], json!(true), "fast probe: {qual}");
+        if crate::runtime::locate_uv().is_some() {
+            // The REAL proof: the capability matrix persisted.
+            assert_eq!(qual["capabilitySuite"], json!(true), "suite ran: {qual}");
+            let caps = qual["capabilities"].as_object().expect("capability record");
+            assert!(caps.contains_key("chat"), "chat probe present: {caps:?}");
+            assert!(caps.contains_key("tool_calling"), "tool probe present");
+            assert!(
+                caps.contains_key("vision_screenshot"),
+                "vision probe present"
+            );
+        } else {
+            // Honest fallback on hosts without uv (some CI runners).
+            assert_eq!(qual["capabilitySuite"], json!(false));
+            assert!(qual["capabilitySuiteReason"].as_str().is_some());
+        }
     }
 
     #[tokio::test]

@@ -6,10 +6,10 @@ Spawns the real api-server binary on a loopback port with an isolated data
 root, points the REAL SDK at it via `base_url`, drives every SDK v4 method
 that exists in 3.12.1, and records PASS / EXPECTED-FAIL / FAIL per call.
 
-Known local gaps (declared, not silent): share create/update -> 501 (M2-07),
-browser proxy update -> 501 (M2-06). M7-06 made OAuth real: integration
-authorize without provider configuration -> 400 (listing the missing env
-vars), disconnect with nothing connected -> 404.
+Known local gaps (declared, not silent): integration authorize without
+provider configuration -> 400 (listing the missing env vars), disconnect
+with nothing connected -> 404. (M13-05 D28: the old share/proxy 501
+declarations are gone — both surfaces are REAL since M2-06/M2-07.)
 
 Output: JSON matrix on stdout + exit code 0 when every result is PASS or
 EXPECTED-FAIL (i.e. no surprise incompatibilities).
