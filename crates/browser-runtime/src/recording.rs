@@ -395,6 +395,7 @@ mod tests {
         for _ in 0..12 {
             let _ = tx.send(MultiplexedFrame {
                 frame_id: "f".into(),
+                source_session: None,
                 data_base64: {
                     // base64 of the frame via ffmpeg-free path: encode with
                     // the same hand-rolled table inverse is overkill — feed

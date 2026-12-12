@@ -1,22 +1,18 @@
 {
-  "console_errors": [
-    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
-  ],
+  "console_errors": [],
   "page_errors": [],
-  "unexpected_responses": [
-    "401 http://127.0.0.1:8917/api/v4/recordings/01a26812-4436-7212-9746-bf9fb4dfbdc7/video"
-  ],
+  "unexpected_responses": [],
   "attach_probe": {
-    "draft_id": "01a26812-4436-7212-9746-bf9fb4dfbdc7",
-    "workspace": "01a26812-46fb-719a-b8c6-1330074127cb",
+    "draft_id": "01a2681a-238a-702d-a28d-a3bcbc5c935f",
+    "workspace": "01a2681a-2647-75b4-8cbe-58a15cc7232f",
     "files": [
       "audit-input.txt"
     ]
   },
-  "run_accepted_status": "running",
-  "session_id": "01a26812-4436-7212-9746-bf9fb4dfbdc7",
-  "workspace_id": "01a26812-46fb-719a-b8c6-1330074127cb",
-  "canvas_unique_colors": 1762,
+  "run_accepted_status": "created",
+  "session_id": "01a2681a-238a-702d-a28d-a3bcbc5c935f",
+  "workspace_id": "01a2681a-2647-75b4-8cbe-58a15cc7232f",
+  "canvas_unique_colors": 1759,
   "fixture_visits": {
     "llm": 1,
     "/": 1,
@@ -25,8 +21,8 @@
     "/done": 1
   },
   "run_terminal_status": "completed",
-  "recording_video_bytes": 191556,
-  "ffprobe": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"162.000000\"\n    }\n}\n",
+  "recording_video_bytes": 193974,
+  "ffprobe": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"161.800000\"\n    }\n}\n",
   "har_fixture_request_hits": 4,
   "png_sha256_distinct": 10,
   "meta": {
@@ -152,19 +148,19 @@
       "section": "S3-run",
       "name": "session studio opened from Home send",
       "ok": true,
-      "detail": "01a26812-4436-7212-9746-bf9fb4dfbdc7"
+      "detail": "01a2681a-238a-702d-a28d-a3bcbc5c935f"
     },
     {
       "section": "S3-run",
       "name": "run accepted by the durable timeline",
       "ok": true,
-      "detail": "running"
+      "detail": "created"
     },
     {
       "section": "S4-canvas",
       "name": "live canvas interior has > 20 unique RGB colors",
       "ok": true,
-      "detail": "1762"
+      "detail": "1759"
     },
     {
       "section": "S4-takeover",
@@ -176,7 +172,7 @@
       "section": "S4-takeover",
       "name": "real canvas click opened the fixture /form page",
       "ok": true,
-      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1} | [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26812-4436-7212-9746-bf9fb4dfbdc7\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26812-4436-7212-9746-bf9fb4dfbdc7\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26812-4436-7212-9746-bf9fb4dfbdc7\"}"
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1} | [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"}"
     },
     {
       "section": "S4-takeover",
@@ -188,7 +184,7 @@
       "section": "S4-takeover",
       "name": "typed email reached the fixture server (server-side proof)",
       "ok": true,
-      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1, \"email:human@fixture.dev\": 1, \"/done\": 1} | [takeover] lease msg: {\"controller\":null,\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26812-4436-7212-9746-bf9fb4dfbdc7\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26812-4436-7212-9746-bf9fb4dfbdc7\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26812-4436-7212-9746-bf9fb4dfbdc7\"}"
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1, \"email:human@fixture.dev\": 1, \"/done\": 1} | [takeover] lease msg: {\"controller\":null,\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"}"
     },
     {
       "section": "S4-takeover",
@@ -254,7 +250,7 @@
       "section": "S5-share",
       "name": "share link created (capability URL)",
       "ok": true,
-      "detail": "http://127.0.0.1:8917/api/v4/share/01a26814b04272549c3e7d8c43c7ecd5"
+      "detail": "http://127.0.0.1:8917/api/v4/share/01a2681c8ddc71549ad99b92aad4661b"
     },
     {
       "section": "S5-share",
@@ -302,19 +298,19 @@
       "section": "S6-recording",
       "name": "Recording tab renders a <video> player",
       "ok": true,
-      "detail": "/api/v4/recordings/01a26812-4436-7212-9746-bf9fb4dfbdc7/video"
+      "detail": "/api/v4/recordings/01a2681a-238a-702d-a28d-a3bcbc5c935f/video?key=buse_1tpuPOUczZrfZKaBwT0a7Bo3SBKiPFJJ"
     },
     {
       "section": "S6-recording",
       "name": "recorded MP4 served over HTTP (non-empty)",
       "ok": true,
-      "detail": "191556B"
+      "detail": "193974B"
     },
     {
       "section": "S6-recording",
       "name": "ffprobe confirms a real H.264/MP4 container",
       "ok": true,
-      "detail": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"162.000000\"\n    }\n}\n"
+      "detail": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"161.800000\"\n    }\n}\n"
     },
     {
       "section": "S6-har",

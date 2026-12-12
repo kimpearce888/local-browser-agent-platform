@@ -39,8 +39,8 @@ pub trait CdpSink: Send + Sync {
     /// that cannot target sessions fail honestly.
     fn send_session<'a>(
         &'a self,
-        method: &'a str,
-        params: Option<Value>,
+        _method: &'a str,
+        _params: Option<Value>,
         _session: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CdpError>> + Send + 'a>>
     {
@@ -180,7 +180,6 @@ pub async fn run_viewer(mut socket: WebSocket, state: Arc<ViewerState>, session:
                     }
                     Some(Ok(WsMessage::Pong(_))) | Some(Ok(WsMessage::Binary(_))) => continue,
                     Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => continue,
                 };
                 let reply = handle_client_message(&state, &session, &text).await;
                 let changed_lease = matches!(

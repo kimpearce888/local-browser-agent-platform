@@ -92,10 +92,12 @@ See `THIRD_PARTY_NOTICES.md` (generated) and `packaging/gen_sbom.py` (CycloneDX 
 ## Screenshots
 
 The Browser Use Cloud Studio (React 19 + Tailwind + lucide) driving a real local run —
-from the M11 E2E proof (`docs/qa/e2e-proof/E2E_QA_REPORT.md`, 8 verified screens):
+from the Final Hostile Acceptance Audit (`docs/qa/FINAL_ACCEPTANCE_AUDIT.md`, 65/65 checks,
+10 distinct full-page screenshots, zero console/page errors):
 
-![Agent session with workspace files](docs/qa/e2e-proof/screenshots/02-agent-session-and-files.png)
+![Agent session with workspace files](docs/qa/e2e-proof/screenshots/04-agent-session-files.png)
 
 *The 3-pane Studio: session chat with the `Worked for` accordion, live browser canvas,
-and the workspace Files pane (`outputs/registration-check.html` + `MEMORY.md` synced from
-the run workspace by the M11-02 hook).*
+and the workspace Files pane with the run outputs + the uploaded file (byte-exact).
+The full 10-shot walkthrough — light-mode shell, provider qualification, takeover form,
+share capability URL, recordings + HAR — lives in the audit doc.*

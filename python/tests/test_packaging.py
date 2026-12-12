@@ -64,7 +64,9 @@ def test_cyclonedx_structure(sbom_dir):
     assert cdx["serialNumber"].startswith("urn:uuid:")
     assert cdx["metadata"]["component"]["type"] == "application"
     assert cdx["metadata"]["component"]["name"] == "local-browser-agent-platform"
-    assert len(cdx["components"]) >= 400
+    # The M11 lean-up (IAM plane removal) shrank the tree from 400+ to
+    # 393 — the floor guards against a TRUNCATED SBOM, not a fixed count.
+    assert len(cdx["components"]) >= 350
 
 
 @needs_cargo
