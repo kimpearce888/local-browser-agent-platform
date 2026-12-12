@@ -29,6 +29,12 @@ run "ui-build"       bash -lc 'cd ui && npm run build'
 run "agent-status"   python3 scripts/agent_status.py --strict
 
 echo "--- ROLL-UP ---" | tee -a "$LOG"
-pass=$(grep -c '^PASS ' "$LOG"); fail=$(grep -c '^FAIL ' "$LOG")
+# The log ACCUMULATES across rounds (tee -a): count each gate's LATEST
+# result only — a gate fixed after an earlier round is not a failure.
+latest=$(grep -E '^(PASS|FAIL) ' "$LOG" | awk '{print $2}' | awk '!seen[$0]++' || true)
+result=$(grep -E '^(PASS|FAIL) ' "$LOG" | awk '{if ($2 in last) delete seen[$2]; last[$2]=$1} END {for (g in last) print last[g]" "g}')
+pass=$(printf '%s\n' "$result" | grep -c '^PASS' || true)
+fail=$(printf '%s\n' "$result" | grep -c '^FAIL' || true)
+printf '%s\n' "$result" | tee -a "$LOG"
 echo "GATES: $pass PASS / $fail FAIL" | tee -a "$LOG"
 [ "$fail" -eq 0 ]

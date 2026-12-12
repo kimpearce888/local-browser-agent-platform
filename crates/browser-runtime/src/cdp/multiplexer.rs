@@ -709,12 +709,16 @@ mod tests {
         // The burst was consumed while the viewer never received: the first
         // recv reports the honest lag (2 dropped), then the retained newest
         // frames flow.
-        let lag = tokio::time::timeout(Duration::from_secs(3), viewer.recv())
+        // Battery rounds run test binaries in parallel — under CPU
+        // contention the pump can exceed a 3 s deadline (round-3 flake).
+        // The lag is deterministic AFTER the barrier; only the WALL CLOCK
+        // was tight. 15 s keeps the assertion, drops the race.
+        let lag = tokio::time::timeout(Duration::from_secs(15), viewer.recv())
             .await
             .expect("viewer outcome")
             .expect_err("capacity-2 with 4 frames must lag");
         assert_eq!(lag, broadcast::error::RecvError::Lagged(2));
-        let f3 = tokio::time::timeout(Duration::from_secs(2), viewer.recv())
+        let f3 = tokio::time::timeout(Duration::from_secs(10), viewer.recv())
             .await
             .expect("f3")
             .expect("f3 ok");
