@@ -195,28 +195,6 @@ def test_deb_rejects_empty_stage(tmp_path):
 # M12-01: Docker is GONE - no Dockerfile, no compose stack, no image
 # tests. Installers are native (.dmg/.exe/.AppImage via Tauri v2); the
 # .deb packaging suite above stays for the Linux artifact.
-    # Local-first env names are the real ones.
-    env = services["api-server"]["environment"]
-    assert "LBAP_DATA_DIR" in env and "LBAP_BIND" in env
-
-
-def test_dockerfile_is_multi_stage_and_lock_pinned():
-    df = (REPO / "Dockerfile").read_text()
-    from_lines = [line for line in df.splitlines() if line.startswith("FROM")]
-    assert len(from_lines) >= 2, "multi-stage build required"
-    assert any("--frozen" in line for line in df.splitlines()), (
-        "worker deps install must be --frozen (uv.lock)"
-    )
-    # M10-06: the shipped bind default is 8674 (compose overrides with
-    # LBAP_BIND=0.0.0.0:8080), the built UI is staged, and the REAL
-    # browser runtime (Chromium + FFmpeg for the recorder) is bundled.
-    assert "EXPOSE 8674" in df
-    assert "LBAP_UI_DIST" in df, "the built UI must be staged (M7-08)"
-    assert "chromium" in df and "ffmpeg" in df, "the browser runtime must be bundled (M10-06)"
-    assert "LBAP_WORKER_DIR" in df
-    assert "Cargo.lock" in df, "dep layer must copy the lockfile for cacheable builds"
-    assert "lbap-api-server" in df and "mcp-cli" in df
-
 
 # ---------- platform scripts ----------
 

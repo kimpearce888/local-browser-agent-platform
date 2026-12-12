@@ -1,11 +1,11 @@
 # Final Hostile Acceptance Audit — local-browser-agent-platform
 
-**VERDICT: IN PROGRESS — 0 audit checks and/or 1 gates failing.**
+**VERDICT: IN PROGRESS — 0 audit checks and/or 6 gates failing.**
 
-- Evidence generated: 2026-12-12 03:43 UTC · HEAD `01f7a65 docs(state): turn 6 handover — audit 65/65 green, one flaky cargo-test gate remains` · tag `(tag pending)`
+- Evidence generated: 2026-12-12 06:00 UTC · HEAD `bffe677 docs(state): M12 turn 1 handover — Phase A pushed, CI fixes in, installer workflow pending poll` · tag `(tag pending)`
 - Hostile audit: **65/65 checks PASS**, zero console errors, zero page errors, zero unexpected 4xx/5xx, cloud_fallback=false.
 - Screenshots: **10 full-page PNGs, 10 distinct SHA-256 digests, zero blanks** (the audit re-captures all ten on every run; duplicates and blank canvases are hard-fail checks).
-- Gates battery: **9 PASS / 1 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
+- Gates battery: **17 PASS / 6 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
 
 ## 1. Proof screenshots
 
@@ -13,43 +13,43 @@ All ten are captured inside the same audited run that produced the checks below 
 
 ### Home / Studio landing — light-mode shell, composer, sidebar
 
-![Home / Studio landing — light-mode shell, composer, sidebar](docs/qa/e2e-proof/screenshots/01-studio-home.png)
+![Home / Studio landing — light-mode shell, composer, sidebar](e2e-proof/screenshots/01-studio-home.png)
 
 ### Provider card after UI save — Test & Qualify reached the fixture LLM
 
-![Provider card after UI save — Test & Qualify reached the fixture LLM](docs/qa/e2e-proof/screenshots/02-provider-qualified.png)
+![Provider card after UI save — Test & Qualify reached the fixture LLM](e2e-proof/screenshots/02-provider-qualified.png)
 
 ### Composer with the qualified model auto-attached
 
-![Composer with the qualified model auto-attached](docs/qa/e2e-proof/screenshots/03-composer-model-attached.png)
+![Composer with the qualified model auto-attached](e2e-proof/screenshots/03-composer-model-attached.png)
 
 ### Session studio — prompt bubble, Worked-for progress, Files pane with outputs + upload
 
-![Session studio — prompt bubble, Worked-for progress, Files pane with outputs + upload](docs/qa/e2e-proof/screenshots/04-agent-session-files.png)
+![Session studio — prompt bubble, Worked-for progress, Files pane with outputs + upload](e2e-proof/screenshots/04-agent-session-files.png)
 
 ### Expanded accordion — real REPL/browser steps of the agent run
 
-![Expanded accordion — real REPL/browser steps of the agent run](docs/qa/e2e-proof/screenshots/05-agent-expanded-steps.png)
+![Expanded accordion — real REPL/browser steps of the agent run](e2e-proof/screenshots/05-agent-expanded-steps.png)
 
 ### Live Viewer canvas — real screencast frames (>20 unique colors)
 
-![Live Viewer canvas — real screencast frames (>20 unique colors)](docs/qa/e2e-proof/screenshots/06-browser-canvas.png)
+![Live Viewer canvas — real screencast frames (>20 unique colors)](e2e-proof/screenshots/06-browser-canvas.png)
 
 ### Human takeover — real click opened /form, insert_text filled the email
 
-![Human takeover — real click opened /form, insert_text filled the email](docs/qa/e2e-proof/screenshots/07-human-takeover-form.png)
+![Human takeover — real click opened /form, insert_text filled the email](e2e-proof/screenshots/07-human-takeover-form.png)
 
 ### Share capability URL created (token = the credential)
 
-![Share capability URL created (token = the credential)](docs/qa/e2e-proof/screenshots/08-share-link.png)
+![Share capability URL created (token = the credential)](e2e-proof/screenshots/08-share-link.png)
 
 ### Browsers view — live session list + stop actions
 
-![Browsers view — live session list + stop actions](docs/qa/e2e-proof/screenshots/09-browsers-view.png)
+![Browsers view — live session list + stop actions](e2e-proof/screenshots/09-browsers-view.png)
 
 ### Recording tab (real H.264 MP4) + HAR export with no secret leaks
 
-![Recording tab (real H.264 MP4) + HAR export with no secret leaks](docs/qa/e2e-proof/screenshots/10-recording-har.png)
+![Recording tab (real H.264 MP4) + HAR export with no secret leaks](e2e-proof/screenshots/10-recording-har.png)
 
 ## 2. Hostile audit checks (65)
 
@@ -242,15 +242,28 @@ All ten are captured inside the same audited run that produced the checks below 
 | gate | result |
 | --- | --- |
 | cargo-fmt | PASS |
-| cargo-clippy | PASS |
-| cargo-test | FAIL |
-| python-ruff | PASS |
-| python-pytest | PASS |
+| cargo-clippy | FAIL |
+| cargo-test | PASS |
+| python-ruff | FAIL |
+| python-pytest | FAIL |
 | ui-typecheck | PASS |
 | ui-lint | PASS |
 | ui-test | PASS |
 | ui-build | PASS |
 | agent-status | PASS |
+| ui-test | PASS |
+| cargo-clippy | FAIL |
+| cargo-fmt | PASS |
+| ui-typecheck | PASS |
+| cargo-test | PASS |
+| python-ruff | FAIL |
+| python-pytest | FAIL |
+| agent-status | PASS |
+| ui-lint | PASS |
+| ui-build | PASS |
+| cargo-clippy | PASS |
+| python-ruff | PASS |
+| python-pytest | PASS |
 
 ## 4. Method (what makes this audit hostile)
 
