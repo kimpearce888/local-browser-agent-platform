@@ -64,10 +64,12 @@ jobs:
           curl -sSL --fail -o "uv-archive-${uv_suffix}" "$url"
           if [ "$uv_suffix" = "zip" ]; then
             # windows runners have no unzip in git-bash; Expand-Archive
-            # always exists. The zip is FLAT (uv.exe at top level).
-            powershell.exe -NoProfile -Command "Expand-Archive -Path 'uv-archive-${uv_suffix}' -DestinationPath 'uv-zip-extract' -Force"
+            # always exists but REQUIRES the .zip file extension. The zip
+            # is FLAT (uv.exe at top level).
+            mv "uv-archive-${uv_suffix}" "uv-archive.zip"
+            powershell.exe -NoProfile -Command "Expand-Archive -Path 'uv-archive.zip' -DestinationPath 'uv-zip-extract' -Force"
             mv "uv-zip-extract/uv.exe" "apps/desktop/binaries/uv-${{ matrix.target }}.exe"
-            rm -rf "uv-archive-${uv_suffix}" "uv-zip-extract"
+            rm -rf "uv-archive.zip" "uv-zip-extract"
           else
             tar -xzf "uv-archive-${uv_suffix}"
             mv "uv-${uv_target}/uv" "apps/desktop/binaries/uv-${{ matrix.target }}"
