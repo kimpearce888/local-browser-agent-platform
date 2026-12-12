@@ -53,6 +53,8 @@ def http(method: str, path: str, *, key: str | None = KEY, query_key: str | None
     headers = dict(headers or {})
     if key:
         headers["X-Browser-Use-API-Key"] = key
+    if body is not None and "Content-Type" not in headers:
+        headers["Content-Type"] = "application/json"
     url = BASE + path
     if query_key:
         url += ("&" if "?" in url else "?") + f"key={query_key}"
@@ -139,12 +141,22 @@ def main() -> int:
                          key=None, query_key=KEY)
         check("K2-download", "per-file download (?key= query) HTTP 200 exact bytes",
               code == 200 and got == marker, f"code={code} bytes={len(got)}")
-        # D6: archive.zip exact bytes under both forms.
+        # D6: archive.zip exact bytes under both forms (the zip stores the
+        # file COMPRESSED — verify by extracting, not by substring).
+        import io as _io
+        import zipfile as _zipfile
+
+        def _zip_member(blob: bytes) -> bytes:
+            with _zipfile.ZipFile(_io.BytesIO(blob)) as zf:
+                name = next(n for n in zf.namelist() if n.endswith("m13.txt"))
+                return zf.read(name)
+
         code, arc = http("GET", f"/api/v4/workspaces/{ws}/archive.zip")
-        header_ok = code == 200 and marker in arc
+        header_ok = code == 200 and _zip_member(arc) == marker
         code, arc_q = http("GET", f"/api/v4/workspaces/{ws}/archive.zip", key=None, query_key=KEY)
         check("K3-archive", "archive.zip (Download all) 200 + exact bytes, header and ?key=",
-              header_ok and code == 200 and marker in arc_q, f"hdr_bytes={len(arc)} q_bytes={len(arc_q)}")
+              header_ok and code == 200 and _zip_member(arc_q) == marker,
+              f"hdr_bytes={len(arc)} q_bytes={len(arc_q)}")
         # D7: .har media path accepts ?key= (404-no-recording, NOT 401).
         code, _ = http("GET", "/api/v4/recordings/00000000-0000-7000-8000-000000000001/har",
                        key=None, query_key=KEY)
@@ -173,10 +185,6 @@ def main() -> int:
         code, body = http("POST", "/api/v1/providers",
                           body=json.dumps({"id": "audit-keyed", "name": "audit", "kind": "custom",
                                            "baseUrl": "http://127.0.0.1:1", "dialect": "openai"}).encode())
-        if code not in (200, 201):
-            code, body = http("PUT", "/api/v1/providers/audit-keyed",
-                              body=json.dumps({"name": "audit", "kind": "custom",
-                                               "baseUrl": "http://127.0.0.1:1", "dialect": "openai"}).encode())
         code, body = http("POST", "/api/v1/providers/audit-keyed/qualify")
         doc = json.loads(body) if code == 200 else {}
         qual = doc.get("qualification", doc)
@@ -186,10 +194,10 @@ def main() -> int:
         # ---- D4/D17/D18/D27: the REAL CLI against the keyed server ----
         rc, out = cli("runs", "list")
         check("K6-cli", "lbap runs list authenticates (env key)", rc == 0, f"rc={rc} {out[:120]}")
-        rc, out = cli("sessions", "cost-cap", "--id", session, "--json", '{"maxCostUsd": 2.5}')
+        rc, out = cli("sessions", "cost-cap", session, "--json", '{"maxCostUsd": 2.5}')
         check("K6-cli", "lbap sessions cost-cap PATCHes (was 405)",
               rc == 0, f"rc={rc} {out[:140]}")
-        rc, out = cli("integrations", "get", "--provider", "github")
+        rc, out = cli("integrations", "get", "github")
         check("K6-cli", "lbap integrations get reads the status endpoint (was 405)",
               rc == 0, f"rc={rc} {out[:140]}")
         for name in (("workflows", "list"), ("teams", "list"), ("workspaces", "list")):

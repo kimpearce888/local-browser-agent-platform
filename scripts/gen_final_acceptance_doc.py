@@ -12,6 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SHOTS = REPO / "docs" / "qa" / "e2e-proof" / "screenshots"
 DATA = REPO / "docs" / "qa" / "e2e-proof" / "audit_data.json"
+KEYED_DATA = REPO / "docs" / "qa" / "e2e-proof" / "m13_keyed_data.json"
 OUT = REPO / "docs" / "qa" / "FINAL_ACCEPTANCE_AUDIT.md"
 
 CAPTIONS = {
@@ -46,6 +47,11 @@ def sha(p: Path) -> str:
 def main() -> int:
     ev = json.loads(DATA.read_text())
     summary = ev["summary"]
+    # M13-06: the keyed-server hostile battery (tests/e2e/m13_keyed_audit.py)
+    # proves D1/D4/D6/D7/D8/D17/D18/D19/D27 against a LIVE server with
+    # LBAP_API_KEY enabled.
+    keyed = json.loads(KEYED_DATA.read_text()) if KEYED_DATA.exists() else None
+    keyed_summary = keyed["summary"] if keyed else {"total": 0, "passed": 0, "failed": 0}
     checks = ev["checks"]
     pngs = sorted(SHOTS.glob("*.png"))
     hashes = [sha(p) for p in pngs]
@@ -63,9 +69,9 @@ def main() -> int:
     lines.append("# Final Hostile Acceptance Audit — local-browser-agent-platform")
     lines.append("")
     verdict = (
-        "**VERDICT: PASS — every check green.**"
-        if summary["failed"] == 0 and bf == 0
-        else f"**VERDICT: IN PROGRESS — {summary['failed']} audit checks and/or {bf} gates failing.**"
+        "**VERDICT: PASS — every check green (browser audit + M13 keyed battery + gates).**"
+        if summary["failed"] == 0 and bf == 0 and keyed_summary["failed"] == 0
+        else f"**VERDICT: IN PROGRESS — {summary['failed']} audit checks, {keyed_summary['failed']} keyed checks and/or {bf} gates failing.**"
     )
     lines.append(verdict)
     lines.append("")
@@ -115,7 +121,24 @@ def main() -> int:
         detail = (c.get("detail") or "").replace("|", "\\|")[:160]
         lines.append(f"| {c['name']} | {mark} | {detail} |")
     lines.append("")
-    lines.append("## 3. Gates battery")
+    lines.append("## 3. M13 keyed-server battery (LBAP_API_KEY enabled)")
+    lines.append("")
+    lines.append(
+        "Boots a SECOND live server with the auth gate ON (`tests/e2e/m13_keyed_audit.py`) and "
+        "proves the M13 defect fixes over real HTTP and the REAL `lbap` CLI: D1 cancel verb "
+        "(+ legacy PATCH 405), D6 archive.zip exact bytes (header AND `?key=`), D7 per-file/.har "
+        "media paths, D8 boot key, D19 honest qualification, D4/D17/D18/D27 CLI verbs and "
+        "collection lists (incl. loopback local-key resolution with NO env key)."
+    )
+    lines.append("")
+    lines.append("| check | result | detail |")
+    lines.append("| --- | --- | --- |")
+    for c in keyed.get("checks", []) if keyed else []:
+        mark = "PASS" if c["ok"] else "FAIL"
+        detail = (c.get("detail") or "").replace("|", "\\|")[:120]
+        lines.append(f"| [{c['section']}] {c['name']} | {mark} | {detail} |")
+    lines.append("")
+    lines.append("## 4. Gates battery")
     lines.append("")
     lines.append("| gate | result |")
     lines.append("| --- | --- |")
@@ -124,7 +147,7 @@ def main() -> int:
         lines.append(f"| {parts[1] if len(parts) > 1 else parts[0]} | {parts[0]} |")
     lines.append("")
     lines.append(
-        "## 4. Method (what makes this audit hostile)"
+        "## 5. Method (what makes this audit hostile)"
     )
     lines.append("")
     lines.append(
@@ -147,8 +170,8 @@ def main() -> int:
     )
     lines.append("")
     OUT.write_text("\n".join(lines) + "\n")
-    print(f"wrote {OUT} — audit {summary['passed']}/{summary['total']}, gates {bp}/{bp + bf}, {len(pngs)} PNGs ({distinct} distinct)")
-    return 0 if summary["failed"] == 0 and bf == 0 else 1
+    print(f"wrote {OUT} — audit {summary['passed']}/{summary['total']}, keyed {keyed_summary['passed']}/{keyed_summary['total']}, gates {bp}/{bp + bf}, {len(pngs)} PNGs ({distinct} distinct)")
+    return 0 if summary["failed"] == 0 and bf == 0 and keyed_summary["failed"] == 0 else 1
 
 
 if __name__ == "__main__":

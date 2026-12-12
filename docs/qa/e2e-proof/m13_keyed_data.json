@@ -1,0 +1,123 @@
+{
+  "checks": [
+    {
+      "section": "K1-boot-key",
+      "name": "GET /api/v1/local-api-key returns the minted key",
+      "ok": true,
+      "detail": "code=200"
+    },
+    {
+      "section": "K1-boot-key",
+      "name": "unauthenticated /api/v4 answers 401 under LBAP_API_KEY",
+      "ok": true,
+      "detail": "code=401"
+    },
+    {
+      "section": "K1-boot-key",
+      "name": "keyed /api/v4 answers 200",
+      "ok": true,
+      "detail": "code=200"
+    },
+    {
+      "section": "K2-upload",
+      "name": "multipart upload registers the file under the key",
+      "ok": true,
+      "detail": "code=200 b'{\"total\":1,\"uploaded\":[{\"contentType\":\"text/plain\",\"path\":\"outputs/m13.txt\",\"sha256\":\"d048d3ddf4da067e19f130c934a257ff46'"
+    },
+    {
+      "section": "K2-download",
+      "name": "per-file download (header key) HTTP 200 exact bytes",
+      "ok": true,
+      "detail": "code=200 bytes=26"
+    },
+    {
+      "section": "K2-download",
+      "name": "per-file download (?key= query) HTTP 200 exact bytes",
+      "ok": true,
+      "detail": "code=200 bytes=26"
+    },
+    {
+      "section": "K3-archive",
+      "name": "archive.zip (Download all) 200 + exact bytes, header and ?key=",
+      "ok": true,
+      "detail": "hdr_bytes=156 q_bytes=156"
+    },
+    {
+      "section": "K3-har",
+      "name": ".har media path accepts ?key= (not 401)",
+      "ok": true,
+      "detail": "code=404"
+    },
+    {
+      "section": "K4-cancel",
+      "name": "legacy PATCH /api/v4/runs/{id} is 405 (verb registration intact)",
+      "ok": true,
+      "detail": "code=405"
+    },
+    {
+      "section": "K4-cancel",
+      "name": "POST /api/v4/runs/{id}/cancel cancels the run (200, status=cancelled)",
+      "ok": true,
+      "detail": "code=200 status=cancelled"
+    },
+    {
+      "section": "K4-cancel",
+      "name": "cancel persists durably (run status reads cancelled)",
+      "ok": true,
+      "detail": "status=cancelled"
+    },
+    {
+      "section": "K5-qualify",
+      "name": "qualify persists reachable=false + honest fields for a dead endpoint",
+      "ok": true,
+      "detail": "code=200 keys=['error', 'latencyMs', 'probedAt', 'reachable']"
+    },
+    {
+      "section": "K6-cli",
+      "name": "lbap runs list authenticates (env key)",
+      "ok": true,
+      "detail": "rc=0 {\"hasMore\":false,\"nextCursor\":null,\"runs\":[{\"attachedFileIds\":[],\"contextLimit\":128000,\"createdAt\":\"2026-12-12T15:20:00."
+    },
+    {
+      "section": "K6-cli",
+      "name": "lbap sessions cost-cap PATCHes (was 405)",
+      "ok": true,
+      "detail": "rc=0 {\"maxCostUsd\":\"2.5000\",\"sessionId\":\"01a26ad6-eeb3-7511-b6f8-82a264190de0\"}\n"
+    },
+    {
+      "section": "K6-cli",
+      "name": "lbap integrations get reads the status endpoint (was 405)",
+      "ok": true,
+      "detail": "rc=0 {\"isConnected\":false,\"is_connected\":false,\"provider\":\"github\",\"status\":\"disconnected\"}\n"
+    },
+    {
+      "section": "K6-cli",
+      "name": "lbap workflows list returns the collection",
+      "ok": true,
+      "detail": "rc=0 {\"items\":[],\"totalItems\":0}\n"
+    },
+    {
+      "section": "K6-cli",
+      "name": "lbap teams list returns the collection",
+      "ok": true,
+      "detail": "rc=0 {\"items\":[],\"totalItems\":0}\n"
+    },
+    {
+      "section": "K6-cli",
+      "name": "lbap workspaces list returns the collection",
+      "ok": true,
+      "detail": "rc=0 {\"items\":[{\"archived\":false,\"createdAt\":\"2026-12-12T15:20:00.420528014+00:00\",\"id\":\"01a26ad6-eea4-71"
+    },
+    {
+      "section": "K6-cli",
+      "name": "loopback local-key resolution authenticates the CLI (no env)",
+      "ok": true,
+      "detail": "rc=0 {\"hasMore\":false,\"nextCursor\":null,\"runs\":[{\"attachedFileIds\":[],\"contextLimit\":128000,\"createdAt\":\"2026-12-12T15:20:00."
+    }
+  ],
+  "summary": {
+    "total": 19,
+    "passed": 19,
+    "failed": 0
+  }
+}

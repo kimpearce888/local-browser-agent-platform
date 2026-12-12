@@ -1,0 +1,6 @@
+PASS cargo fmt --all -- --check
+PASS cargo clippy --workspace -D warnings
+PASS python ruff check
+PASS ui lint
+PASS agent_status --strict
+PASS cargo test --workspace

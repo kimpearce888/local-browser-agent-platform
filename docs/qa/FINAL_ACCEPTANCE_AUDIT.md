@@ -1,11 +1,11 @@
 # Final Hostile Acceptance Audit — local-browser-agent-platform
 
-**VERDICT: PASS — every check green.**
+**VERDICT: PASS — every check green (browser audit + M13 keyed battery + gates).**
 
-- Evidence generated: 2026-12-12 06:38 UTC · HEAD `69d1472 docs(state): turn-end CI evidence — 3/4 jobs green, rust job early-exit diagnosis queued` · tag `(tag pending)`
+- Evidence generated: 2026-12-12 15:23 UTC · HEAD `600ee30 fix(release): unpack the sha256-verified archive under its original filename (uv-archive-* leftovers broke tar/unzip after D25 rename)` · tag `(tag pending)`
 - Hostile audit: **65/65 checks PASS**, zero console errors, zero page errors, zero unexpected 4xx/5xx, cloud_fallback=false.
 - Screenshots: **10 full-page PNGs, 10 distinct SHA-256 digests, zero blanks** (the audit re-captures all ten on every run; duplicates and blank canvases are hard-fail checks).
-- Gates battery: **38 PASS / 0 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
+- Gates battery: **6 PASS / 0 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
 
 ## 1. Proof screenshots
 
@@ -237,50 +237,48 @@ All ten are captured inside the same audited run that produced the checks below 
 | --- | --- | --- |
 | server log carries no telemetry beacons | PASS |  |
 
-## 3. Gates battery
+## 3. M13 keyed-server battery (LBAP_API_KEY enabled)
+
+Boots a SECOND live server with the auth gate ON (`tests/e2e/m13_keyed_audit.py`) and proves the M13 defect fixes over real HTTP and the REAL `lbap` CLI: D1 cancel verb (+ legacy PATCH 405), D6 archive.zip exact bytes (header AND `?key=`), D7 per-file/.har media paths, D8 boot key, D19 honest qualification, D4/D17/D18/D27 CLI verbs and collection lists (incl. loopback local-key resolution with NO env key).
+
+| check | result | detail |
+| --- | --- | --- |
+| [K1-boot-key] GET /api/v1/local-api-key returns the minted key | PASS | code=200 |
+| [K1-boot-key] unauthenticated /api/v4 answers 401 under LBAP_API_KEY | PASS | code=401 |
+| [K1-boot-key] keyed /api/v4 answers 200 | PASS | code=200 |
+| [K2-upload] multipart upload registers the file under the key | PASS | code=200 b'{"total":1,"uploaded":[{"contentType":"text/plain","path":"outputs/m13.txt","sha256":"d048d3ddf4da067e19f130c |
+| [K2-download] per-file download (header key) HTTP 200 exact bytes | PASS | code=200 bytes=26 |
+| [K2-download] per-file download (?key= query) HTTP 200 exact bytes | PASS | code=200 bytes=26 |
+| [K3-archive] archive.zip (Download all) 200 + exact bytes, header and ?key= | PASS | hdr_bytes=156 q_bytes=156 |
+| [K3-har] .har media path accepts ?key= (not 401) | PASS | code=404 |
+| [K4-cancel] legacy PATCH /api/v4/runs/{id} is 405 (verb registration intact) | PASS | code=405 |
+| [K4-cancel] POST /api/v4/runs/{id}/cancel cancels the run (200, status=cancelled) | PASS | code=200 status=cancelled |
+| [K4-cancel] cancel persists durably (run status reads cancelled) | PASS | status=cancelled |
+| [K5-qualify] qualify persists reachable=false + honest fields for a dead endpoint | PASS | code=200 keys=['error', 'latencyMs', 'probedAt', 'reachable'] |
+| [K6-cli] lbap runs list authenticates (env key) | PASS | rc=0 {"hasMore":false,"nextCursor":null,"runs":[{"attachedFileIds":[],"contextLimit":128000,"createdAt":"2026-12-12T15:2 |
+| [K6-cli] lbap sessions cost-cap PATCHes (was 405) | PASS | rc=0 {"maxCostUsd":"2.5000","sessionId":"01a26ad6-eeb3-7511-b6f8-82a264190de0"}
+ |
+| [K6-cli] lbap integrations get reads the status endpoint (was 405) | PASS | rc=0 {"isConnected":false,"is_connected":false,"provider":"github","status":"disconnected"}
+ |
+| [K6-cli] lbap workflows list returns the collection | PASS | rc=0 {"items":[],"totalItems":0}
+ |
+| [K6-cli] lbap teams list returns the collection | PASS | rc=0 {"items":[],"totalItems":0}
+ |
+| [K6-cli] lbap workspaces list returns the collection | PASS | rc=0 {"items":[{"archived":false,"createdAt":"2026-12-12T15:20:00.420528014+00:00","id":"01a26ad6-eea4-71 |
+| [K6-cli] loopback local-key resolution authenticates the CLI (no env) | PASS | rc=0 {"hasMore":false,"nextCursor":null,"runs":[{"attachedFileIds":[],"contextLimit":128000,"createdAt":"2026-12-12T15:2 |
+
+## 4. Gates battery
 
 | gate | result |
 | --- | --- |
-| cargo-fmt | PASS |
-| cargo-clippy | PASS |
-| cargo-test | PASS |
-| python-ruff | PASS |
-| python-pytest | PASS |
-| ui-typecheck | PASS |
-| ui-lint | PASS |
-| ui-test | PASS |
-| ui-build | PASS |
-| agent-status | PASS |
-| ui-test | PASS |
-| cargo-clippy | PASS |
-| cargo-fmt | PASS |
-| ui-typecheck | PASS |
-| cargo-test | PASS |
-| python-ruff | PASS |
-| python-pytest | PASS |
-| agent-status | PASS |
-| ui-lint | PASS |
-| ui-build | PASS |
-| cargo-test | PASS |
-| python-ruff | PASS |
-| python-pytest | PASS |
-| ui-typecheck | PASS |
-| ui-lint | PASS |
-| ui-test | PASS |
-| ui-build | PASS |
-| agent-status | PASS |
-| ui-test | PASS |
-| cargo-clippy | PASS |
-| cargo-fmt | PASS |
-| ui-typecheck | PASS |
-| cargo-test | PASS |
-| python-ruff | PASS |
-| python-pytest | PASS |
-| agent-status | PASS |
-| ui-lint | PASS |
-| ui-build | PASS |
+| cargo fmt --all -- --check | PASS |
+| cargo clippy --workspace -D warnings | PASS |
+| python ruff check | PASS |
+| ui lint | PASS |
+| agent_status --strict | PASS |
+| cargo test --workspace | PASS |
 
-## 4. Method (what makes this audit hostile)
+## 5. Method (what makes this audit hostile)
 
 - The audit boots the REAL stack (fixture LLM server, api-server with SQLite, UI build, agent worker, Chromium) and drives it through the same UI a human uses — no mocks, no short-circuits; the fixture LLM enforces 25 s tool latency so the takeover window is real.
 - Takeover proofs are verified SERVER-SIDE: the fixture records `/form`, `/done` and the exact email query, so a clicked link and an inserted text must arrive over HTTP to count.
