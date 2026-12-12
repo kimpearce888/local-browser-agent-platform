@@ -42,6 +42,10 @@ mod transport {
     pub type Stream = std::os::unix::net::UnixStream;
     pub type Raw = Stream;
 
+    pub fn bind(path: &Path) -> std::io::Result<Listener> {
+        Listener::bind(path)
+    }
+
     pub fn dial(path: &Path) -> std::io::Result<Stream> {
         Stream::connect(path)
     }
@@ -480,7 +484,10 @@ pub fn serve(cfg: NetdConfig) -> Result<(), String> {
     if path.exists() {
         let _ = std::fs::remove_file(&path);
     }
-    let listener = Listener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
+    // transport::bind, NOT Listener::bind: the Windows transport binds an
+    // EPHEMERAL loopback TCP endpoint and publishes `tcp:127.0.0.1:<port>`
+    // into the endpoint file (TcpListener::bind cannot take a PathBuf).
+    let listener = transport::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     let cfg = Arc::new(cfg);
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
