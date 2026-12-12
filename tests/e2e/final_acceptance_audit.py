@@ -911,7 +911,11 @@ def main() -> int:
         rows: list[str] = []
         for _ in range(30):
             ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
-            rows = [ln for ln in ps.stdout.splitlines() if "chrome-linux64/chrome" in ln]
+            rows = [
+                ln for ln in ps.stdout.splitlines()
+                if "chrome-linux64/chrome" in ln and "final_acceptance_audit" not in ln
+                and "shell-snapshots" not in ln
+            ]
             zombies = len([ln for ln in rows if ln.split()[1].startswith("Z")])
             alive = [ln for ln in rows if not ln.split()[1].startswith("Z")]
             if not alive:
@@ -928,19 +932,29 @@ def main() -> int:
         # SIGKILL can't reap a process stuck in an uninterruptible syscall
         # instantly — loop the re-snapshot until the tree is gone (or report
         # the stragglers' cmdlines so the check detail names them).
+        # Self-match guard: the invoking wrapper's `bash -c` cmdline embeds
+        # the M8_CHROMIUM path (and this audit's name) — it is not a Chrome
+        # process (run 49's lone "survivor" was the shell snapshot wrapper).
+        def is_own_wrapper(ln: str) -> bool:
+            return "final_acceptance_audit" in ln or "shell-snapshots" in ln
+
         for _ in range(3):
             subprocess.run(["pkill", "-9", "-f", "chrome-linux64/chrome"], check=False)
             subprocess.run(["pkill", "-9", "-f", "host_worker"], check=False)
             time.sleep(5)
             ps = subprocess.run(["ps", "-eo", "pid,stat,args"], capture_output=True, text=True)
-            rows = [ln for ln in ps.stdout.splitlines() if "chrome-linux64/chrome" in ln]
+            rows = [
+                ln for ln in ps.stdout.splitlines()
+                if "chrome-linux64/chrome" in ln and not is_own_wrapper(ln)
+            ]
             zombies = len([ln for ln in rows if ln.split()[1].startswith("Z")])
             orphans = [
                 ln for ln in rows
                 if "chrome-linux64/chrome" in ln and not ln.split()[1].startswith("Z")
             ]
             workers = [ln for ln in ps.stdout.splitlines()
-                       if "host_worker" in ln and "defunct" not in ln]
+                       if "host_worker" in ln and "defunct" not in ln
+                       and not is_own_wrapper(ln)]
             if not orphans and not workers:
                 break
         check("S8-orphan", "0 live Chrome processes after shutdown", len(orphans) == 0,
