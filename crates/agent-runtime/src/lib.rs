@@ -7,10 +7,10 @@
 pub mod clamp;
 pub mod discovery;
 pub mod ipc;
-#[cfg(unix)]
+// M12-01 dual transport: UDS on Unix, ephemeral loopback TCP + endpoint
+// file on Windows — platform branches are gated INSIDE the modules.
 pub mod ipc_server;
 pub mod providers;
-#[cfg(unix)]
 pub mod session_handler;
 pub mod slot_scheduler;
 
@@ -20,9 +20,6 @@ pub use discovery::{
     DiscoveryError, ResolvedModelSpec,
 };
 pub use ipc::{FrameDecoder, IpcError, PROTOCOL_NAME};
-#[cfg(unix)]
 pub use ipc_server::{IpcServerError, ServedOutcome, SessionHandler, SessionIpcServer};
 pub use providers::{default_ports, ProviderKind};
-#[cfg(unix)]
-pub use session_handler::StorageSessionHandler;
-pub use session_handler::{set_event_hook, PinnedRunHandler};
+pub use session_handler::{set_event_hook, PinnedRunHandler, StorageSessionHandler};
