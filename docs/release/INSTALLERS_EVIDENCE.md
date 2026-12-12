@@ -34,3 +34,22 @@ All four assets are real attached binaries, each well above the 5 MB floor.
 ## Downstream consumers
 
 The desktop shell bundles the control plane in-process (`127.0.0.1:8674`, ephemeral fallback), auto-provisions Python 3.12 + the bundled worker on first launch via the pinned uv sidecar (`apps/desktop/binaries/uv-<target>`), and serves the React Studio from `ui/dist`.
+
+## v2.0.1 (M13 — released 2026-12-12)
+
+Release: https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.1
+Build: tag push `v2.0.1` → `release-installers.yml` run 48992680555 — **3/3 OS jobs GREEN** (macOS aarch64 dmg, Windows nsis, Ubuntu appimage+deb), each hard-verifying the pinned uv sidecar's official SHA-256 before unpacking (D25) and carrying the provisioner fixes (D3).
+
+Verified via GitHub API (release `LBAP v2.0.1 — native installers`, draft=false):
+
+| asset | size |
+| --- | --- |
+| LBAP_2.0.1_aarch64.dmg | 27.80 MB |
+| LBAP_2.0.1_amd64.AppImage | 107.51 MB |
+| LBAP_2.0.1_amd64.deb | 32.36 MB |
+| LBAP_2.0.1_x64-setup.exe | 20.25 MB |
+
+Pre-release proofs at tag point (commit a44ea7c): CI 5/5 GREEN (incl. the new
+`desktop-shell` compile check), `release_gate.py` exit 0 (6/6 steps, `lbap version`
+= 2.0.1 in the extracted-deb smoke), hostile audit 65/65 + M13 keyed-server
+battery 19/19 (`docs/qa/FINAL_ACCEPTANCE_AUDIT.md` VERDICT: PASS).
