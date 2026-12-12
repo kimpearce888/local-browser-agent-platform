@@ -20,7 +20,8 @@ pub mod nss;
 pub mod profile;
 pub mod profile_manager;
 pub mod recording;
-#[cfg(unix)]
+// Portable: POSIX process groups on Unix, taskkill /F /T +
+// CREATE_NEW_PROCESS_GROUP twins on Windows (gated inside the module).
 pub mod supervisor;
 
 pub use cdp::{

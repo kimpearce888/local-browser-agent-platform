@@ -83,7 +83,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use transport::{Listener, Raw, Stream};
+use transport::{Raw, Stream};
 
 pub const PROTOCOL: &str = "lbap.netd.v1";
 
