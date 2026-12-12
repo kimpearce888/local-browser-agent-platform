@@ -176,3 +176,9 @@ Legend: `[ ]` Not started | `[~]` In progress | `[x]` Verified complete (must ex
 - [x] S5 fill hardening — the full 65-check battery now runs to the end (60/65).
 - [ ] **NEXT: 5 FAILs** — (a) share capability URL 401 regression in the api-server share route (capability token = the credential; no API key needed; revoked -> 404 not 401); (b) audit finally must pkill chrome + host_worker before the orphan count. Then audit 48 -> 65/65.
 - [ ] **GATE 4**: gates battery -> docs/qa/FINAL_ACCEPTANCE_AUDIT.md (10 distinct inline PNGs) -> README hero -> push -> `python3 scripts/git_sync.py --tag v2.0.0-verified` -> CI check.
+
+## Hostile Audit TURN 6 state
+- [x] AUDIT FULLY GREEN: run 51 EXIT 0, 65/65 checks, zero console/page/4xx errors — evidence committed.
+- [x] Share capability-URL 401 regression FIXED (product); recordings ?key= playback FIXED (product); orphan self-match guard FIXED.
+- [ ] **NEXT: 1 gate** — cargo-test flake `slow_subscriber_lags_honestly_while_acks_continue` (multiplexer.rs:715): barrier-sync before the Lagged assert or retry-with-backoff; battery rollup dedupe (keep LAST per gate); battery round 4 -> 10/10.
+- [ ] **GATE 4 final**: gen_final_acceptance_doc.py -> 10 inline PNGs verified -> push -> `git_sync.py --tag v2.0.0-verified` -> CI -> STOP banner.
