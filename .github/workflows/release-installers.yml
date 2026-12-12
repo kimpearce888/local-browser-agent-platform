@@ -59,7 +59,7 @@ jobs:
             x86_64-pc-windows-msvc)  uv_target="x86_64-pc-windows-msvc"; uv_suffix="zip" ;;
             x86_64-unknown-linux-gnu) uv_target="x86_64-unknown-linux-gnu"; uv_suffix="tar.gz" ;;
           esac
-          url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_target}-${uv_suffix}"
+          url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_target}.${uv_suffix}"
           echo "downloading $url"
           curl -sSL --fail -o "uv-archive-${uv_suffix}" "$url"
           if [ "$uv_suffix" = "zip" ]; then
@@ -68,8 +68,8 @@ jobs:
             rm -f "uv-archive-${uv_suffix}"
           else
             tar -xzf "uv-archive-${uv_suffix}"
-            mv uv "apps/desktop/binaries/uv-${{ matrix.target }}"
-            rm -f "uv-archive-${uv_suffix}"
+            mv "uv-${uv_target}/uv" "apps/desktop/binaries/uv-${{ matrix.target }}"
+            rm -rf "uv-archive-${uv_suffix}" "uv-${uv_target}"
           fi
           ls -la apps/desktop/binaries/
 
