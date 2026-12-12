@@ -179,10 +179,22 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, msg: &Value) -> std:
     writer.write_all(&bytes).await
 }
 
-/// Extract-and-verify the connecting process's UID via `SO_PEERCRED`.
-/// Unix-only defense-in-depth; on Windows the ephemeral loopback
-/// endpoint + one-time token are the whole credential story.
-#[cfg(unix)]
+/// Extract-and-verify the connecting process's UID (Unix defense-in-depth;
+/// on Windows the ephemeral loopback endpoint + one-time token are the
+/// whole credential story). macOS exposes the peer UID via `getpeereid`;
+/// Linux/BSDs via `SO_PEERCRED` (`ucred` does not exist on apple targets).
+#[cfg(target_os = "macos")]
+fn peer_uid_is_self(stream: &StdUnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let fd = stream.as_raw_fd();
+    unsafe {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        libc::getpeereid(fd, &mut uid, &mut gid) == 0 && uid == libc::getuid()
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn peer_uid_is_self(stream: &StdUnixStream) -> bool {
     use std::os::fd::AsRawFd;
     unsafe {

@@ -15,6 +15,10 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+// `path`/`get_webview_window`/`app_handle`/`default_window_icon` all come
+// from the `Manager` trait — it must be in scope at every call site.
+use tauri::Manager;
+
 /// The default control-plane port (PSD §3.4 loopback-first).
 pub const DEFAULT_PORT: u16 = 8_674;
 
@@ -42,15 +46,11 @@ async fn spawn_control_plane(data_root: PathBuf) -> Result<SocketAddr, String> {
     {
         Ok(bound) => Ok(bound),
         Err(first) => {
-            api_server::spawn_serve_with(
-                SocketAddr::from(([127, 0, 0, 1], 0)),
-                data_root,
-                false,
-            )
-            .await
-            .map_err(|second| {
-                format!("control plane bind failed (8674: {first}, ephemeral: {second})")
-            })
+            api_server::spawn_serve_with(SocketAddr::from(([127, 0, 0, 1], 0)), data_root, false)
+                .await
+                .map_err(|second| {
+                    format!("control plane bind failed (8674: {first}, ephemeral: {second})")
+                })
         }
     }
 }
@@ -86,7 +86,7 @@ pub fn run() {
             // exits the app (and with it, the in-process control plane).
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 window.app_handle().exit(0);
-                api.prevent_exit();
+                api.prevent_close();
             }
         })
         .run(tauri::generate_context!())
@@ -98,15 +98,17 @@ fn build_tray(handle: tauri::AppHandle) -> Result<(), tauri::Error> {
     use tauri::{
         menu::{Menu, MenuItem},
         tray::TrayIconBuilder,
-        Manager,
     };
     let open = MenuItem::with_id(&handle, "open", "Open LBAP", true, None::<&str>)?;
     let quit = MenuItem::with_id(&handle, "quit", "Quit LBAP", true, None::<&str>)?;
     let menu = Menu::with_items(&handle, &[&open, &quit])?;
     let _tray = TrayIconBuilder::with_id("lbap-tray")
-        .icon(handle.default_window_icon().cloned().unwrap_or_else(|| {
-            tauri::image::Image::new(&[0u8; 4], 1, 1)
-        }))
+        .icon(
+            handle
+                .default_window_icon()
+                .cloned()
+                .unwrap_or_else(|| tauri::image::Image::new(&[0u8; 4], 1, 1)),
+        )
         .tooltip("Local Browser Agent Platform")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -119,6 +121,6 @@ fn build_tray(handle: tauri::AppHandle) -> Result<(), tauri::Error> {
             "quit" => app.exit(0),
             _ => {}
         })
-        .build(handle)?;
+        .build(&handle)?;
     Ok(())
 }

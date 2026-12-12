@@ -63,9 +63,11 @@ jobs:
           echo "downloading $url"
           curl -sSL --fail -o "uv-archive-${uv_suffix}" "$url"
           if [ "$uv_suffix" = "zip" ]; then
-            unzip -o -j "uv-archive-${uv_suffix}" "*/uv.exe" -d apps/desktop/binaries
-            mv apps/desktop/binaries/uv.exe "apps/desktop/binaries/uv-${{ matrix.target }}.exe"
-            rm -f "uv-archive-${uv_suffix}"
+            # windows runners have no unzip in git-bash; Expand-Archive
+            # always exists. The zip is FLAT (uv.exe at top level).
+            powershell.exe -NoProfile -Command "Expand-Archive -Path 'uv-archive-${uv_suffix}' -DestinationPath 'uv-zip-extract' -Force"
+            mv "uv-zip-extract/uv.exe" "apps/desktop/binaries/uv-${{ matrix.target }}.exe"
+            rm -rf "uv-archive-${uv_suffix}" "uv-zip-extract"
           else
             tar -xzf "uv-archive-${uv_suffix}"
             mv "uv-${uv_target}/uv" "apps/desktop/binaries/uv-${{ matrix.target }}"
