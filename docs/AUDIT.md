@@ -68,9 +68,9 @@ Every row is a full wiring chain: client (UI/CLI/MCP) → HTTP route → handler
 
 | # | Finding | Evidence | Impact |
 |---|---|---|---|
-| **B1** | **UI proxy CRUD points at non-existent routes**: UI calls `GET/POST /api/v4/proxies`, `DELETE /api/v4/proxies/{id}`, `POST /api/v4/proxies/{id}/health` (`ui/src/api.ts:267-273`); backend serves ONLY `/api/v4/proxies/providers`, `/providers/{provider_id}` (PATCH/DELETE), `/providers/{provider_id}/health` (`v4.rs:202-211`) | grep: zero `.route(` lines match plain `/proxies` | the Configuration → Proxies panel 404s on list/create/delete/health; **fix: align UI to the provider routes (or add the CRUD aliases)** |
-| **B2** | **`core/` empty leftover directory** at repo root | `ls core/` empty | cosmetic; remove |
-| **B3** | **Stale route-table doc-comments** | `v4.rs:13-14` still says "share is 501 until M2-07; browser proxy updates are 501 until M2-06" — both are implemented | documentation drift only |
+| **B1** | **UI proxy CRUD points at non-existent routes**: UI calls `GET/POST /api/v4/proxies`, `DELETE /api/v4/proxies/{id}`, `POST /api/v4/proxies/{id}/health` (`ui/src/api.ts:267-273`); backend serves ONLY `/api/v4/proxies/providers`, `/providers/{provider_id}` (PATCH/DELETE), `/providers/{provider_id}/health` (`v4.rs:202-211`) | grep: zero `.route(` lines match plain `/proxies` | the Configuration → Proxies panel 404s on list/create/delete/health; **fix: align UI to the provider routes (or add the CRUD aliases)** — **FIXED in v2.0.3**: UI repointed to the provider routes (list reads `items`, health POSTs `{}` for the Json extractor), verified by `scripts/route_contract.py` (61 UI routes, 0 missing) and the e2e proxy CRUD check |
+| **B2** | **`core/` empty leftover directory** at repo root | `ls core/` empty | cosmetic; remove — **FIXED in v2.0.3** (169 MB untracked coredump deleted; it was never in git) |
+| **B3** | **Stale route-table doc-comments** | `v4.rs:13-14` still says "share is 501 until M2-07; browser proxy updates are 501 until M2-06" — both are implemented | documentation drift only — **FIXED in v2.0.3** (comment now states both are implemented; `stripe-link`/`authorize` 501 wording kept, still true) |
 
 **Explicit non-findings (checked, clean):** no orphan UI components (all 6 views + Inspector/overlay/modals imported), no dead binaries (4 shipped: `lbap-api-server`, `lbap`, `mcp-cli`, desktop), no fixture routes in the production router (fixture UUIDs are test-only), `#[allow(dead_code)]` / `todo!()` / `unimplemented!()` zero in production paths, zero-stub gate green.
 
@@ -78,13 +78,13 @@ Every row is a full wiring chain: client (UI/CLI/MCP) → HTTP route → handler
 
 Priority-ordered, each traceable to a finding above:
 
-1. **[P0] Fix B1 — proxy UI↔API contract**: repoint `ui/src/api.ts` proxy functions to `/api/v4/proxies/providers` (and provider-scoped health/delete), then add a vitest asserting the exact paths. *Blocks the Proxies panel.*
-2. **[P1] Expose `fill-credential`**: add a CLI verb + MCP tool (`lbap_session_fill_credential`) and a Studio takeover-adjacent action; keep domain-binding rules.
-3. **[P2] Cost model completion**: wire search/browser/proxy usage into `searchCostUsd/browserCostUsd/proxyCostUsd` (data already flows through usage totals; keep `0.0` only when truly unused).
-4. **[P2] ZDR surface**: decide — either add Configuration-section controls calling `/api/v1/zdr/*`, or remove the routes from the public contract.
-5. **[P2] Payments decision**: either implement wallet linking behind `stripe-link` or rename the endpoint/response to `walletStatus` to stop implying Stripe integration.
-6. **[P3] Hygiene**: delete empty `core/`; refresh stale doc-comments in `v4.rs:13-14`; add a routing-contract test that parses all `api.ts` paths and asserts each exists in the Rust router (would have caught B1 mechanically).
-7. **[P3] Default challenge solver**: bundle a no-op/automated solver profile so `handoff` isn't the only resolution path out of the box.
+1. **[P0] Fix B1 — proxy UI↔API contract**: repoint `ui/src/api.ts` proxy functions to `/api/v4/proxies/providers` (and provider-scoped health/delete), then add a vitest asserting the exact paths. *Blocks the Proxies panel.* — **DONE v2.0.3** (repointed + `scripts/route_contract.py` contract guard wired into the CI `agent-hygiene` job).
+2. **[P1] Expose `fill-credential`**: add a CLI verb + MCP tool (`lbap_session_fill_credential`) and a Studio takeover-adjacent action; keep domain-binding rules. — **DONE v2.0.3** (`lbap sessions fill-credential --secret-id …`, MCP tool `lbap_session_fill_credential`, Studio Browser pane "Fill credential" popover; vault values never reach CLI/MCP/UI output).
+3. **[P2] Cost model completion**: wire search/browser/proxy usage into `searchCostUsd/browserCostUsd/proxyCostUsd` (data already flows through usage totals; keep `0.0` only when truly unused). *(still open — future release)*
+4. **[P2] ZDR surface**: decide — either add Configuration-section controls calling `/api/v1/zdr/*`, or remove the routes from the public contract. — **DONE v2.0.3** (Diagnostics tab: ZDR status card + "Run maintenance" button).
+5. **[P2] Payments decision**: either implement wallet linking behind `stripe-link` or rename the endpoint/response to `walletStatus` to stop implying Stripe integration. — **DECIDED v2.0.3**: keep `stripe-link` untouched — it is part of the vendored Cloud V4 compat contract asserted by `tests/v4_compat.rs` ("get /stripe-link"); it reports honest local state (nothing connected).
+6. **[P3] Hygiene**: delete empty `core/`; refresh stale doc-comments in `v4.rs:13-14`; add a routing-contract test that parses all `api.ts` paths and asserts each exists in the Rust router (would have caught B1 mechanically). — **DONE v2.0.3** (all three; the contract test runs in CI).
+7. **[P3] Default challenge solver**: bundle a no-op/automated solver profile so `handoff` isn't the only resolution path out of the box. *(still open — future release)*
 
 ---
 

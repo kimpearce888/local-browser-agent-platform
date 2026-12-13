@@ -10,8 +10,8 @@
 //!   extensions/feedback are REAL backed stores.
 //! - integrations/stripe-link report the true local state (nothing is
 //!   connected); `authorize` is 501 until provider OAuth exists.
-//! - share is 501 until M2-07 (capability URLs); browser proxy updates
-//!   are 501 until M2-06 (proxy providers).
+//! - share (capability URLs, M2-07) and browser proxy updates (M2-06
+//!   proxy providers) are implemented and REAL backed stores.
 //! - compact records a durable compact_requested event and answers
 //!   `requested: true` — actual context compaction arrives with the
 //!   agent loop (M3).

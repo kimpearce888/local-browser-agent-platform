@@ -425,7 +425,7 @@ function ProxiesTab({ toast }: { toast: (m: string) => void }) {
   const load = useCallback(async () => {
     try {
       const doc = await api.proxies();
-      setRows((doc.proxies ?? doc.providers ?? []) as Array<Record<string, unknown>>);
+      setRows((doc.items ?? doc.providers ?? []) as Array<Record<string, unknown>>);
     } catch {
       setRows([]);
     }
@@ -470,6 +470,7 @@ function ProxiesTab({ toast }: { toast: (m: string) => void }) {
                 <RefreshCw size={12} /> Health check
               </button>
               <button
+                aria-label="Delete proxy"
                 className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-muted hover:bg-pill"
                 onClick={async () => {
                   try {
@@ -1182,15 +1183,63 @@ function ApprovalsSecretsTab({ toast }: { toast: (m: string) => void }) {
 
 function DiagnosticsTab() {
   const [doc, setDoc] = useState<Record<string, unknown> | null>(null);
+  // ZDR (v1, wired v2.0.3): honest SQLite hygiene status + maintenance.
+  const [zdr, setZdr] = useState<Record<string, unknown> | null>(null);
+  const [maintRunning, setMaintRunning] = useState(false);
+  const [maintNote, setMaintNote] = useState<string | null>(null);
   useEffect(() => {
     void api.diagnostics().then(setDoc).catch(() => setDoc(null));
+    void api
+      .zdrStatus()
+      .then((d) => setZdr((d.zdr ?? d) as Record<string, unknown>))
+      .catch(() => setZdr(null));
   }, []);
+  const runMaintenance = async () => {
+    setMaintRunning(true);
+    setMaintNote(null);
+    try {
+      const r = await api.zdrMaintenance();
+      const ok = r.ok !== false;
+      setMaintNote(
+        ok
+          ? "maintenance complete — WAL checkpointed, temp worker files removed"
+          : `maintenance reported a problem: ${JSON.stringify(r.report ?? r)}`,
+      );
+      const d = await api.zdrStatus();
+      setZdr((d.zdr ?? d) as Record<string, unknown>);
+    } catch (e) {
+      setMaintNote(`maintenance failed: ${String(e)}`);
+    } finally {
+      setMaintRunning(false);
+    }
+  };
   return (
     <div>
       <h1 className="mb-3 text-[18px] font-semibold">Diagnostics</h1>
-      <pre className="thin-scroll max-h-[60vh] overflow-auto rounded-2xl border border-hairline bg-surface px-4 py-3 text-[12px] leading-relaxed">
+      <pre className="thin-scroll max-h-[40vh] overflow-auto rounded-2xl border border-hairline bg-surface px-4 py-3 text-[12px] leading-relaxed">
         {doc ? JSON.stringify(doc, null, 2) : "loading…"}
       </pre>
+      <div className="mt-4 rounded-2xl border border-hairline p-4">
+        <h2 className="mb-1 text-[14px] font-semibold">Zero Data Retention</h2>
+        <p className="mb-3 text-[12.5px] text-muted">
+          SQLite hygiene, live: page counts, freelist and WAL size. &ldquo;Run
+          maintenance&rdquo; checkpoints the WAL and removes temp worker files in
+          place.
+        </p>
+        <pre className="thin-scroll max-h-44 overflow-auto rounded-xl border border-hairline bg-surface px-3 py-2 text-[11.5px]">
+          {zdr ? JSON.stringify(zdr, null, 2) : "loading…"}
+        </pre>
+        <div className="mt-3 flex items-center gap-3">
+          <button
+            disabled={maintRunning}
+            className="rounded-lg bg-ink px-3 py-1.5 text-[12.5px] font-medium text-white hover:bg-black disabled:opacity-40"
+            onClick={() => void runMaintenance()}
+          >
+            {maintRunning ? "Running…" : "Run maintenance"}
+          </button>
+          {maintNote && <span className="text-[11.5px] text-muted">{maintNote}</span>}
+        </div>
+      </div>
       <p className="mt-3 text-[12.5px] text-muted">
         Zero-telemetry status: the deny list blocks every known analytics
         endpoint; nothing leaves this machine.

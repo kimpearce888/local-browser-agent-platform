@@ -263,14 +263,25 @@ export const api = {
   deleteProfile: (id: string) =>
     req<unknown>(`/api/v4/profiles/${id}`, { method: "DELETE" }),
 
-  // Proxy providers + stealth descriptor.
-  proxies: () => req<{ proxies?: unknown[]; providers?: unknown[] }>("/api/v4/proxies"),
+  // Proxy providers + stealth descriptor (M7-04 provider registry —
+  // routes MUST match crates/api-server v4.rs; guarded by
+  // scripts/route_contract.py in CI).
+  proxies: () => req<{ items?: unknown[]; providers?: unknown[] }>("/api/v4/proxies/providers"),
   createProxy: (body: Record<string, unknown>) =>
-    req<unknown>("/api/v4/proxies", { method: "POST", body: JSON.stringify(body) }),
-  checkProxyHealth: (id: string) =>
-    req<unknown>(`/api/v4/proxies/${id}/health`, { method: "POST" }),
+    req<unknown>("/api/v4/proxies/providers", { method: "POST", body: JSON.stringify(body) }),
+  updateProxy: (id: string, body: Record<string, unknown>) =>
+    req<unknown>(`/api/v4/proxies/providers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  checkProxyHealth: (id: string, targetUrl?: string) =>
+    req<unknown>(`/api/v4/proxies/providers/${id}/health`, {
+      method: "POST",
+      // The handler extracts Json — an empty `{}` body is required.
+      body: JSON.stringify(targetUrl ? { targetUrl } : {}),
+    }),
   deleteProxy: (id: string) =>
-    req<unknown>(`/api/v4/proxies/${id}`, { method: "DELETE" }),
+    req<unknown>(`/api/v4/proxies/providers/${id}`, { method: "DELETE" }),
   stealth: () => req<Record<string, unknown>>("/api/v4/stealth"),
 
   // Extensions (MV3 ZIP upload).
@@ -355,4 +366,21 @@ export const api = {
     }),
   deleteSecret: (id: string) =>
     req<unknown>(`/api/v1/secrets/${id}`, { method: "DELETE" }),
+
+  // Domain-bound credential fill broker (v2.0.3): the backend reads the
+  // secret from the vault and types it into the live page natively — the
+  // value never reaches the UI, the LLM or the network log.
+  fillCredential: (sessionId: string, secretId: string, selector?: string) =>
+    req<unknown>(`/api/v4/sessions/${sessionId}/fill-credential`, {
+      method: "POST",
+      body: JSON.stringify(selector ? { secretId, selector } : { secretId }),
+    }),
+
+  // Zero Data Retention (v1): honest SQLite hygiene status + maintenance.
+  zdrStatus: () =>
+    req<{ ok?: boolean; zdr?: Record<string, unknown> }>("/api/v1/zdr/status"),
+  zdrMaintenance: () =>
+    req<{ ok?: boolean; report?: Record<string, unknown> }>("/api/v1/zdr/maintenance", {
+      method: "POST",
+    }),
 };

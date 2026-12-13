@@ -20,6 +20,8 @@ jobs:
           python-version: "3.12"
       - name: Run strict agent status & stub gate
         run: python3 scripts/agent_status.py --strict
+      - name: UI⇄Rust route-contract guard (v2.0.3, B1 regression test)
+        run: python3 scripts/route_contract.py
       - name: Check no leaked secrets or sandbox junk
         run: python3 scripts/git_sync.py --check-only
 

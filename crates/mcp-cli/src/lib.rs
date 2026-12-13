@@ -427,6 +427,18 @@ pub enum SessionsCmd {
         #[arg(long)]
         active: String,
     },
+    /// Domain-bound credential fill (`POST .../fill-credential`).
+    ///
+    /// The broker reads the secret straight from the local vault and
+    /// types it into the live page natively — the value never appears in
+    /// CLI output, MCP responses or the LLM context.
+    FillCredential {
+        id: String,
+        #[arg(long = "secret-id")]
+        secret_id: String,
+        #[arg(long)]
+        selector: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -780,6 +792,21 @@ pub fn execute(client: &ApiClient, command: &Command) -> Result<Value, CliError>
                 &format!("/api/v4/sessions/{id}/queue/{message_id}"),
                 None,
             ),
+            SessionsCmd::FillCredential {
+                id,
+                secret_id,
+                selector,
+            } => {
+                let mut body = serde_json::json!({ "secretId": secret_id });
+                if let Some(sel) = selector {
+                    body["selector"] = serde_json::Value::String(sel.to_string());
+                }
+                client.request(
+                    "POST",
+                    &format!("/api/v4/sessions/{id}/fill-credential"),
+                    Some(&body),
+                )
+            }
             SessionsCmd::ShareGet { id } => {
                 client.request("GET", &format!("/api/v4/sessions/{id}/share"), None)
             }

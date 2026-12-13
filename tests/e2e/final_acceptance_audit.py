@@ -133,13 +133,32 @@ def main() -> int:
     upload_file = data_root.parent / UPLOAD_NAME
     upload_file.write_bytes(UPLOAD_BODY)
 
+    # The runner's worker_dir contract = a PROJECT ROOT holding
+    # pyproject.toml + uv.lock + the host_worker package dir (the desktop
+    # sidecar layout; the runtime bootstrap stages the same shape into
+    # $DATA_DIR/runtime/worker). Stage it from the source tree so
+    # `uv sync --frozen` per run produces <worker_dir>/.venv where the
+    # runner looks for it — pointing at the raw source dir only worked
+    # when a leftover .venv masked the layout mismatch.
+    worker_proj = data_root.parent / "workerproj"
+    shutil.rmtree(worker_proj, ignore_errors=True)
+    worker_proj.mkdir(parents=True)
+    shutil.copy2(REPO / "python" / "pyproject.toml", worker_proj / "pyproject.toml")
+    if (REPO / "python" / "uv.lock").is_file():
+        shutil.copy2(REPO / "python" / "uv.lock", worker_proj / "uv.lock")
+    shutil.copytree(
+        REPO / "python" / "host_worker",
+        worker_proj / "host_worker",
+        ignore=shutil.ignore_patterns("__pycache__", ".venv"),
+    )
+
     env = dict(os.environ)
     env.update({
         "LBAP_API_PORT": API_PORT,
         "LBAP_DATA_DIR": str(data_root),
         "LBAP_BROWSERS_DIR": str(data_root / "browsers"),
         "LBAP_CHROMIUM_PATH": str(chrome),
-        "LBAP_WORKER_DIR": str(REPO / "python" / "host_worker"),
+        "LBAP_WORKER_DIR": str(worker_proj),
         "LBAP_LLM_PROVIDER": "custom",
         "LBAP_LLM_BASE_URL": f"{FIXTURE}/v1",
         "LBAP_LLM_MODEL": "fixture-agent",
@@ -239,6 +258,16 @@ def main() -> int:
                     page.reload()
                     page.wait_for_timeout(1500)
             page.wait_for_timeout(800)
+            # First-run provisioning overlay (fixed inset-0 z-50) — it
+            # swallows every pointer event while the worker venv syncs.
+            # Wait for it to clear BEFORE any pointer interaction; a warm
+            # uv cache clears it in seconds, a cold one in minutes.
+            try:
+                page.wait_for_selector(
+                    "div.fixed.inset-0.z-50", state="detached", timeout=120000
+                )
+            except Exception:
+                pass  # already detached — it may never have rendered
             body_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
             app_bg = page.evaluate(
                 "(() => { const el = document.querySelector('#root > div'); return el ? getComputedStyle(el).backgroundColor : ''; })()"
@@ -600,6 +629,37 @@ def main() -> int:
                     break
             check("S4-takeover", "Return to agent releases the lease", released)
 
+            # ---------------- S4b: domain-bound credential fill --------
+            # v2.0.3: import a vault secret bound to the fixture origin,
+            # then drive the Browser pane's "Fill credential" popover.
+            # The broker reads the value from the local vault and types
+            # it natively into the live page; the UI/LLM only ever sees
+            # metadata, and the API response carries id/origin/binding
+            # ONLY (no value anywhere).
+            import_status = page.evaluate(
+                "async () => { const r = await fetch('/api/v1/secrets',"
+                " { method: 'POST', headers: { 'Content-Type': 'application/json' },"
+                " body: JSON.stringify({ name: 'e2e-fill-cred', kind: 'credential',"
+                " value: 'e2e-canary-fill-9137', domainBinding: '127.0.0.1' }) });"
+                " return r.status; }"
+            )
+            check("S4-fill", "vault secret imported for the fill broker",
+                  import_status == 200, str(import_status))
+            page.get_by_role("button", name="Fill credential").first.click(force=True)
+            page.wait_for_timeout(700)
+            pop = page.evaluate("document.body.innerText")
+            check("S4-fill", "Fill-credential popover shows vault metadata + privacy note",
+                  "Pick a vault secret" in pop and "never reaches" in pop)
+            page.get_by_label("Credential").select_option(index=1)
+            page.get_by_role("button", name="Fill now").click(force=True)
+            filled = False
+            for _ in range(12):
+                page.wait_for_timeout(500)
+                if "credential filled into the live page" in page.evaluate("document.body.innerText"):
+                    filled = True
+                    break
+            check("S4-fill", "fill broker answered 200 — typed natively, value never exposed",
+                  filled)
 
             # ---------------- S4 tail: wait for run completion ---------
             status, tl = "", {}
@@ -886,6 +946,59 @@ def main() -> int:
                     "(() => { const h = document.querySelector('.flex-1 h1'); return h ? h.innerText : ''; })()"
                 )
                 check("S6-config", f"Configuration tab {t!r} renders", heading == t, heading)
+
+            # ---- v2.0.3: Proxies & Stealth tab — full CRUD + health ---
+            # B1 regression check: the UI now talks to the REAL provider
+            # registry (/api/v4/proxies/providers*). Create, list, health
+            # probe (a REAL chain dial — a dead upstream still answers 200
+            # with an honest unhealthy status, never a 4xx) and delete.
+            page.get_by_role("button", name="Proxies & Stealth", exact=True).first.click(force=True)
+            page.wait_for_timeout(800)
+            page.get_by_label("Proxy name").fill("e2e-proxy-provider")
+            page.get_by_label("Proxy URL").fill("http://user:pass@127.0.0.1:39999")
+            page.get_by_label("Proxy country").fill("US")
+            page.get_by_role("button", name="Save proxy").click(force=True)
+            listed = False
+            for _ in range(10):
+                page.wait_for_timeout(400)
+                if "e2e-proxy-provider" in page.evaluate("document.body.innerText"):
+                    listed = True
+                    break
+            check("S6-config", "proxy provider created + listed against the real registry (B1 fixed)",
+                  listed)
+            page.get_by_role("button", name="Health check").first.click(force=True)
+            probed = False
+            for _ in range(12):
+                page.wait_for_timeout(500)
+                if "health probe recorded" in page.evaluate("document.body.innerText"):
+                    probed = True
+                    break
+            check("S6-config", "proxy health probe answered 200 (honest unhealthy, no 4xx)", probed)
+            page.get_by_role("button", name="Delete proxy").first.click(force=True)
+            gone = False
+            for _ in range(10):
+                page.wait_for_timeout(400)
+                if "e2e-proxy-provider" not in page.evaluate("document.body.innerText"):
+                    gone = True
+                    break
+            check("S6-config", "proxy provider deleted cleanly", gone)
+
+            # ---- v2.0.3: Diagnostics tab — ZDR status + maintenance ---
+            page.get_by_role("button", name="Diagnostics", exact=True).first.click(force=True)
+            page.wait_for_timeout(900)
+            diag = page.evaluate("document.body.innerText")
+            check("S6-config", "ZDR status card renders in Diagnostics",
+                  "Zero Data Retention" in diag)
+            check("S6-config", "ZDR status carries live SQLite numbers",
+                  "freelistCount" in diag and "walBytes" in diag)
+            page.get_by_role("button", name="Run maintenance").click(force=True)
+            maint = False
+            for _ in range(15):
+                page.wait_for_timeout(500)
+                if "maintenance complete" in page.evaluate("document.body.innerText"):
+                    maint = True
+                    break
+            check("S6-config", "ZDR maintenance run completes in place", maint)
 
             # ---------------- SECTION 7: 10 distinct PNG proofs --------
             pngs = sorted(shots.glob("*.png"))

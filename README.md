@@ -24,7 +24,7 @@
 **LBAP (Local Browser Agent Platform) is an open-source, self-hosted platform for AI browser agents.** Give it a task in plain English and it drives a real Chromium browser — clicking, typing, filling forms, extracting data — while you watch a live screencast and can **take over at any moment**. Everything runs on your computer: the control-plane server, the per-run agent worker, SQLite storage, the secret vault, the scheduler. No cloud account, no per-hour browser billing, no data leaving your machine.
 
 - **🧰 Frameworks** (Browser Use, Stagehand, Skyvern) give you a *library* — you build the server, UI, storage and packaging yourself.
-- **☁️ Cloud platforms** (Browserbase, Browser Use Cloud, Steel) run your agents on *someone else's computer*, metered at $0.06–0.10 per browser-hour.
+- **☁️ Cloud platforms** (Browserbase, Browser Use Cloud, Steel) run your agents on *someone else's computer*, metered at $0.06 per browser-hour ($0/mo base; proxy $5/GB).
 - **🔒 LBAP gives you the entire platform on *your* computer** — one installer, zero subscriptions, full source code.
 
 > **Your agents. Your browser. Your machine.**
@@ -53,7 +53,7 @@ A light-mode React Studio ships in the box: a task composer, the agent session v
 |---|---|
 | **HTTP API** | 115+ endpoints across `/api/v1` (loopback-trusted) and `/api/v4` (key-gated) — runs, sessions, browsers, workspaces, files, recordings, workflows, teams, schedules, webhooks, approvals, integrations and more. |
 | **CLI** | `lbap` — ~17 command groups (runs, sessions, cost caps, workspaces, skills, policies…) with loopback key auto-resolution: install, run, automate. |
-| **MCP server** | 23 tools (`lbap_create_run`, `lbap_browser_action`, `lbap_share_create`, `lbap_resume`…) — wire any MCP client into your agent platform. |
+| **MCP server** | 24 tools (`lbap_create_run`, `lbap_browser_action`, `lbap_session_fill_credential`, `lbap_share_create`, `lbap_resume`…) — wire any MCP client into your agent platform. |
 | **Desktop app** | Native Tauri shell for macOS (dmg), Windows (NSIS) and Linux (AppImage + deb): one tray icon, the control plane on localhost. |
 
 ### 🧩 Agentic primitives that actually work
@@ -92,7 +92,7 @@ cd local-browser-agent-platform
 cargo run -p api-server --bin lbap-api-server   # control plane + Studio assets
 ```
 
-Register your first provider (any OpenAI-compatible endpoint — local Ollama/LM Studio or a hosted API) in **Configuration → Providers → Test & Qualify**, then type a task in the composer and press run.
+Register your first provider (any OpenAI-compatible endpoint — fully local **Ollama / LM Studio / Unsloth Studio at $0**, or a hosted API) in **Configuration → Providers → Test & Qualify**, then type a task in the composer and press run.
 
 ### 3. Automate from the CLI
 
@@ -104,7 +104,7 @@ lbap sessions cost-cap <session-id> --json '{"maxCostUsd": 2.5}'
 
 ### 4. Or drive it from any MCP client
 
-The MCP server exposes 23 tools over the same contract — `lbap_create_run`, `lbap_browser_action`, `lbap_list_sessions`, `lbap_share_create`, `lbap_resume` and more.
+The MCP server exposes 24 tools over the same contract — `lbap_create_run`, `lbap_browser_action`, `lbap_session_fill_credential`, `lbap_list_sessions`, `lbap_share_create`, `lbap_resume` and more.
 
 ---
 
@@ -115,7 +115,7 @@ flowchart LR
     subgraph LOCAL["Your machine — fully local"]
         S["Studio UI<br/>React + Vite"] -->|"loopback HTTP"| A["Control plane<br/>Rust · axum · 115+ endpoints"]
         C["lbap CLI"] -->|"loopback + local key"| A
-        M["MCP client"] -->|"23 tools"| A
+        M["MCP client"] -->|"24 tools"| A
         D["Desktop shell<br/>Tauri tray"] -->|"spawn + supervise"| A
         A -->|"unix socket + token"| W["Agent worker<br/>Python · uv-managed"]
         W -->|"CDP"| B["Chromium<br/>sandboxed profile"]
@@ -175,16 +175,16 @@ Evidence: `docs/qa/e2e-proof/` · Audit: [docs/AUDIT.md](docs/AUDIT.md)
 No — deliberately. The control plane binds to loopback, storage is local SQLite, and provider calls go from your machine directly to the provider you configure. An opt-in remote-access mode is on the [roadmap](docs/ROADMAP.md#phase-4--ecosystem--reach), gated behind explicit consent.
 
 **Which LLMs can drive the agent?**
-Any OpenAI-compatible endpoint — hosted APIs or fully local runtimes (Ollama, LM Studio, vLLM). Providers are registered, qualified (an honest reachability test), and attached per run.
+Any OpenAI-compatible endpoint — hosted APIs or fully local runtimes (Ollama, LM Studio, Unsloth Studio, vLLM) at $0 model cost. Providers are registered, qualified (an honest reachability test), and attached per run.
 
 **How is this different from Browser Use or Playwright MCP?**
 Those are excellent *libraries* — LBAP is the *platform*: server, worker, Studio, desktop app, CLI, MCP, storage, vault, recordings and installers, all integrated and versioned together. You can even drive LBAP *through* an MCP client.
 
 **Does it work fully offline?**
-The platform runs offline; the agent needs an LLM endpoint. Point it at a local runtime (Ollama/LM Studio) and the whole loop is offline.
+The platform runs offline; the agent needs an LLM endpoint. Point it at a local runtime (Ollama / LM Studio / Unsloth Studio) and the whole loop is offline.
 
 **What are the current limitations?**
-Tracked openly in the [code audit](docs/AUDIT.md) — e.g. the UI proxy panel needs a small contract fix (the backend routes live under `/api/v4/proxies/providers`), and search/browser/proxy cost lines are honestly zero until metered. No fakes, no stubs, no hidden "coming soon" behind working endpoints.
+Tracked openly in the [code audit](docs/AUDIT.md) — the UI proxy contract mismatch (B1) found by the audit is **fixed as of v2.0.3** and now guarded by a UI⇄Rust route-contract test in CI, and search/browser/proxy cost lines are honestly zero until metered. No fakes, no stubs, no hidden "coming soon" behind working endpoints.
 
 **Is there telemetry?**
 None. The CI suite asserts the server log contains no beacons.

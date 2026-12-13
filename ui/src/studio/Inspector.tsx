@@ -11,6 +11,7 @@ import {
   FileJson,
   FileText,
   ImageIcon,
+  KeyRound,
   SquareArrowOutUpRight,
   X,
 } from "lucide-react";
@@ -304,6 +305,13 @@ function BrowserPane({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [controlling, setControlling] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  // Fill-credential popover state (v2.0.3): vault METADATA only — the
+  // secret value itself never round-trips through this component.
+  const [fillOpen, setFillOpen] = useState(false);
+  const [secrets, setSecrets] = useState<Array<Record<string, unknown>>>([]);
+  const [secretId, setSecretId] = useState("");
+  const [selector, setSelector] = useState("");
+  const [filling, setFilling] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -496,6 +504,39 @@ function BrowserPane({
     };
   }, [controlling, sendInput]);
 
+  // Domain-bound credential fill (v2.0.3): open loads vault METADATA
+  // only; fill hands secretId (never a value) to the broker, which
+  // types it into the live page natively.
+  const openFill = async () => {
+    const next = !fillOpen;
+    setFillOpen(next);
+    if (!next) return;
+    try {
+      const doc = await api.secrets();
+      setSecrets((doc.secrets ?? []) as Array<Record<string, unknown>>);
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+  const doFill = async () => {
+    if (!secretId) {
+      toast("pick a vault secret first");
+      return;
+    }
+    setFilling(true);
+    try {
+      await api.fillCredential(sessionId, secretId, selector || undefined);
+      toast("credential filled into the live page (value never exposed)");
+      setFillOpen(false);
+      setSecretId("");
+      setSelector("");
+    } catch (e) {
+      toast(String(e));
+    } finally {
+      setFilling(false);
+    }
+  };
+
   return (
     <div className="thin-scroll flex flex-1 flex-col overflow-y-auto px-3 py-3">
       <div className="mb-2 flex items-center gap-2">
@@ -515,6 +556,53 @@ function BrowserPane({
         >
           <SquareArrowOutUpRight size={12} /> Open native window
         </a>
+        <div className="relative">
+          <button
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium ${
+              fillOpen ? "bg-ink text-white" : "border border-hairline hover:bg-pill"
+            }`}
+            onClick={() => void openFill()}
+          >
+            <KeyRound size={12} /> Fill credential
+          </button>
+          {fillOpen && (
+            <div className="absolute right-0 top-9 z-10 w-80 rounded-xl border border-hairline bg-surface p-3 shadow-lg">
+              <p className="mb-2 text-[11.5px] text-muted">
+                The broker reads the secret from the local vault and types it into the
+                live page natively — the value never reaches the UI, the agent or the
+                network log.
+              </p>
+              <select
+                aria-label="Credential"
+                className="mb-2 w-full rounded-lg border border-hairline px-2 py-1.5 text-[12px]"
+                value={secretId}
+                onChange={(e) => setSecretId(e.target.value)}
+              >
+                <option value="">Pick a vault secret…</option>
+                {secrets.map((s) => (
+                  <option key={String(s.id)} value={String(s.id)}>
+                    {String(s.name ?? s.id)} — {String(s.kind ?? "credential")} (bound:{" "}
+                    {String(s.binding ?? "any domain")})
+                  </option>
+                ))}
+              </select>
+              <input
+                aria-label="CSS selector"
+                placeholder="CSS selector (optional)"
+                className="mb-2 w-full rounded-lg border border-hairline px-2.5 py-1.5 text-[12px]"
+                value={selector}
+                onChange={(e) => setSelector(e.target.value)}
+              />
+              <button
+                disabled={!secretId || filling}
+                className="w-full rounded-lg bg-ink px-3 py-1.5 text-[12px] font-medium text-white hover:bg-black disabled:opacity-40"
+                onClick={() => void doFill()}
+              >
+                {filling ? "Filling…" : "Fill now"}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
       <div className="overflow-hidden rounded-xl border border-hairline">
         <canvas

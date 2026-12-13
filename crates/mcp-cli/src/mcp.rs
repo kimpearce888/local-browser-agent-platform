@@ -121,6 +121,11 @@ pub fn tool_specs() -> &'static [ToolSpec] {
             schema: obj_schema!("sessionId" => "string", "active" => "boolean"),
         },
         ToolSpec {
+            name: "lbap_session_fill_credential",
+            description: "Domain-bound credential fill: the broker reads the secret from the local vault and types it into the live page natively. The secret value never reaches the LLM or this tool's response.",
+            schema: obj_schema!("sessionId" => "string", "secretId" => "string", "selector" => "string"),
+        },
+        ToolSpec {
             name: "lbap_list_browsers",
             description: "List browser sessions with live viewer metadata.",
             schema: obj_schema!(),
@@ -241,6 +246,13 @@ pub fn command_for(name: &str, args: &Map<String, Value>) -> Result<Command, Cli
             cmd: crate::SessionsCmd::QueueAppend {
                 id: require("sessionId")?,
                 json: json!({ "message": require("message")? }).to_string(),
+            },
+        }),
+        "lbap_session_fill_credential" => Ok(Command::Sessions {
+            cmd: crate::SessionsCmd::FillCredential {
+                id: require("sessionId")?,
+                secret_id: require("secretId")?,
+                selector: s("selector")?,
             },
         }),
         "lbap_share_create" => Ok(Command::Sessions {
