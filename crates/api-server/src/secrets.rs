@@ -204,6 +204,27 @@ async fn secrets_import(
     ok(json!({ "ok": true, "secret": meta, "source": source.name() }))
 }
 
+/// CDP page discovery WITHOUT a blocking runtime on the async thread.
+///
+/// Regression (v2.0.3): `discover_page_ws_url` does blocking HTTP
+/// (`reqwest::blocking::get`) — called raw inside this async handler it
+/// built AND dropped a tokio runtime on a worker thread and panicked
+/// ("Cannot drop a runtime in a context where blocking is not allowed"),
+/// killing the fill request. Wrap it in `spawn_blocking` — the same
+/// pattern the attach/viewer paths already use (v4b.rs).
+async fn discover_page_ws_off_async(
+    cdp_port: u16,
+) -> Result<String, browser_runtime::BrowserError> {
+    tokio::task::spawn_blocking(move || browser_runtime::chromium::discover_page_ws_url(cdp_port))
+        .await
+        .map_err(|e| browser_runtime::BrowserError::Download {
+            url: format!("http://127.0.0.1:{cdp_port}/json/list"),
+            source: Box::<dyn std::error::Error + Send + Sync>::from(format!(
+                "cdp discovery join: {e}"
+            )),
+        })?
+}
+
 /// The domain-bound fill broker. Order matters and is the security
 /// argument: origin FIRST from the browser, binding SECOND from the
 /// vault, fill LAST — natively.
@@ -262,7 +283,7 @@ async fn session_fill_credential(
             })),
         ));
     };
-    let page_ws = browser_runtime::chromium::discover_page_ws_url(cdp_port).map_err(|e| {
+    let page_ws = discover_page_ws_off_async(cdp_port).await.map_err(|e| {
         (
             axum::http::StatusCode::BAD_GATEWAY,
             axum::response::Json(json!({ "ok": false, "error": format!("cdp discovery: {e}") })),
@@ -370,6 +391,17 @@ mod tests {
     use super::*;
     use crate::canary_boot;
     use secrets_vault::{CanaryRedactor, SecretKind};
+
+    #[tokio::test]
+    async fn cdp_discovery_off_async_returns_an_honest_error() {
+        // Regression (v2.0.3): the fill broker must NEVER run
+        // discover_page_ws_url's blocking HTTP on the async thread —
+        // the raw call built+dropped a reqwest::blocking runtime
+        // in-async and panicked the worker. Drive the wrapped helper
+        // against a dead port: no panic, an honest error.
+        let out = discover_page_ws_off_async(1).await;
+        assert!(out.is_err(), "nothing listens on port 1 — must error");
+    }
 
     fn test_vault() -> (tempfile::TempDir, Vault) {
         let dir = tempfile::tempdir().expect("tmpdir");

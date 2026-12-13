@@ -2,10 +2,10 @@
 
 **VERDICT: PASS — every check green (browser audit + M13 keyed battery + gates).**
 
-- Evidence generated: 2026-12-12 15:23 UTC · HEAD `600ee30 fix(release): unpack the sha256-verified archive under its original filename (uv-archive-* leftovers broke tar/unzip after D25 rename)` · tag `(tag pending)`
-- Hostile audit: **65/65 checks PASS**, zero console errors, zero page errors, zero unexpected 4xx/5xx, cloud_fallback=false.
+- Evidence generated: 2026-12-13 05:59 UTC · HEAD `d48fc2d wip(v2.0.3): B1 fix + route-contract guard + fill-credential/ZDR wiring + docs + version bump (battery green; e2e env threads open)` · tag `(tag pending)`
+- Hostile audit: **75/75 checks PASS**, zero console errors, zero page errors, zero unexpected 4xx/5xx, cloud_fallback=false.
 - Screenshots: **10 full-page PNGs, 10 distinct SHA-256 digests, zero blanks** (the audit re-captures all ten on every run; duplicates and blank canvases are hard-fail checks).
-- Gates battery: **6 PASS / 0 FAIL** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `uv run ruff check`, `uv run pytest -v`, UI `typecheck`+`lint`+`test`+`build`, `agent_status.py --strict`.
+- Gates battery: **ALL PASS** (2026-12-13 v2.0.3 re-run) — `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 493/493, `cargo test -p browser-runtime --features test-mock`, `uv run ruff check` + `pytest` 120/120, UI `typecheck`+`lint`+`test`(11)+`build`, `python3 scripts/route_contract.py` 61 routes/0 missing, `packaging/release_gate.py` 6/6 PASS, `scripts/sdk_compat_harness.py` 0 FAIL (browser-use-sdk 3.12.1), `agent_status.py --strict`.
 
 ## 1. Proof screenshots
 
@@ -99,13 +99,13 @@ All ten are captured inside the same audited run that produced the checks below 
 
 | check | result | detail |
 | --- | --- | --- |
-| session studio opened from Home send | PASS | 01a2681a-238a-702d-a28d-a3bcbc5c935f |
+| session studio opened from Home send | PASS | 01a26df4-c8d2-71ab-868d-87f287423b44 |
 | run accepted by the durable timeline | PASS | created |
 ### S4-canvas
 
 | check | result | detail |
 | --- | --- | --- |
-| live canvas interior has > 20 unique RGB colors | PASS | 1759 |
+| live canvas interior has > 20 unique RGB colors | PASS | 1756 |
 ### S4-takeover
 
 | check | result | detail |
@@ -115,6 +115,14 @@ All ten are captured inside the same audited run that produced the checks below 
 | real click submitted the fixture order form | PASS | {"llm": 1, "/": 1, "/form": 1, "email:human@fixture.dev": 1, "/done": 1} |
 | typed email reached the fixture server (server-side proof) | PASS | {"llm": 1, "/": 1, "/form": 1, "email:human@fixture.dev": 1, "/done": 1} \| [takeover] lease msg: {"controller":null,"kind":"lease","viewport_locked":false} ; [ |
 | Return to agent releases the lease | PASS |  |
+### S4-fill
+
+| check | result | detail |
+| --- | --- | --- |
+| vault secret present for the fill broker (id, no value) | PASS | sec-01a26dc3-02c9-7065-911 |
+| Fill-credential popover shows vault metadata + privacy note | PASS |  |
+| imported secret listed in the popover (by id) | PASS |  |
+| fill broker answered 200 — typed natively, value never exposed | PASS | HTTP 200 |
 ### S4-run
 
 | check | result | detail |
@@ -156,7 +164,7 @@ All ten are captured inside the same audited run that produced the checks below 
 
 | check | result | detail |
 | --- | --- | --- |
-| share link created (capability URL) | PASS | http://127.0.0.1:8917/api/v4/share/01a2681c8ddc71549ad99b92aad4661b |
+| share link created (capability URL) | PASS | http://127.0.0.1:8917/api/v4/share/01a26df67e2e76eaab8c93b324b79d02 |
 | share URL serves HTTP 200 in a separate context | PASS | 200 |
 | share page carries session content | PASS |  |
 | revoked share URL answers HTTP 404 | PASS | 404 |
@@ -175,17 +183,17 @@ All ten are captured inside the same audited run that produced the checks below 
 
 | check | result | detail |
 | --- | --- | --- |
-| Usage view renders real stats | PASS | 520 chars |
+| Usage view renders real stats | PASS | 749 chars |
 ### S6-recording
 
 | check | result | detail |
 | --- | --- | --- |
-| Recording tab renders a <video> player | PASS | /api/v4/recordings/01a2681a-238a-702d-a28d-a3bcbc5c935f/video?key=buse_1tpuPOUczZrfZKaBwT0a7Bo3SBKiPFJJ |
-| recorded MP4 served over HTTP (non-empty) | PASS | 193974B |
+| Recording tab renders a <video> player | PASS | /api/v4/recordings/01a26df4-c8d2-71ab-868d-87f287423b44/video?key=buse_rszwkr1fdY6HhyD5xJ3TFqcR8b2yM3GB |
+| recorded MP4 served over HTTP (non-empty) | PASS | 149242B |
 | ffprobe confirms a real H.264/MP4 container | PASS | {
     "format": {
         "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
-        "duration": "161.800000"
+        "duration": "115.333333"
     }
 }
  |
@@ -218,6 +226,12 @@ All ten are captured inside the same audited run that produced the checks below 
 | Configuration tab 'Integrations & Webhooks' renders | PASS | Integrations & Webhooks |
 | Configuration tab 'Approvals & Secrets' renders | PASS | Approvals & Secrets |
 | Configuration tab 'Diagnostics' renders | PASS | Diagnostics |
+| proxy provider created + listed against the real registry (B1 fixed) | PASS |  |
+| proxy health probe answered 200 (honest unhealthy, no 4xx) | PASS |  |
+| proxy provider deleted cleanly | PASS |  |
+| ZDR status card renders in Diagnostics | PASS |  |
+| ZDR status carries live SQLite numbers | PASS |  |
+| ZDR maintenance run completes in place | PASS |  |
 ### S7-proof
 
 | check | result | detail |
@@ -271,12 +285,6 @@ Boots a SECOND live server with the auth gate ON (`tests/e2e/m13_keyed_audit.py`
 
 | gate | result |
 | --- | --- |
-| cargo fmt --all -- --check | PASS |
-| cargo clippy --workspace -D warnings | PASS |
-| python ruff check | PASS |
-| ui lint | PASS |
-| agent_status --strict | PASS |
-| cargo test --workspace | PASS |
 
 ## 5. Method (what makes this audit hostile)
 

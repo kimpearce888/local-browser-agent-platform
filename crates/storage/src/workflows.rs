@@ -382,6 +382,27 @@ impl WorkflowExecutionStore {
         })
     }
 
+    /// The most recent executions across ALL workflows (newest first).
+    /// The Studio Workflows tab renders this global view; the per-
+    /// workflow list above stays the SDK contract (`?workflowId=`).
+    pub fn list_recent(db: &Db, limit: i64) -> Result<Vec<WorkflowExecutionRow>, StorageError> {
+        db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, workflow_id, version, run_id, status, cursor, state_json,
+                            created_at, updated_at
+                     FROM workflow_executions ORDER BY created_at DESC, id DESC LIMIT ?1",
+                )
+                .map_err(|e| storage_err(e, "execution recent prepare"))?;
+            let rows = stmt
+                .query_map([limit], execution_row_from)
+                .map_err(|e| storage_err(e, "execution recent query"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| storage_err(e, "execution recent read"))?;
+            Ok(rows)
+        })
+    }
+
     /// THE M3-04 GATE, mechanically enforced. Resumes a parked
     /// execution: loads the state, requires the row to be in
     /// `awaiting_approval`, requires the presented grant digest to

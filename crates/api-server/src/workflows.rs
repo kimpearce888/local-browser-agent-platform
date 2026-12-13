@@ -531,11 +531,15 @@ async fn list_executions(
     State(state): State<Arc<ControlPlaneState>>,
     AxumQuery(params): AxumQuery<std::collections::HashMap<String, String>>,
 ) -> ApiResult {
-    let wf = params.get("workflowId").cloned().unwrap_or_default();
-    if wf.is_empty() {
-        return Err(bad_request_e("workflowId query parameter is required"));
-    }
-    let rows = WorkflowExecutionStore::list_for_workflow(&state.db, &wf).map_err(err)?;
+    // `?workflowId=` keeps the SDK contract (per-workflow list); without
+    // it the Studio tab gets the global recent list — the old hard 400
+    // fired on every tab render (v2.0.3 fix).
+    let rows = match params.get("workflowId").map(String::as_str) {
+        Some(wf) if !wf.is_empty() => {
+            WorkflowExecutionStore::list_for_workflow(&state.db, wf).map_err(err)?
+        }
+        _ => WorkflowExecutionStore::list_recent(&state.db, 50).map_err(err)?,
+    };
     ok(json!({ "ok": true, "executions": rows }))
 }
 

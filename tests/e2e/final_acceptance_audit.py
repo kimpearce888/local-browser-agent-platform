@@ -146,6 +146,7 @@ def main() -> int:
     shutil.copy2(REPO / "python" / "pyproject.toml", worker_proj / "pyproject.toml")
     if (REPO / "python" / "uv.lock").is_file():
         shutil.copy2(REPO / "python" / "uv.lock", worker_proj / "uv.lock")
+    shutil.copy2(REPO / "python" / "host_worker" / "worker.py", worker_proj / "worker.py")
     shutil.copytree(
         REPO / "python" / "host_worker",
         worker_proj / "host_worker",
@@ -636,30 +637,51 @@ def main() -> int:
             # it natively into the live page; the UI/LLM only ever sees
             # metadata, and the API response carries id/origin/binding
             # ONLY (no value anywhere).
-            import_status = page.evaluate(
-                "async () => { const r = await fetch('/api/v1/secrets',"
-                " { method: 'POST', headers: { 'Content-Type': 'application/json' },"
-                " body: JSON.stringify({ name: 'e2e-fill-cred', kind: 'credential',"
-                " value: 'e2e-canary-fill-9137', domainBinding: '127.0.0.1' }) });"
-                " return r.status; }"
+            # The vault persists through the OS KEYRING across fresh data
+            # roots — a previous audit run may already have created this
+            # named secret (create answers 422 "already exists"). Reuse it
+            # by id or create it fresh; either way the popover selects by
+            # VALUE (the secret id), never by index.
+            secret_id = page.evaluate(
+                """async () => {
+                  const r = await fetch('/api/v1/secrets');
+                  const doc = await r.json();
+                  const hit = (doc.secrets || []).find(s => s.name === 'e2e-fill-cred');
+                  if (hit) return String(hit.id || '');
+                  const c = await fetch('/api/v1/secrets', { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: 'e2e-fill-cred', kind: 'credential',
+                      value: 'e2e-canary-fill-9137', domainBinding: '127.0.0.1' }) });
+                  if (c.status !== 200) return 'HTTP ' + c.status;
+                  const d = await c.json();
+                  return String((d.secret && d.secret.id) || '');
+                }"""
             )
-            check("S4-fill", "vault secret imported for the fill broker",
-                  import_status == 200, str(import_status))
+            check("S4-fill", "vault secret present for the fill broker (id, no value)",
+                  bool(secret_id) and not secret_id.startswith("HTTP"),
+                  secret_id[:26])
             page.get_by_role("button", name="Fill credential").first.click(force=True)
             page.wait_for_timeout(700)
             pop = page.evaluate("document.body.innerText")
             check("S4-fill", "Fill-credential popover shows vault metadata + privacy note",
                   "Pick a vault secret" in pop and "never reaches" in pop)
-            page.get_by_label("Credential").select_option(index=1)
-            page.get_by_role("button", name="Fill now").click(force=True)
-            filled = False
-            for _ in range(12):
-                page.wait_for_timeout(500)
-                if "credential filled into the live page" in page.evaluate("document.body.innerText"):
-                    filled = True
-                    break
-            check("S4-fill", "fill broker answered 200 — typed natively, value never exposed",
-                  filled)
+            if secret_id and not secret_id.startswith("HTTP"):
+                page.get_by_label("Credential").select_option(value=secret_id)
+            # The popover must list the secret BY ID (metadata only, value
+            # never round-trips through the UI).
+            opt_ok = page.locator(
+                f'select[aria-label="Credential"] option[value="{secret_id}"]'
+            ).count() > 0
+            check("S4-fill", "imported secret listed in the popover (by id)", opt_ok)
+            if opt_ok:
+                with page.expect_response(
+                    lambda r: "/fill-credential" in r.url, timeout=25000
+                ) as ri:
+                    page.get_by_role("button", name="Fill now").click(force=True)
+                resp = ri.value
+                filled = resp.status == 200 and "credential filled into the live page" in page.evaluate("document.body.innerText")
+                check("S4-fill", "fill broker answered 200 — typed natively, value never exposed",
+                      filled, f"HTTP {resp.status}")
 
             # ---------------- S4 tail: wait for run completion ---------
             status, tl = "", {}

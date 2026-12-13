@@ -3,16 +3,16 @@
   "page_errors": [],
   "unexpected_responses": [],
   "attach_probe": {
-    "draft_id": "01a2681a-238a-702d-a28d-a3bcbc5c935f",
-    "workspace": "01a2681a-2647-75b4-8cbe-58a15cc7232f",
+    "draft_id": "01a26df4-c8d2-71ab-868d-87f287423b44",
+    "workspace": "01a26df4-cbb8-771b-890e-65deb2f48cc4",
     "files": [
       "audit-input.txt"
     ]
   },
   "run_accepted_status": "created",
-  "session_id": "01a2681a-238a-702d-a28d-a3bcbc5c935f",
-  "workspace_id": "01a2681a-2647-75b4-8cbe-58a15cc7232f",
-  "canvas_unique_colors": 1759,
+  "session_id": "01a26df4-c8d2-71ab-868d-87f287423b44",
+  "workspace_id": "01a26df4-cbb8-771b-890e-65deb2f48cc4",
+  "canvas_unique_colors": 1756,
   "fixture_visits": {
     "llm": 1,
     "/": 1,
@@ -21,8 +21,8 @@
     "/done": 1
   },
   "run_terminal_status": "completed",
-  "recording_video_bytes": 193974,
-  "ffprobe": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"161.800000\"\n    }\n}\n",
+  "recording_video_bytes": 149242,
+  "ffprobe": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"115.333333\"\n    }\n}\n",
   "har_fixture_request_hits": 4,
   "png_sha256_distinct": 10,
   "meta": {
@@ -30,7 +30,7 @@
     "milestone": "v1.0",
     "name": "local-browser-agent-platform",
     "spec": "5.0",
-    "version": "1.0.0"
+    "version": "2.0.3"
   },
   "chrome_orphans": 0,
   "chrome_zombies_awaiting_reap": 0,
@@ -148,7 +148,7 @@
       "section": "S3-run",
       "name": "session studio opened from Home send",
       "ok": true,
-      "detail": "01a2681a-238a-702d-a28d-a3bcbc5c935f"
+      "detail": "01a26df4-c8d2-71ab-868d-87f287423b44"
     },
     {
       "section": "S3-run",
@@ -160,7 +160,7 @@
       "section": "S4-canvas",
       "name": "live canvas interior has > 20 unique RGB colors",
       "ok": true,
-      "detail": "1759"
+      "detail": "1756"
     },
     {
       "section": "S4-takeover",
@@ -172,7 +172,7 @@
       "section": "S4-takeover",
       "name": "real canvas click opened the fixture /form page",
       "ok": true,
-      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1} | [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"}"
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1} | [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26df4-c8d2-71ab-868d-87f287423b44\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26df4-c8d2-71ab-868d-87f287423b44\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26df4-c8d2-71ab-868d-87f287423b44\"}"
     },
     {
       "section": "S4-takeover",
@@ -184,13 +184,37 @@
       "section": "S4-takeover",
       "name": "typed email reached the fixture server (server-side proof)",
       "ok": true,
-      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1, \"email:human@fixture.dev\": 1, \"/done\": 1} | [takeover] lease msg: {\"controller\":null,\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a2681a-238a-702d-a28d-a3bcbc5c935f\"}"
+      "detail": "{\"llm\": 1, \"/\": 1, \"/form\": 1, \"email:human@fixture.dev\": 1, \"/done\": 1} | [takeover] lease msg: {\"controller\":null,\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] accepted -> controlling=true ; [takeover] lease msg: {\"controller\":\"human\",\"kind\":\"lease\",\"viewport_locked\":false} ; [takeover] pointer mouseMoved controlling= true ; [takeover] pointer mousePressed controlling= true ; [takeover] pointer mouseReleased controlling= true ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26df4-c8d2-71ab-868d-87f287423b44\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26df4-c8d2-71ab-868d-87f287423b44\"} ; [takeover] lease msg: {\"kind\":\"ack\",\"method\":\"Input.dispatchMouseEvent\",\"session\":\"01a26df4-c8d2-71ab-868d-87f287423b44\"}"
     },
     {
       "section": "S4-takeover",
       "name": "Return to agent releases the lease",
       "ok": true,
       "detail": ""
+    },
+    {
+      "section": "S4-fill",
+      "name": "vault secret present for the fill broker (id, no value)",
+      "ok": true,
+      "detail": "sec-01a26dc3-02c9-7065-911"
+    },
+    {
+      "section": "S4-fill",
+      "name": "Fill-credential popover shows vault metadata + privacy note",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S4-fill",
+      "name": "imported secret listed in the popover (by id)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S4-fill",
+      "name": "fill broker answered 200 \u2014 typed natively, value never exposed",
+      "ok": true,
+      "detail": "HTTP 200"
     },
     {
       "section": "S4-run",
@@ -250,7 +274,7 @@
       "section": "S5-share",
       "name": "share link created (capability URL)",
       "ok": true,
-      "detail": "http://127.0.0.1:8917/api/v4/share/01a2681c8ddc71549ad99b92aad4661b"
+      "detail": "http://127.0.0.1:8917/api/v4/share/01a26df67e2e76eaab8c93b324b79d02"
     },
     {
       "section": "S5-share",
@@ -292,25 +316,25 @@
       "section": "S6-usage",
       "name": "Usage view renders real stats",
       "ok": true,
-      "detail": "520 chars"
+      "detail": "749 chars"
     },
     {
       "section": "S6-recording",
       "name": "Recording tab renders a <video> player",
       "ok": true,
-      "detail": "/api/v4/recordings/01a2681a-238a-702d-a28d-a3bcbc5c935f/video?key=buse_1tpuPOUczZrfZKaBwT0a7Bo3SBKiPFJJ"
+      "detail": "/api/v4/recordings/01a26df4-c8d2-71ab-868d-87f287423b44/video?key=buse_rszwkr1fdY6HhyD5xJ3TFqcR8b2yM3GB"
     },
     {
       "section": "S6-recording",
       "name": "recorded MP4 served over HTTP (non-empty)",
       "ok": true,
-      "detail": "193974B"
+      "detail": "149242B"
     },
     {
       "section": "S6-recording",
       "name": "ffprobe confirms a real H.264/MP4 container",
       "ok": true,
-      "detail": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"161.800000\"\n    }\n}\n"
+      "detail": "{\n    \"format\": {\n        \"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\",\n        \"duration\": \"115.333333\"\n    }\n}\n"
     },
     {
       "section": "S6-har",
@@ -391,6 +415,42 @@
       "detail": "Diagnostics"
     },
     {
+      "section": "S6-config",
+      "name": "proxy provider created + listed against the real registry (B1 fixed)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-config",
+      "name": "proxy health probe answered 200 (honest unhealthy, no 4xx)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-config",
+      "name": "proxy provider deleted cleanly",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-config",
+      "name": "ZDR status card renders in Diagnostics",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-config",
+      "name": "ZDR status carries live SQLite numbers",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "S6-config",
+      "name": "ZDR maintenance run completes in place",
+      "ok": true,
+      "detail": ""
+    },
+    {
       "section": "S7-proof",
       "name": "EXACTLY 10 full-page PNGs captured",
       "ok": true,
@@ -428,8 +488,8 @@
     }
   ],
   "summary": {
-    "total": 65,
-    "passed": 65,
+    "total": 75,
+    "passed": 75,
     "failed": 0
   }
 }
