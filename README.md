@@ -1,109 +1,220 @@
-# Local Browser Agent Platform (LBAP v5.0)
+<div align="center">
 
-**A 100% free, open-source, local-LLM-first replacement for Browser Use Cloud** — built for **LM Studio, Unsloth Studio, Ollama, llama.cpp, vLLM, and SGLang**, with authentic Browser Use Cloud V4 Agent + Browser Infrastructure parity.
+# LBAP — Local Browser Agent Platform
 
-One binary serves everything: the V4-compatible REST API, the web control plane UI (17 pages + recordings), a per-session egress policy gateway, a split-sandbox worker plane, durable PostgreSQL/S3 backends — all local, nothing phones home.
+### The open, local-first browser-agent platform that runs the **whole stack on your machine** — server, agent worker, Studio UI, desktop app, CLI and MCP — using **your own model keys**, with a **loopback-only** security model.
 
-## What it does
+**Self-hosted AI browser automation · Private computer-use agents · Open-source agent studio**
 
-- **Runs real browser agents**: a task in, a verdict out — real Chromium drives real pages through the policy gateway, every turn streams over the live viewer, recordings (MP4) + network HAR land per session.
-- **Web control plane at `/`**: Overview, Setup Wizard, Agents, Runs & Live Viewer (human takeover), Sessions (share links), Browsers, Profiles, Models & Qualification, Diagnostics, Proxies, Extensions & Stealth, Integrations & Webhooks, Approvals & Secrets, Audit & IAM, Teams, Workspaces, **Workflows & Schedules**, **Recordings & HAR**.
-- **Workflows**: multi-step browser flows with versioning, deterministic repair gates, execution ledgers, and cron/interval/webhook schedules with overlap policies — the scheduler fires in-process (M10-04), no sidecar needed.
-- **Approvals**: payment/step gates with digest-bound single-use grants; the session timeout PAUSES while a human decides (the `request_human_handoff` tool, M10-03).
-- **Split-plane security (PSD)**: workers run inside an audited sandbox plan (scrubbed env, `HOME`/`TMPDIR` pinned to the run workspace, bubblewrap/user-ns tiers when available); Chromium and Python egress traverse a per-session policy gateway (telemetry deny list, loopback LLM route prefixes, domain allow-list mode).
+[![CI](https://github.com/kimpearce888/local-browser-agent-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kimpearce888/local-browser-agent-platform/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v2.0.2-blue)](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](#-license)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#-quick-start-in-60-seconds)
+[![MCP](https://img.shields.io/badge/MCP-23%20tools-purple)](#-one-platform-every-interface)
+[![No telemetry](https://img.shields.io/badge/telemetry-none-brightgreen)](#-security--privacy-model)
 
-## Install
+[Download v2.0.2](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2) · [Quick Start](#-quick-start-in-60-seconds) · [Feature Tour](#-what-you-get) · [How It Works](#️-architecture) · [Security](#-security--privacy-model) · [FAQ](#-faq) · [Roadmap](docs/ROADMAP.md) · [Code Audit](docs/AUDIT.md)
 
-### Desktop installers (zero-terminal, recommended — M12)
+</div>
 
-Download the native installer for your OS from
-[GitHub Releases](https://github.com/kimpearce888/local-browser-agent-platform/releases)
-and double-click it:
+---
 
-| OS | Installer |
-| --- | --- |
-| macOS (Apple silicon + Intel) | `.dmg` — drag LBAP into Applications |
-| Windows | `.exe` — NSIS setup wizard |
-| Linux | `.AppImage` (any distro) or `.deb` (Debian/Ubuntu) |
+## 🎯 TL;DR — what is LBAP?
 
-The desktop shell (Tauri v2) starts the control plane in-process on
-`127.0.0.1:8674`, auto-provisions standalone Python 3.12 + the locked
-host worker + verified Chrome for Testing into the app data dir on
-first run, and opens the Studio UI — no Docker, no terminal.
+**LBAP (Local Browser Agent Platform) is an open-source, self-hosted platform for AI browser agents.** Give it a task in plain English and it drives a real Chromium browser — clicking, typing, filling forms, extracting data — while you watch a live screencast and can **take over at any moment**. Everything runs on your computer: the control-plane server, the per-run agent worker, SQLite storage, the secret vault, the scheduler. No cloud account, no per-hour browser billing, no data leaving your machine.
 
-### Native Linux build (developers)
+- **🧰 Frameworks** (Browser Use, Stagehand, Skyvern) give you a *library* — you build the server, UI, storage and packaging yourself.
+- **☁️ Cloud platforms** (Browserbase, Browser Use Cloud, Steel) run your agents on *someone else's computer*, metered at $0.06–0.10 per browser-hour.
+- **🔒 LBAP gives you the entire platform on *your* computer** — one installer, zero subscriptions, full source code.
+
+> **Your agents. Your browser. Your machine.**
+
+---
+
+## ✨ What you get
+
+### 🤖 A real agent, not a script
+
+| Capability | What it means |
+|---|---|
+| **Autonomous browser control** | A real Chromium instance driven over the Chrome DevTools Protocol with a CDP multiplexer — navigation, clicks, typing, form fills, downloads, multi-tab work. |
+| **Live viewer** | Watch every frame in the Studio — a real screencast over loopback WebSocket, not screenshots-after-the-fact. |
+| **Human takeover** | Interrupt the agent at any moment: click, type, solve a challenge yourself — then hand control back. Verified server-side, not just promised. |
+| **HAR + video recordings** | Sessions produce a real H.264 MP4 and a HAR 1.2 network log — with automatic secret-canary redaction. |
+| **Full timeline** | Every step, tool call, token count and event is durably recorded and inspectable in the Studio. |
+
+### 🖥️ A complete Studio, not just an API
+
+A light-mode React Studio ships in the box: a task composer, the agent session view (timeline, files, takeover, live canvas), a Browsers view, run history, usage/cost tracking and full configuration — providers, secrets, stealth profile, integrations, webhooks, approvals.
+
+### 🔌 One platform, every interface
+
+| Interface | Details |
+|---|---|
+| **HTTP API** | 115+ endpoints across `/api/v1` (loopback-trusted) and `/api/v4` (key-gated) — runs, sessions, browsers, workspaces, files, recordings, workflows, teams, schedules, webhooks, approvals, integrations and more. |
+| **CLI** | `lbap` — ~17 command groups (runs, sessions, cost caps, workspaces, skills, policies…) with loopback key auto-resolution: install, run, automate. |
+| **MCP server** | 23 tools (`lbap_create_run`, `lbap_browser_action`, `lbap_share_create`, `lbap_resume`…) — wire any MCP client into your agent platform. |
+| **Desktop app** | Native Tauri shell for macOS (dmg), Windows (NSIS) and Linux (AppImage + deb): one tray icon, the control plane on localhost. |
+
+### 🧩 Agentic primitives that actually work
+
+- **Workflows** — multi-step definitions with execution, versioning and a deterministic repair gate.
+- **Agent teams** — task decomposition, handoffs, slot planning, per-task lifecycle.
+- **Schedules** — cron, interval and webhook specs with skip-overlap protection, firing in-process every 30 s — no sidecar or external cron needed.
+- **Webhooks & executions** — inbound `hooks/{token}` triggers, delivery records, resume.
+- **Approvals** — human-in-the-loop grant/deny gates on sensitive steps.
+- **Workspaces & files** — real staged directories, per-file byte-exact download, one-click `archive.zip`.
+- **Secrets vault** — encrypted local credential store with a domain-bound fill endpoint and boot-time canary redaction.
+- **Share links** — publish a session as a capability URL; the token *is* the credential.
+
+---
+
+## 🚀 Quick start in 60 seconds
+
+### 1. Install (native installer)
+
+Grab the latest release — all four installers are checksum-verified CI artifacts:
+
+| OS | File |
+|---|---|
+| macOS (Apple Silicon) | [`LBAP_2.0.2_aarch64.dmg`](https://github.com/kimpearce888/local-browser-agent-platform/releases/download/v2.0.2/LBAP_2.0.2_aarch64.dmg) — 24.46 MB |
+| Windows | [`LBAP_2.0.2_x64-setup.exe`](https://github.com/kimpearce888/local-browser-agent-platform/releases/download/v2.0.2/LBAP_2.0.2_x64-setup.exe) — 17.88 MB |
+| Linux | [`LBAP_2.0.2_amd64.AppImage`](https://github.com/kimpearce888/local-browser-agent-platform/releases/download/v2.0.2/LBAP_2.0.2_amd64.AppImage) — 104.32 MB |
+| Linux (deb) | [`LBAP_2.0.2_amd64.deb`](https://github.com/kimpearce888/local-browser-agent-platform/releases/download/v2.0.2/LBAP_2.0.2_amd64.deb) — 28.62 MB |
+
+Launch the app — the control plane starts on `127.0.0.1` and the Studio opens. A local API key is minted on first boot and the Studio wires itself up automatically.
+
+### 2. Or run from source
 
 ```bash
-# prerequisites: rustup (stable), node22 (npm ships with node), uv, python3.12
-./packaging/build-linux.sh          # release build + UI + .deb under target/deb/
-sudo dpkg -i target/deb/lbap_*.deb  # binaries in /usr/bin, UI in /usr/share/lbap/ui-dist
+git clone https://github.com/kimpearce888/local-browser-agent-platform.git
+cd local-browser-agent-platform
+cargo run -p api-server --bin lbap-api-server   # control plane + Studio assets
 ```
 
-`LBAP_UI_DIST` points at the staged UI (set by the package's environment file). Build it yourself with `cd ui && npm install && npm run build`.
+Register your first provider (any OpenAI-compatible endpoint — local Ollama/LM Studio or a hosted API) in **Configuration → Providers → Test & Qualify**, then type a task in the composer and press run.
 
-## Run
+### 3. Automate from the CLI
 
 ```bash
-lbap-api-server                    # 127.0.0.1:8674 (loopback-first)
-LBAP_BIND=0.0.0.0:8080 lbap-api-server   # container-style bind (M10-06)
-LBAP_API_PORT=9000 lbap-api-server       # port-only override, still loopback
+lbap runs create --task "Collect this week's invoices from the vendor portal" --model gpt-4o
+lbap runs list
+lbap sessions cost-cap <session-id> --json '{"maxCostUsd": 2.5}'
 ```
 
-| Env | Default | Meaning |
-|---|---|---|
-| `LBAP_BIND` | `127.0.0.1:8674` | listen address (`host:port`) |
-| `LBAP_API_PORT` | `8674` | port-only override (loopback) |
-| `LBAP_DATA_DIR` | XDG data home | durable state root (SQLite default; PG/S3 via compose env) |
-| `LBAP_UI_DIST` | auto-discovered | built UI directory |
-| `LBAP_WORKER_DIR` | repo checkout | host-worker checkout (bundled in the image) |
-| `LBAP_CHROMIUM_PATH` | auto-discovered | Chromium executable |
-| `LBAP_RECORDING` | off | `1` enables MP4 session recordings |
-| `LBAP_EGRESS_PROXY` | off | `1` spawns per-session policy-gateway proxies |
-| `LBAP_INDEPENDENT_JUDGE` | off | `1` runs the post-run judge on a separate model |
+### 4. Or drive it from any MCP client
 
-## Configure a model
+The MCP server exposes 23 tools over the same contract — `lbap_create_run`, `lbap_browser_action`, `lbap_list_sessions`, `lbap_share_create`, `lbap_resume` and more.
 
-`LBAP_LLM_PROVIDER` picks the provider (M10-02): `lm_studio` (default, `LBAP_LMSTUDIO_URL`, default `http://127.0.0.1:1234`), `ollama` (`LBAP_OLLAMA_URL`, default `:11434`), `unsloth` (default `https://api.unsloth.studio`; create the vault secret `unsloth-api-key` on **Approvals & Secrets** with your `sk-unsloth-...` key), or `custom` (`LBAP_LLM_BASE_URL` — any OpenAI-compatible endpoint; a bare `LBAP_LLM_BASE_URL` keeps its old meaning). Dialects: `LBAP_*_DIALECT=openai|anthropic`. Local providers resolve against what the server REALLY serves (dead server or empty list = honest error at run creation).
+---
 
-## Use it
+## 🏗️ Architecture
 
-- **UI**: open `http://127.0.0.1:8674` — the Setup Wizard walks providers, storage, and IAM; Runs shows live verdicts (watch a session's canvas from any active run row).
-- **SDK**: point `browser-use-sdk` at `http://127.0.0.1:8674/api/v4` (49/51 surface methods verified — `docs/compat/`).
-- **Schedules**: create a workflow on **Workflows & Schedules**, attach a cron/interval schedule; the in-process ticker fires due schedules and the executions ledger shows every fire.
-- **Recordings**: enable `LBAP_RECORDING=1`, run an agent, play the MP4 / read the host-redacted HAR summary on **Recordings & HAR**.
+```mermaid
+flowchart LR
+    subgraph YOUR MACHINE — 100% local
+        S[Studio UI<br/>React + Vite] -->|loopback HTTP| A[Control plane<br/>Rust · axum · 115+ endpoints]
+        C[lbap CLI] -->|loopback + local key| A
+        M[MCP client] -->|23 tools| A
+        D[Desktop shell<br/>Tauri tray] -->|spawn + supervise| A
+        A -->|unix socket + token| W[Agent worker<br/>Python · uv-managed]
+        W -->|CDP| B[Chromium<br/>sandboxed profile]
+        A --> DB[(SQLite<br/>runs · sessions · vault)]
+    end
+    W -.->|your API key, your choice| LLM[Any OpenAI-compatible provider]
+```
 
-## Security posture (read this)
+**11 Rust crates, one Python worker, one UI.** The control plane (`crates/api-server`) owns storage (`crates/storage`), the browser runtime (`crates/browser-runtime`), agent orchestration (`crates/agent-runtime`), policy (`crates/policy-security`), secrets (`crates/secrets-vault`), workflows (`crates/workflow-engine`) and teams (`crates/teams`). Per-run Python workers (`python/host_worker`) are spawned over an authenticated unix socket and drive Chromium via CDP — one agent, one browser, fully isolated.
 
-- Loopback-first: nothing listens on a public interface unless you set `LBAP_BIND` yourself.
-- The worker plane is sandboxed ALWAYS (scrubbed env, pinned `HOME`/`TMPDIR`, kernel tiers when the host provides them); payments are approval-gated (default threshold `0` cents); the egress gateway is opt-in via `LBAP_EGRESS_PROXY=1` and never points at a non-loopback proxy.
-- The vault (approvals page) seals API keys and share capabilities never expose secrets; the HAR summary is host-redacted by design.
+---
 
-## Development
+## 🔒 Security & privacy model
+
+- **Loopback-only by default.** The control plane binds to `127.0.0.1`. No port-forward, no cloud relay, no telemetry — the zero-beacon property is *asserted in tests*.
+- **Keyed API surface.** `/api/v1` is loopback-trusted; `/api/v4/*` requires `LBAP_API_KEY` (sent as `X-Browser-Use-API-Key`), with an explicit, audited `?key=` exception for media and share resources only.
+- **Your keys stay yours.** Provider credentials live in the local encrypted vault; the app ships no provider keys of its own.
+- **Canary redaction.** A synthetic canary secret is installed at boot; if it ever shows up in logs, recordings or exports, that's a build failure — not a bug report.
+- **Reproducible installers.** The bundled `uv` sidecar is pinned (0.13.15) and its official SHA-256 is verified on every OS build; a mismatch fails the release.
+- **Honest cost accounting.** LLM cost is computed from real usage; subsystem costs (search/browser/proxy) are reported as exactly `0.0` until they're real — never guessed.
+
+---
+
+## 📊 How LBAP compares (2026 landscape)
+
+| | **LBAP** | Frameworks (Browser Use, Stagehand, Skyvern) | Cloud infra (Browserbase, Steel) | Consumer agents (Comet, Atlas) |
+|---|---|---|---|---|
+| Runs **entirely on your machine** | ✅ | ❌ (library only) | ❌ | ❌ |
+| Full Studio UI included | ✅ | ❌ | dashboard only | ✅ (closed) |
+| Native installers (dmg/exe/AppImage/deb) | ✅ | ❌ | ❌ | ✅ (closed) |
+| HTTP + CLI + MCP on one contract | ✅ | SDK only | API only | ❌ |
+| Your own provider keys | ✅ required | ✅ | ✅ | ❌ vendor-locked |
+| Human takeover + approvals | ✅ | DIY | limited | partial |
+| Data leaves your device | **never** | your config | always | always |
+| License | Apache-2.0 | OSS | commercial | closed |
+
+*Comparison sources and methodology: [docs/ROADMAP.md](docs/ROADMAP.md) — researched 2026-12-13.*
+
+---
+
+## 🧪 Quality you can verify, not trust
+
+This repo treats "works on my machine" as a bug:
+
+- **65/65 hostile browser-audit checks** — the audit boots the *real* stack (fixture LLM, Chromium, worker) and drives the real UI; takeover is verified server-side by recording the actual HTTP the agent's clicks produce.
+- **19/19 keyed-server security battery** — cancel verbs, byte-exact file downloads, auth-gate behavior, CLI verbs, honest qualification — all against a live key-gated server.
+- **5-job CI, 3-OS release builds** — every push runs fmt, clippy `-D warnings`, workspace tests, Python lint+tests, UI typecheck+tests, a zero-stub gate, and a desktop compile check.
+- **A release gate that ships nothing broken** — install → smoke (version) → auth bootstrap → wipe → uninstall → hygiene: six steps, exit-code enforced.
+
+Evidence: `docs/qa/e2e-proof/` · Audit: [docs/AUDIT.md](docs/AUDIT.md)
+
+---
+
+## ❓ FAQ
+
+**Is LBAP a cloud service?**
+No — deliberately. The control plane binds to loopback, storage is local SQLite, and provider calls go from your machine directly to the provider you configure. An opt-in remote-access mode is on the [roadmap](docs/ROADMAP.md#phase-4--ecosystem--reach), gated behind explicit consent.
+
+**Which LLMs can drive the agent?**
+Any OpenAI-compatible endpoint — hosted APIs or fully local runtimes (Ollama, LM Studio, vLLM). Providers are registered, qualified (an honest reachability test), and attached per run.
+
+**How is this different from Browser Use or Playwright MCP?**
+Those are excellent *libraries* — LBAP is the *platform*: server, worker, Studio, desktop app, CLI, MCP, storage, vault, recordings and installers, all integrated and versioned together. You can even drive LBAP *through* an MCP client.
+
+**Does it work fully offline?**
+The platform runs offline; the agent needs an LLM endpoint. Point it at a local runtime (Ollama/LM Studio) and the whole loop is offline.
+
+**What are the current limitations?**
+Tracked openly in the [code audit](docs/AUDIT.md) — e.g. the UI proxy panel needs a small contract fix (the backend routes live under `/api/v4/proxies/providers`), and search/browser/proxy cost lines are honestly zero until metered. No fakes, no stubs, no hidden "coming soon" behind working endpoints.
+
+**Is there telemetry?**
+None. The CI suite asserts the server log contains no beacons.
+
+---
+
+## 🗺️ Roadmap
+
+Prioritized from a code audit + a live 2026 market study: **[docs/ROADMAP.md](docs/ROADMAP.md)** — Phase 1 closes every audit finding; Phase 2 completes cost metering; Phase 3 tackles local stealth/CAPTCHA resilience; Phase 4 adds ecosystem reach (skills marketplace, opt-in remote access, recorder→workflow replay).
+
+## 🤝 Contributing
 
 ```bash
-cargo test --workspace            # Rust suites (CARGO_PROFILE_TEST_DEBUG=0 recommended)
-cd python && uv run --group dev pytest tests -q   # worker suites
-cd ui && npm run test             # UI suites (vitest)
-LBAP_UI_SMOKE=1 python3 tests/e2e/ui_pages_smoke.py   # 9-leg UI smoke (real Chromium)
-python3 scripts/agent_status.py --strict               # state/ledger gate
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace && (cd python && uv sync --frozen && uv run pytest)
+cd ui && npm install && npm run typecheck && npm run test
 ```
 
-`.agent/state/` carries the build ledger (TODO/PROGRESS/COMPLETED/HANDOVER) — every milestone task lands with its verification evidence. `docs/adr/` holds the architecture decision records; `docs/qa/e2e-proof/` the visual QA evidence.
+CI enforces all of the above plus the zero-stub gate on every pull request.
 
-## License / provenance
+## 📜 License
 
-See `THIRD_PARTY_NOTICES.md` (generated) and `packaging/gen_sbom.py` (CycloneDX + SPDX SBOMs ship with every release build).
+Apache-2.0 — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the full dependency attribution (406 packages, regenerated deterministically from `cargo metadata`).
 
+---
 
-## Screenshots
+<div align="center">
 
-The Browser Use Cloud Studio (React 19 + Tailwind + lucide) driving a real local run —
-from the Final Hostile Acceptance Audit (`docs/qa/FINAL_ACCEPTANCE_AUDIT.md`, 65/65 checks,
-10 distinct full-page screenshots, zero console/page errors):
+**Your agents. Your browser. Your machine.**
 
-![Agent session with workspace files](docs/qa/e2e-proof/screenshots/04-agent-session-files.png)
+[⬇️ Download v2.0.2](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2) · [⭐ Star the repo](https://github.com/kimpearce888/local-browser-agent-platform) · [🐛 Report an issue](https://github.com/kimpearce888/local-browser-agent-platform/issues)
 
-*The 3-pane Studio: session chat with the `Worked for` accordion, live browser canvas,
-and the workspace Files pane with the run outputs + the uploaded file (byte-exact).
-The full 10-shot walkthrough — light-mode shell, provider qualification, takeover form,
-share capability URL, recordings + HAR — lives in the audit doc.*
+</div>
