@@ -77,3 +77,35 @@ Build: tag push `v2.0.2` -> `release-installers.yml` run 49040289653 — **3/3 O
 CI **5/5 GREEN** (incl. `desktop-shell`), local battery fmt/clippy/test + ui suite +
 `agent_status.py --strict` green, versions bumped to 2.0.2 across workspace, desktop crate,
 tauri.conf, ui package(+lock), release_gate and the packaging test.
+
+---
+
+# v2.0.3 — final polish release (2026-12-13)
+
+**Release:** https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.3
+**Verified assets (GET /releases/tags/v2.0.3, 2026-12-13):**
+
+| asset | bytes | size |
+| --- | ---: | ---: |
+| LBAP_2.0.3_aarch64.dmg | 24,459,781 | 23.3 MB |
+| LBAP_2.0.3_x64-setup.exe | 17,887,930 | 17.1 MB |
+| LBAP_2.0.3_amd64.AppImage | 104,307,192 | 99.5 MB |
+| LBAP_2.0.3_amd64.deb | 28,619,656 | 27.3 MB |
+
+All four real attached binaries, each above the 5 MB floor, `draft=false prerelease=false`.
+
+## CI gates at release time
+- `ci.yml` run **49074791031** on `3523283`: **5/5 jobs GREEN** — Agent State & Zero-Stub Gate (incl. the NEW `scripts/route_contract.py` UI⇄Rust guard step), Web Control Plane, Python Host Worker, Rust Build/Clippy/Tests, Desktop Shell (Tauri v2).
+- `release-installers.yml` tag-push run **49075234078** on tag `v2.0.3`: **3/3 OS jobs GREEN** (macOS aarch64 dmg / Windows nsis / Ubuntu appimage+deb).
+
+## What v2.0.3 shipped (audit-traceable)
+- **B1 fixed**: UI proxy CRUD/health repointed to `/api/v4/proxies/providers*`; ProxiesTab reads `items`; verified live in the 9-tab e2e (create/health/delete 200s).
+- **Route-contract guard**: `scripts/route_contract.py` — 61 UI routes vs the Rust router, 0 missing; runs in the CI agent-hygiene job (B1-style drift mechanically impossible).
+- **B2**: stale 169MB untracked `core` coredump deleted. **B3**: `v4.rs` route-table doc-comments refreshed.
+- **fill-credential wired**: `lbap sessions fill-credential`, MCP tool `lbap_session_fill_credential` (23→24 tools), Studio Browser-pane popover — e2e proves HTTP 200 with the value never exposed.
+- **Async-blocking panic FIXED** (found by the fill e2e): `secrets.rs` called `discover_page_ws_url` (blocking `reqwest::get`) on an async worker → tokio runtime drop panic; now `spawn_blocking`-wrapped (`discover_page_ws_off_async`) with a regression test.
+- **executions 400 fixed**: `GET /api/v4/executions` without `?workflowId=` 400'd on every Workflows-tab render; now returns the global recent list (`WorkflowExecutionStore::list_recent`).
+- **ZDR surface**: Diagnostics tab shows `/api/v1/zdr/status` + "Run maintenance" (`/api/v1/zdr/maintenance`), e2e-verified.
+- **stripe-link decision**: KEPT — asserted by `tests/v4_compat.rs` (vendored Cloud V4 compat contract); reports honest local state.
+- **Docs**: AUDIT.md B1/B2/B3 resolved + TODO ledger updated; ROADMAP competitor pricing/status corrected (Browser Use Cloud $0.06/browser-hour $0 base $5/GB proxy; Atlas shut down Aug 9 2026; Comet Pro ~$20/mo; local-LLM positioning LM Studio/Unsloth Studio/Ollama at $0); README + landing page 24-tool MCP.
+- **Acceptance**: `docs/qa/FINAL_ACCEPTANCE_AUDIT.md` **VERDICT: PASS — 75/75** (9 Configuration tabs incl. proxy CRUD/ZDR/fill-credential), zero console errors, zero unexpected 4xx/5xx, keyed battery 19/19, 10 distinct PNG proofs.

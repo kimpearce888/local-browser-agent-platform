@@ -100,3 +100,24 @@ runtime.rs:272 (CI clippy is newer than local — rustc updated to 1.100.1 local
 - Release verified via API: LBAP_2.0.2_aarch64.dmg 24.46 MB / x64-setup.exe 17.88 MB /
   amd64.AppImage 104.32 MB / amd64.deb 28.62 MB — all > 5 MB.
   https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2
+
+---
+
+## v2.0.3 FINAL POLISH RELEASED & VERIFIED (2026-12-13)
+**Release:** https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.3
+**Assets (all >5MB, verified via GET /releases/tags/v2.0.3):** LBAP_2.0.3_aarch64.dmg (23.3 MB),
+LBAP_2.0.3_x64-setup.exe (17.1 MB), LBAP_2.0.3_amd64.AppImage (99.5 MB), LBAP_2.0.3_amd64.deb (27.3 MB).
+
+**Gates:** ci.yml run 49074791031 (3523283) **5/5 GREEN** incl. the new route-contract guard step;
+release-installers run 49075234078 (tag v2.0.3) **3/3 OS GREEN**. FINAL_ACCEPTANCE_AUDIT.md
+VERDICT: PASS (75/75 — 9 Configuration tabs incl. B1 proxy CRUD, ZDR status+maintenance,
+fill-credential HTTP 200; 0 console errors, 0 unexpected 4xx/5xx; keyed battery 19/19; 10 PNGs).
+Local battery: fmt/clippy/cargo test 493/493 (+ async-panic regression test), ruff+pytest 120/120,
+UI typecheck/lint/test/build, route contract 61 routes/0 missing, release_gate 6/6,
+sdk harness 0 FAIL, agent_status --strict.
+
+**Fixed in v2.0.3:** B1 (UI proxy routes), B2 (core coredump), B3 (stale doc-comments),
+async-blocking runtime panic in the fill broker (spawn_blocking + regression test),
+executions-list 400 (optional workflowId + global recent list), fill-credential wired
+(CLI/MCP 24 tools/Studio popover), ZDR diagnostics surface, AUDIT/ROADMAP competitor notes
+corrected, versions 2.0.3 across workspace+desktop+ui+packaging. stripe-link KEPT (v4 compat).
