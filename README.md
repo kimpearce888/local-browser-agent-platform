@@ -112,16 +112,16 @@ The MCP server exposes 23 tools over the same contract — `lbap_create_run`, `l
 
 ```mermaid
 flowchart LR
-    subgraph YOUR MACHINE — 100% local
-        S[Studio UI<br/>React + Vite] -->|loopback HTTP| A[Control plane<br/>Rust · axum · 115+ endpoints]
-        C[lbap CLI] -->|loopback + local key| A
-        M[MCP client] -->|23 tools| A
-        D[Desktop shell<br/>Tauri tray] -->|spawn + supervise| A
-        A -->|unix socket + token| W[Agent worker<br/>Python · uv-managed]
-        W -->|CDP| B[Chromium<br/>sandboxed profile]
-        A --> DB[(SQLite<br/>runs · sessions · vault)]
+    subgraph LOCAL["Your machine — fully local"]
+        S["Studio UI<br/>React + Vite"] -->|"loopback HTTP"| A["Control plane<br/>Rust · axum · 115+ endpoints"]
+        C["lbap CLI"] -->|"loopback + local key"| A
+        M["MCP client"] -->|"23 tools"| A
+        D["Desktop shell<br/>Tauri tray"] -->|"spawn + supervise"| A
+        A -->|"unix socket + token"| W["Agent worker<br/>Python · uv-managed"]
+        W -->|"CDP"| B["Chromium<br/>sandboxed profile"]
+        A --> DB[("SQLite<br/>runs · sessions · vault")]
     end
-    W -.->|your API key, your choice| LLM[Any OpenAI-compatible provider]
+    W -.->|"your API key, your choice"| LLM["Any OpenAI-compatible provider"]
 ```
 
 **11 Rust crates, one Python worker, one UI.** The control plane (`crates/api-server`) owns storage (`crates/storage`), the browser runtime (`crates/browser-runtime`), agent orchestration (`crates/agent-runtime`), policy (`crates/policy-security`), secrets (`crates/secrets-vault`), workflows (`crates/workflow-engine`) and teams (`crates/teams`). Per-run Python workers (`python/host_worker`) are spawned over an authenticated unix socket and drive Chromium via CDP — one agent, one browser, fully isolated.
