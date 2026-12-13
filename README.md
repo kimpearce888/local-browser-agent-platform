@@ -13,7 +13,7 @@
 [![MCP](https://img.shields.io/badge/MCP-23%20tools-purple)](#-one-platform-every-interface)
 [![No telemetry](https://img.shields.io/badge/telemetry-none-brightgreen)](#-security--privacy-model)
 
-[Download v2.0.2](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2) · [Quick Start](#-quick-start-in-60-seconds) · [Feature Tour](#-what-you-get) · [How It Works](#️-architecture) · [Security](#-security--privacy-model) · [FAQ](#-faq) · [Roadmap](docs/ROADMAP.md) · [Code Audit](docs/AUDIT.md)
+🌐 **[Live landing page](https://kimpearce888.github.io/local-browser-agent-platform/)** · [Download v2.0.2](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2) · [Quick Start](#-quick-start-in-60-seconds) · [Feature Tour](#-what-you-get) · [How It Works](#️-architecture) · [Security](#-security--privacy-model) · [FAQ](#-faq) · [Roadmap](docs/ROADMAP.md) · [Code Audit](docs/AUDIT.md)
 
 </div>
 
