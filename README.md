@@ -7,10 +7,10 @@
 **Self-hosted AI browser automation · Private computer-use agents · Open-source agent studio**
 
 [![CI](https://github.com/kimpearce888/local-browser-agent-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kimpearce888/local-browser-agent-platform/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v2.0.2-blue)](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2)
+[![Release](https://img.shields.io/badge/release-v2.0.3-blue)](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.3)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](#-license)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#-quick-start-in-60-seconds)
-[![MCP](https://img.shields.io/badge/MCP-23%20tools-purple)](#-one-platform-every-interface)
+[![MCP](https://img.shields.io/badge/MCP-24%20tools-purple)](#-one-platform-every-interface)
 [![No telemetry](https://img.shields.io/badge/telemetry-none-brightgreen)](#-security--privacy-model)
 
 🌐 **[Live landing page](https://kimpearce888.github.io/local-browser-agent-platform/)** · [Download v2.0.2](https://github.com/kimpearce888/local-browser-agent-platform/releases/tag/v2.0.2) · [Quick Start](#-quick-start-in-60-seconds) · [Feature Tour](#-what-you-get) · [How It Works](#️-architecture) · [Security](#-security--privacy-model) · [FAQ](#-faq) · [Roadmap](docs/ROADMAP.md) · [Code Audit](docs/AUDIT.md)
